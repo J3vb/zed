@@ -299,6 +299,98 @@ async fn test_a_folder_inside_a_code_project_is_refused(cx: &mut TestAppContext)
         .unwrap();
 }
 
+#[gpui::test]
+async fn test_move_note_between_project_and_shared(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    let page = open_page(&fixture, cx).await;
+    write_note(&page, "Deploy notes", "Always verify staging.", cx);
+
+    page.update(cx, |page, cx| {
+        page.move_note_to(
+            "projects/shop/notes/deploy-notes.md".to_string(),
+            crate::note_editor::NoteTarget::Shared,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join("brain/notes/projects/shop/notes/deploy-notes.md")
+            .exists()
+    );
+    assert!(
+        fixture
+            .note("shared/notes/deploy-notes.md")
+            .contains("Always verify staging.")
+    );
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.selected_path.as_deref(),
+            Some("shared/notes/deploy-notes.md")
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    let bare = fixture.directory.path().join("remote.git");
+    let local = fixture.directory.path().join("synced-brain");
+
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let output = util::command::new_std_command("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git(
+        fixture.directory.path(),
+        &[
+            "clone",
+            bare.to_str().unwrap(),
+            local.to_str().unwrap(),
+        ],
+    );
+    run_git(&local, &["config", "user.name", "Test User"]);
+    run_git(&local, &["config", "user.email", "test@example.invalid"]);
+    run_git(&local, &["checkout", "-B", "main"]);
+
+    choose_folder(&local, cx).await.unwrap();
+    let page = show_page(&fixture, cx);
+    write_note(&page, "Sync test", "Hello from local sync.", cx);
+
+    let status = cx
+        .update(|_, cx| SecondBrainStore::global(cx).update(cx, |store, cx| store.sync_now(cx)))
+        .await
+        .unwrap();
+    assert_eq!(status.state, second_brain::SyncState::UpToDate);
+    assert!(status.last_synced_at.is_some());
+
+    let log_output = util::command::new_std_command("git")
+        .current_dir(&bare)
+        .args(["log", "--all", "--stat", "--oneline"])
+        .output()
+        .unwrap();
+    let log_text = String::from_utf8_lossy(&log_output.stdout);
+    assert!(
+        log_text.contains("sync-test.md"),
+        "expected pushed note in bare remote, got: {log_text}"
+    );
+}
+
 #[test]
 fn test_highlight_matches() {
     let (text, ranges) =

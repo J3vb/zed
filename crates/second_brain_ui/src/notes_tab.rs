@@ -3,12 +3,15 @@ use std::ops::Range;
 use collections::BTreeMap;
 use gpui::{Context, HighlightStyle, StyledText, Window, prelude::*};
 use markdown::{MarkdownElement, MarkdownFont, MarkdownStyle};
-use second_brain::{NoteDocument, NoteSummary, PERSON, SearchHit};
+use second_brain::{MoveNoteRequest, NoteDocument, NoteSummary, PERSON, SearchHit};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use time_format::{TimestampFormat, format_localized_timestamp};
 use ui::{ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
-use crate::second_brain_page::{Filter, MAX_LISTED_NOTES, SecondBrainPage};
+use crate::{
+    note_editor::NoteTarget,
+    second_brain_page::{Filter, MAX_LISTED_NOTES, SecondBrainPage},
+};
 
 /// A stored UTC time, in the time zone of this PC.
 pub(crate) fn relative_time(timestamp: &str) -> Option<String> {
@@ -374,19 +377,103 @@ impl SecondBrainPage {
                             ),
                     )
                     .child(
-                        Button::new("edit-note", "Edit")
-                            .style(ButtonStyle::Outlined)
-                            .size(ButtonSize::Medium)
-                            .start_icon(Icon::new(IconName::Pencil).size(IconSize::Small))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit_selected(window, cx);
-                            })),
+                        h_flex()
+                            .gap_2()
+                            .children(self.render_move_menu(document, window, cx))
+                            .child(
+                                Button::new("edit-note", "Edit")
+                                    .style(ButtonStyle::Outlined)
+                                    .size(ButtonSize::Medium)
+                                    .start_icon(Icon::new(IconName::Pencil).size(IconSize::Small))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit_selected(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .child(MarkdownElement::new(
                 self.body.clone(),
                 MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
             ))
+    }
+
+    fn render_move_menu(
+        &self,
+        document: &NoteDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let current = match &document.project {
+            Some(slug) => NoteTarget::Project(slug.clone()),
+            None => NoteTarget::Shared,
+        };
+        let targets = self
+            .targets()
+            .into_iter()
+            .filter(|(_, target)| *target != current)
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return None;
+        }
+        let source_path = document.path.clone();
+        let page = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (name, target) in targets {
+                let page = page.clone();
+                let source_path = source_path.clone();
+                menu = menu.entry(name, None, move |_, cx| {
+                    page.update(cx, |page, cx| {
+                        page.move_note_to(source_path.clone(), target.clone(), cx);
+                    })
+                    .ok();
+                });
+            }
+            menu
+        });
+        Some(DropdownMenu::new("move-note", "Move", menu))
+    }
+
+    pub(crate) fn move_note_to(
+        &mut self,
+        source_path: String,
+        target: NoteTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let work = self.store.update(cx, |store, cx| {
+            store.run(cx, move |opened| {
+                let target_project = match target {
+                    NoteTarget::Shared => None,
+                    NoteTarget::Project(slug) => Some(slug),
+                    NoteTarget::NewProject(project) => {
+                        Some(opened.brain.connect_workspace_project(&project)?.slug)
+                    }
+                };
+                let moved = opened.brain.move_note(MoveNoteRequest {
+                    source_path,
+                    target_project,
+                    target_folder: None,
+                    updated_by: Some(PERSON.to_string()),
+                })?;
+                Ok(moved.destination_path)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(destination_path) => {
+                        this.error = None;
+                        this.show_saved_note(destination_path);
+                        this.reload(cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}").into());
+                        cx.notify();
+                    }
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn render_nothing_selected(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

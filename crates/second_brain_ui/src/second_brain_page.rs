@@ -9,14 +9,15 @@ use gpui::{
 use markdown::Markdown;
 use second_brain::{
     AgentWrite, AgentWriteStatus, ListNotesQuery, NoteDocument, NoteSummary, ProjectInfo,
-    ProjectScope, SearchHit, SearchNotesQuery, WorkspaceProject,
+    ProjectScope, SearchHit, SearchNotesQuery, SyncState, SyncStatus, WorkspaceProject,
 };
-use ui::{Callout, Severity, TintColor, Tooltip, prelude::*};
+use ui::{Callout, Indicator, Severity, TintColor, Tooltip, prelude::*};
 use util::paths::PathExt as _;
 use workspace::Workspace;
 
 use crate::{
     note_editor::{Draft, NoteEditor, NoteTarget},
+    notes_tab::relative_time,
     store::{OpenedBrain, SecondBrainStore, StoreEvent},
 };
 
@@ -174,12 +175,18 @@ impl SecondBrainPage {
                         this.reload(cx);
                     }
                 }),
-                cx.subscribe(&store, |this, _, event, cx| {
-                    if matches!(event, StoreEvent::FolderChanged) {
+                cx.subscribe(&store, |this, _, event, cx| match event {
+                    StoreEvent::FolderChanged => {
                         this.filter = None;
                         this.selected_path = None;
+                        this.reload(cx);
                     }
-                    this.reload(cx);
+                    StoreEvent::NotesChanged | StoreEvent::AgentWrote(_) => {
+                        this.reload(cx);
+                    }
+                    StoreEvent::SyncStatusChanged => {
+                        cx.notify();
+                    }
                 }),
             ],
             store,
@@ -372,6 +379,21 @@ impl SecondBrainPage {
         self.run_change(change, cx);
     }
 
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
+        let sync = self.store.update(cx, |store, cx| store.sync_now(cx));
+        cx.spawn(async move |this, cx| {
+            let result = sync.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => this.error = None,
+                    Err(error) => this.error = Some(format!("{error:#}").into()),
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn render_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors();
         v_flex()
@@ -425,8 +447,8 @@ impl SecondBrainPage {
                     )
                     .child(
                         Label::new(
-                            "The folder is made if it does not exist yet. It stays on this PC \
-                             only: syncing with your other PC is not built yet.",
+                            "The folder is made if it does not exist yet. If it is a Git \
+                             repository, notes sync automatically.",
                         )
                         .size(LabelSize::Small)
                         .color(Color::Muted),
@@ -487,11 +509,7 @@ impl SecondBrainPage {
                     .child(tab_button("tab-agents", agent_label, Tab::AgentWrites, cx)),
             )
             .child(div().flex_1())
-            .child(
-                Label::new("On this PC only")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(self.render_sync_controls(cx))
             .child(
                 IconButton::new("change-folder", IconName::Folder)
                     .icon_size(IconSize::Small)
@@ -505,6 +523,105 @@ impl SecondBrainPage {
                         }
                     })),
             )
+    }
+
+    fn render_sync_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(status) = self.store.read(cx).sync_status().cloned() else {
+            return h_flex()
+                .child(
+                    Label::new("On this PC only")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        };
+        let (dot_color, label, tooltip) = sync_status_display(&status);
+        let syncing = matches!(status.state, SyncState::Syncing);
+        h_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .id("second-brain-sync-status")
+                    .gap_1p5()
+                    .tooltip(Tooltip::text(tooltip))
+                    .child(Indicator::dot().color(dot_color))
+                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+            )
+            .child(
+                Button::new("sync-now", "Sync now")
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Compact)
+                    .start_icon(
+                        Icon::new(IconName::RotateCw)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .disabled(syncing)
+                    .on_click(cx.listener(|this, _, _, cx| this.sync_now(cx))),
+            )
+            .into_any_element()
+    }
+}
+
+fn sync_status_display(status: &SyncStatus) -> (Color, String, String) {
+    let last_synced = status.last_synced_at.as_deref().and_then(relative_time);
+    match &status.state {
+        SyncState::UpToDate => {
+            let label = match &last_synced {
+                Some(time) => format!("Synced · {time}"),
+                None => "Synced".to_string(),
+            };
+            let tooltip = match &status.last_synced_at {
+                Some(timestamp) => format!("Notes are up to date (last sync: {timestamp})."),
+                None => "Notes are up to date.".to_string(),
+            };
+            (Color::Success, label, tooltip)
+        }
+        SyncState::Syncing => (
+            Color::Accent,
+            "Syncing…".to_string(),
+            "Synchronizing notes with Git…".to_string(),
+        ),
+        SyncState::Offline { pending_changes } => {
+            let label = match pending_changes {
+                0 => "Offline".to_string(),
+                1 => "Offline (1 pending)".to_string(),
+                count => format!("Offline ({count} pending)"),
+            };
+            let tooltip = status
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "Git remote could not be reached.".to_string());
+            (Color::Warning, label, tooltip)
+        }
+        SyncState::Conflict { conflict_files } => {
+            let count = conflict_files.len();
+            let label = if count == 1 {
+                "1 conflict".to_string()
+            } else {
+                format!("{count} conflicts")
+            };
+            let tooltip = format!(
+                "Both versions were kept for: {}",
+                conflict_files.join(", ")
+            );
+            (Color::Warning, label, tooltip)
+        }
+        SyncState::BlockedSecret { blocked_notes } => {
+            let count = blocked_notes.len();
+            let label = if count == 1 {
+                "1 note blocked (secret)".to_string()
+            } else {
+                format!("{count} notes blocked (secret)")
+            };
+            let paths = blocked_notes
+                .iter()
+                .map(|note| note.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let tooltip = format!("Not pushed because of a suspected secret: {paths}");
+            (Color::Error, label, tooltip)
+        }
     }
 }
 

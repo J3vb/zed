@@ -10,7 +10,8 @@ use futures::{
 };
 use gpui::{App, Context, Entity, EventEmitter, Global, Task, prelude::*};
 use second_brain::{
-    AgentWrite, AgentWrites, NoteWatcher, SecondBrain, SecondBrainConfig, agent_writes_path,
+    AgentWrite, AgentWrites, GitSyncConfig, GitSyncCoordinator, NoteWatcher, SecondBrain,
+    SecondBrainConfig, SyncStatus, agent_writes_path, start_git_sync,
 };
 use util::ResultExt as _;
 
@@ -26,17 +27,20 @@ pub enum StoreEvent {
     FolderChanged,
     NotesChanged,
     AgentWrote(AgentWrite),
+    SyncStatusChanged,
 }
 
 enum BackgroundEvent {
     NotesChanged,
     AgentWrote(AgentWrite),
+    SyncStatusChanged(SyncStatus),
 }
 
 /// The opened notes folder, with its search index.
 pub struct OpenedBrain {
     pub brain: Arc<SecondBrain>,
     pub agent_writes: Arc<AgentWrites>,
+    pub sync: Option<GitSyncCoordinator>,
     _watcher: Option<NoteWatcher>,
 }
 
@@ -50,6 +54,7 @@ pub struct SecondBrainStore {
     /// Loaded when first needed, to use no memory before that.
     opened: Option<SharedTask<OpenedBrain>>,
     server: Option<SharedTask<AgentServer>>,
+    sync_status: Option<SyncStatus>,
     events_tx: UnboundedSender<BackgroundEvent>,
     /// Text that was not saved yet, kept while another page is shown.
     pub(crate) draft: Option<Draft>,
@@ -85,15 +90,19 @@ impl SecondBrainStore {
             ask_first: read(ASK_FIRST_KEY).is_some_and(|value| value == "true"),
             opened: None,
             server: None,
+            sync_status: None,
             events_tx,
             draft: None,
             _receive_events: cx.spawn(async move |this, cx| {
                 while let Some(event) = events_rx.next().await {
-                    let result = this.update(cx, |_, cx| {
-                        cx.emit(match event {
-                            BackgroundEvent::NotesChanged => StoreEvent::NotesChanged,
-                            BackgroundEvent::AgentWrote(write) => StoreEvent::AgentWrote(write),
-                        })
+                    let result = this.update(cx, |this, cx| match event {
+                        BackgroundEvent::NotesChanged => cx.emit(StoreEvent::NotesChanged),
+                        BackgroundEvent::AgentWrote(write) => cx.emit(StoreEvent::AgentWrote(write)),
+                        BackgroundEvent::SyncStatusChanged(status) => {
+                            this.sync_status = Some(status);
+                            cx.emit(StoreEvent::SyncStatusChanged);
+                            cx.notify();
+                        }
                     });
                     if result.is_err() {
                         break;
@@ -105,6 +114,33 @@ impl SecondBrainStore {
 
     pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
+    }
+
+    pub fn sync_status(&self) -> Option<&SyncStatus> {
+        self.sync_status.as_ref()
+    }
+
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) -> Task<Result<SyncStatus>> {
+        let work = self.run(cx, |opened| {
+            let sync = opened
+                .sync
+                .as_ref()
+                .context("git sync is not enabled for this folder")?;
+            Ok(sync.sync_now()?)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                if let Ok(status) = &result {
+                    this.sync_status = Some(status.clone());
+                    cx.emit(StoreEvent::SyncStatusChanged);
+                    cx.emit(StoreEvent::NotesChanged);
+                    cx.notify();
+                }
+            })
+            .ok();
+            result
+        })
     }
 
     pub fn ask_first(&self) -> bool {
@@ -123,7 +159,11 @@ impl SecondBrainStore {
     /// Creates the folder when needed, and uses it on this PC from now on.
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
         let previous_folder = self.folder.replace(folder.clone());
-        let previous = (self.opened.take(), self.server.take());
+        let previous = (
+            self.opened.take(),
+            self.server.take(),
+            self.sync_status.take(),
+        );
         let opened = self.open(cx);
         cx.spawn(async move |this, cx| {
             let result = opened
@@ -137,7 +177,7 @@ impl SecondBrainStore {
                     agent_link::register(&cx.entity(), cx);
                 } else {
                     this.folder = previous_folder;
-                    (this.opened, this.server) = previous;
+                    (this.opened, this.server, this.sync_status) = previous;
                 }
                 cx.emit(StoreEvent::FolderChanged);
                 cx.notify();
@@ -247,6 +287,7 @@ fn open_brain(
 ) -> Result<OpenedBrain> {
     let folder = folder.context("no folder for the notes was chosen")?;
     check_not_inside_repository(&folder)?;
+    let is_git_repository = folder.join(".git").exists();
     let writes_path = agent_writes_path(state_dir, &folder);
     let brain = Arc::new(SecondBrain::open(
         SecondBrainConfig::new(folder).with_index_path(writes_path.with_extension("index.sqlite")),
@@ -263,6 +304,26 @@ fn open_brain(
                 .ok();
         })),
     ));
+    let sync = if is_git_repository {
+        let sync_events_tx = events_tx.clone();
+        start_git_sync(
+            brain.clone(),
+            GitSyncConfig::default(),
+            Some(Arc::new(move |status| {
+                sync_events_tx
+                    .unbounded_send(BackgroundEvent::SyncStatusChanged(status))
+                    .ok();
+            })),
+        )
+        .log_err()
+    } else {
+        None
+    };
+    if let Some(sync) = &sync {
+        events_tx
+            .unbounded_send(BackgroundEvent::SyncStatusChanged(sync.status()))
+            .ok();
+    }
     // Without a watcher the notes still work; edits by other programs then
     // only show up the next time.
     let watcher = brain
@@ -273,6 +334,7 @@ fn open_brain(
     Ok(OpenedBrain {
         brain,
         agent_writes,
+        sync,
         _watcher: watcher,
     })
 }
