@@ -1,7 +1,8 @@
 use second_brain::{
-    ALLOW_NONSECRET_MARKER, AppendNoteRequest, AuthToken, ListNotesQuery, McpServerConfig,
-    ProjectScope, ResolutionSource, SearchNotesQuery, SecondBrain, SecondBrainConfig,
-    SecondBrainError, WatchChange, WriteNoteRequest, WriteNoteResult, start_mcp_server,
+    ALLOW_NONSECRET_MARKER, AppendNoteRequest, AuthToken, CreateNoteRequest, ListNotesQuery,
+    McpServerConfig, MoveNoteRequest, ProjectScope, ResolutionSource, SearchNotesQuery,
+    SecondBrain, SecondBrainConfig, SecondBrainError, WatchChange, WriteNoteRequest,
+    WriteNoteResult, slugify_title, start_mcp_server,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1438,4 +1439,224 @@ fn ui_helper_methods_and_token_persistence() {
     let parsed: Value = serde_json::from_str(&reply.body).expect("parse list_notes");
     assert_eq!(parsed["result"]["structuredContent"]["active_project"], "zephyr");
     server.shutdown();
+}
+
+#[test]
+fn create_note_generates_unique_filenames_and_blocks_secrets() {
+    let (_notes_root, _cache_root, brain) = make_test_brain();
+
+    assert_eq!(slugify_title("Café & Architectuur: v2!"), "cafe-architectuur-v2");
+    assert_eq!(slugify_title("CON"), "note-con");
+    assert_eq!(slugify_title("!!!"), "untitled");
+
+    let first = brain
+        .create_note(CreateNoteRequest {
+            title: "Sprint Evaluatie".to_string(),
+            project: Some("alpha".to_string()),
+            folder: Some("notes".to_string()),
+            tags: vec!["planning".to_string()],
+            content: "Eerste sprint notitie.".to_string(),
+            updated_by: Some("ui".to_string()),
+        })
+        .expect("create first note");
+    assert_eq!(first.path, "projects/alpha/notes/sprint-evaluatie.md");
+
+    let second = brain
+        .create_note(CreateNoteRequest {
+            title: "Sprint Evaluatie".to_string(),
+            project: Some("alpha".to_string()),
+            folder: Some("notes".to_string()),
+            tags: vec!["planning".to_string()],
+            content: "Tweede sprint notitie.".to_string(),
+            updated_by: Some("ui".to_string()),
+        })
+        .expect("create second note with same title");
+    assert_eq!(second.path, "projects/alpha/notes/sprint-evaluatie-2.md");
+
+    // 8 concurrent creates with the exact same title must all get unique paths with zero lost text
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::new();
+    for index in 0..8 {
+        let brain = brain.clone();
+        let barrier = barrier.clone();
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            brain
+                .create_note(CreateNoteRequest {
+                    title: "Ideeën Overzicht".to_string(),
+                    project: None,
+                    folder: Some("inbox".to_string()),
+                    tags: vec!["idee".to_string()],
+                    content: format!("Unieke tekst van maker {index:02}."),
+                    updated_by: Some(format!("user-{index}")),
+                })
+                .expect("concurrent create_note")
+        }));
+    }
+
+    let mut created_paths = std::collections::HashSet::new();
+    for handle in handles {
+        let result = handle.join().expect("join create worker");
+        assert!(result.path.starts_with("shared/inbox/ideeen-overzicht"));
+        assert!(created_paths.insert(result.path));
+    }
+    assert_eq!(created_paths.len(), 8);
+
+    // Every concurrently created note must be searchable in FTS5 immediately
+    let hits = brain
+        .search_notes(SearchNotesQuery {
+            query: "Unieke tekst van maker".to_string(),
+            scope: Some(ProjectScope::Shared),
+            folder: Some("inbox".to_string()),
+            limit: Some(20),
+            ..Default::default()
+        })
+        .expect("search created notes");
+    assert_eq!(hits.len(), 8);
+
+    // Secret scanner still blocks create_note before creating a file
+    let fake_key = ["ghp_", "create1234567890abcdefghijklmnopqr"].concat();
+    let secret_err = brain
+        .create_note(CreateNoteRequest {
+            title: "Geheim Test".to_string(),
+            project: None,
+            folder: None,
+            tags: vec![],
+            content: format!("Sleutel: {fake_key}"),
+            updated_by: None,
+        })
+        .expect_err("create_note must block secret");
+    assert!(matches!(secret_err, SecondBrainError::SecretDetected { .. }));
+    assert!(!secret_err.to_string().contains(&fake_key));
+    assert!(brain.read_note("shared/notes/geheim-test.md", None).is_err());
+}
+
+#[test]
+fn move_note_preserves_text_handles_collisions_and_updates_index() {
+    let (_notes_root, _cache_root, brain) = make_test_brain();
+
+    // Create source note in project alpha with custom extra frontmatter
+    let source_abs = brain
+        .notes_dir()
+        .join("projects")
+        .join("alpha")
+        .join("notes")
+        .join("roadmap.md");
+    fs::create_dir_all(source_abs.parent().expect("parent")).expect("create alpha/notes");
+    fs::write(
+        &source_abs,
+        "---\ntitle: Kwartaal Roadmap\nproject: alpha\ntags:\n  - roadmap\ncustom_priority: high\n---\n\nUnieke roadmap inhoud: kwartaal_doel_88.\n",
+    )
+    .expect("write source note");
+    brain.sync_index().expect("sync initial index");
+
+    // Pre-existing note with the same filename in target project beta to verify collision safety
+    brain
+        .write_note(WriteNoteRequest {
+            path: "projects/beta/notes/roadmap.md".to_string(),
+            title: "Bestaande Beta Roadmap".to_string(),
+            tags: vec!["beta".to_string()],
+            content: "Bestaande beta tekst mag nooit overschreven worden.".to_string(),
+            project: Some("beta".to_string()),
+            expected_revision: None,
+            updated_by: Some("tester".to_string()),
+            active_project: Some("beta".to_string()),
+        })
+        .expect("write existing beta note");
+
+    // Move alpha/notes/roadmap.md -> beta (collision -> roadmap-2.md)
+    let moved = brain
+        .move_note(MoveNoteRequest {
+            source_path: "projects/alpha/notes/roadmap.md".to_string(),
+            target_project: Some("beta".to_string()),
+            target_folder: None,
+            updated_by: Some("ui-user".to_string()),
+        })
+        .expect("move note alpha -> beta");
+
+    assert_eq!(moved.source_path, "projects/alpha/notes/roadmap.md");
+    assert_eq!(moved.destination_path, "projects/beta/notes/roadmap-2.md");
+    assert_eq!(moved.target_project.as_deref(), Some("beta"));
+
+    // Source file is gone, existing beta file is untouched, moved note has updated project & preserved text
+    assert!(brain.read_note("projects/alpha/notes/roadmap.md", None).is_err());
+    let untouched_beta = brain
+        .read_note("projects/beta/notes/roadmap.md", None)
+        .expect("existing beta note intact");
+    assert!(untouched_beta.content.contains("mag nooit overschreven worden"));
+
+    let moved_doc = brain
+        .read_note("projects/beta/notes/roadmap-2.md", None)
+        .expect("read moved note");
+    assert_eq!(moved_doc.project.as_deref(), Some("beta"));
+    assert_eq!(moved_doc.title, "Kwartaal Roadmap");
+    assert_eq!(moved_doc.tags, vec!["roadmap"]);
+    assert!(moved_doc.content.contains("kwartaal_doel_88"));
+    let moved_raw = fs::read_to_string(
+        brain
+            .resolve_absolute_path("projects/beta/notes/roadmap-2.md")
+            .expect("resolve moved path"),
+    )
+    .expect("read raw moved file");
+    assert!(moved_raw.contains("custom_priority: high"));
+
+    // FTS5 index updated: alpha has 0 hits, beta finds the moved note
+    let alpha_hits = brain
+        .search_notes(SearchNotesQuery {
+            query: "kwartaal_doel_88".to_string(),
+            scope: Some(ProjectScope::Project("alpha".to_string())),
+            ..Default::default()
+        })
+        .expect("search alpha after move");
+    assert!(alpha_hits.is_empty());
+
+    let beta_hits = brain
+        .search_notes(SearchNotesQuery {
+            query: "kwartaal_doel_88".to_string(),
+            scope: Some(ProjectScope::Project("beta".to_string())),
+            ..Default::default()
+        })
+        .expect("search beta after move");
+    assert_eq!(beta_hits.len(), 1);
+    assert_eq!(beta_hits[0].path, "projects/beta/notes/roadmap-2.md");
+
+    // Move beta -> shared with explicit target_folder
+    let moved_shared = brain
+        .move_note(MoveNoteRequest {
+            source_path: "projects/beta/notes/roadmap-2.md".to_string(),
+            target_project: None,
+            target_folder: Some("memory".to_string()),
+            updated_by: Some("ui-user".to_string()),
+        })
+        .expect("move note beta -> shared");
+    assert_eq!(moved_shared.destination_path, "shared/memory/roadmap-2.md");
+    assert_eq!(moved_shared.target_project, None);
+
+    let shared_doc = brain
+        .read_note("shared/memory/roadmap-2.md", None)
+        .expect("read moved shared note");
+    assert_eq!(shared_doc.project, None);
+    assert!(shared_doc.content.contains("kwartaal_doel_88"));
+
+    let shared_hits = brain
+        .search_notes(SearchNotesQuery {
+            query: "kwartaal_doel_88".to_string(),
+            scope: Some(ProjectScope::Shared),
+            ..Default::default()
+        })
+        .expect("search shared after move");
+    assert_eq!(shared_hits.len(), 1);
+    assert_eq!(shared_hits[0].path, "shared/memory/roadmap-2.md");
+
+    // Reject moving paths outside `notes/`
+    assert!(
+        brain
+            .move_note(MoveNoteRequest {
+                source_path: "../_meta/projects.yaml".to_string(),
+                target_project: None,
+                target_folder: None,
+                updated_by: None,
+            })
+            .is_err()
+    );
 }

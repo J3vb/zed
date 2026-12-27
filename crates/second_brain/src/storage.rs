@@ -119,6 +119,40 @@ pub struct AppendNoteResult {
     pub created: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct CreateNoteRequest {
+    pub title: String,
+    pub project: Option<String>,
+    pub folder: Option<String>,
+    pub tags: Vec<String>,
+    pub content: String,
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateNoteResult {
+    pub path: String,
+    pub title: String,
+    pub project: Option<String>,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveNoteRequest {
+    pub source_path: String,
+    pub target_project: Option<String>,
+    pub target_folder: Option<String>,
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveNoteResult {
+    pub source_path: String,
+    pub destination_path: String,
+    pub target_project: Option<String>,
+    pub revision: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConflictNote {
     pub path: String,
@@ -209,6 +243,29 @@ impl PathLockManager {
                     source: error,
                 })
             }
+        }
+    }
+
+    /// Acquires two path locks in deterministic sorted order to prevent deadlocks
+    /// during concurrent moves between two notes.
+    pub fn acquire_pair(
+        &self,
+        first_path: &str,
+        second_path: &str,
+    ) -> Result<(PathLockGuard, Option<PathLockGuard>), SecondBrainError> {
+        let first_key = first_path.to_ascii_lowercase();
+        let second_key = second_path.to_ascii_lowercase();
+        if first_key == second_key {
+            return Ok((self.acquire(first_path)?, None));
+        }
+        if first_key < second_key {
+            let first_guard = self.acquire(first_path)?;
+            let second_guard = self.acquire(second_path)?;
+            Ok((first_guard, Some(second_guard)))
+        } else {
+            let second_guard = self.acquire(second_path)?;
+            let first_guard = self.acquire(first_path)?;
+            Ok((first_guard, Some(second_guard)))
         }
     }
 }
@@ -1042,6 +1099,281 @@ pub fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondB
             std::io::Error::other("Atomic rename failed after retries")
         }),
     })
+}
+
+pub fn slugify_title(title: &str) -> String {
+    let mut slug = String::with_capacity(title.len().min(64));
+    let mut last_was_dash = true;
+
+    for character in title.chars() {
+        let folded = match character {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some('a'),
+            'ç' | 'Ç' => Some('c'),
+            'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => Some('e'),
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => Some('i'),
+            'ñ' | 'Ñ' => Some('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => Some('o'),
+            'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => Some('u'),
+            'ý' | 'ÿ' | 'Ý' => Some('y'),
+            other if other.is_ascii_alphanumeric() => Some(other.to_ascii_lowercase()),
+            _ => None,
+        };
+
+        if let Some(ascii) = folded {
+            slug.push(ascii);
+            last_was_dash = false;
+        } else if !last_was_dash {
+            slug.push('-');
+            last_was_dash = true;
+        }
+
+        if slug.len() >= 64 {
+            break;
+        }
+    }
+
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        return "untitled".to_string();
+    }
+
+    let upper = trimmed.to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&upper.as_str()) {
+        format!("note-{trimmed}")
+    } else {
+        trimmed
+    }
+}
+
+pub fn create_note_on_disk(
+    notes_dir: &Path,
+    lock_manager: &PathLockManager,
+    request: &CreateNoteRequest,
+) -> Result<CreateNoteResult, SecondBrainError> {
+    let trimmed_title = request.title.trim();
+    if trimmed_title.is_empty() {
+        return Err(SecondBrainError::InvalidArguments(
+            "Note title must not be empty".to_string(),
+        ));
+    }
+
+    if let Some(slug) = request.project.as_deref() {
+        validate_project_slug(slug)?;
+    }
+
+    let folder_segment = request
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("notes")
+        .replace('\\', "/");
+    let clean_folder = folder_segment.trim_matches('/');
+
+    let base_slug = slugify_title(trimmed_title);
+    let scope_prefix = match request.project.as_deref() {
+        Some(slug) => format!("projects/{slug}"),
+        None => "shared".to_string(),
+    };
+
+    // Scan title, tags, and body once before attempting to allocate a filename.
+    let first_candidate = if clean_folder.is_empty() {
+        format!("{scope_prefix}/{base_slug}.md")
+    } else {
+        format!("{scope_prefix}/{clean_folder}/{base_slug}.md")
+    };
+    validate_note_path(notes_dir, &first_candidate)?;
+    scan_write_inputs(
+        &first_candidate,
+        trimmed_title,
+        &request.tags,
+        None,
+        &request.content,
+    )?;
+
+    let frontmatter = NoteFrontmatter {
+        title: Some(trimmed_title.to_string()),
+        project: request.project.clone(),
+        tags: normalize_tags(&request.tags),
+        updated: Some(now_rfc3339()),
+        updated_by: request
+            .updated_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string),
+        conflict_of: None,
+        extra: BTreeMap::new(),
+    };
+    let rendered = render_markdown_note(&frontmatter, &request.content)?;
+    let revision = sha256_hex(rendered.as_bytes());
+
+    for attempt in 1u32..=10_000 {
+        let filename = if attempt == 1 {
+            format!("{base_slug}.md")
+        } else {
+            format!("{base_slug}-{attempt}.md")
+        };
+        let candidate_relative = if clean_folder.is_empty() {
+            format!("{scope_prefix}/{filename}")
+        } else {
+            format!("{scope_prefix}/{clean_folder}/{filename}")
+        };
+        let validated = validate_note_path(notes_dir, &candidate_relative)?;
+        let _lock = lock_manager.acquire(&validated.relative_path)?;
+        if validated.absolute_path.exists() {
+            continue;
+        }
+        atomic_write_file(&validated.absolute_path, rendered.as_bytes())?;
+        return Ok(CreateNoteResult {
+            path: validated.relative_path,
+            title: trimmed_title.to_string(),
+            project: validated.project,
+            revision,
+        });
+    }
+
+    Err(SecondBrainError::InvalidPath(format!(
+        "Could not allocate unique filename for title '{trimmed_title}'"
+    )))
+}
+
+pub fn move_note_on_disk(
+    notes_dir: &Path,
+    lock_manager: &PathLockManager,
+    request: &MoveNoteRequest,
+) -> Result<MoveNoteResult, SecondBrainError> {
+    let source = validate_note_path(notes_dir, &request.source_path)?;
+    if let Some(slug) = request.target_project.as_deref() {
+        validate_project_slug(slug)?;
+    }
+
+    let source_subpath = strip_scope_prefix(&source.relative_path)?;
+    let destination_subpath = match request
+        .target_folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(target_folder) => {
+            let clean_folder = target_folder.replace('\\', "/");
+            let clean_folder = clean_folder.trim_matches('/');
+            let file_name = Path::new(source_subpath)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| SecondBrainError::InvalidPath(source.relative_path.clone()))?;
+            if clean_folder.is_empty() {
+                file_name.to_string()
+            } else {
+                format!("{clean_folder}/{file_name}")
+            }
+        }
+        None => source_subpath.to_string(),
+    };
+
+    let target_prefix = match request.target_project.as_deref() {
+        Some(slug) => format!("projects/{slug}"),
+        None => "shared".to_string(),
+    };
+    let desired_relative = format!("{target_prefix}/{destination_subpath}");
+    let desired_validated = validate_note_path(notes_dir, &desired_relative)?;
+
+    if desired_validated.relative_path == source.relative_path {
+        let _lock = lock_manager.acquire(&source.relative_path)?;
+        if !source.absolute_path.is_file() {
+            return Err(SecondBrainError::NoteNotFound(source.relative_path));
+        }
+        let bytes = fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
+            path: source.absolute_path.clone(),
+            source: error,
+        })?;
+        return Ok(MoveNoteResult {
+            source_path: source.relative_path.clone(),
+            destination_path: source.relative_path,
+            target_project: source.project,
+            revision: sha256_hex(&bytes),
+        });
+    }
+
+    let desired_stem = desired_validated
+        .relative_path
+        .strip_suffix(".md")
+        .unwrap_or(&desired_validated.relative_path);
+
+    for attempt in 1u32..=10_000 {
+        let candidate_relative = if attempt == 1 {
+            desired_validated.relative_path.clone()
+        } else {
+            format!("{desired_stem}-{attempt}.md")
+        };
+        let candidate = validate_note_path(notes_dir, &candidate_relative)?;
+        let _locks = lock_manager.acquire_pair(&source.relative_path, &candidate.relative_path)?;
+
+        if !source.absolute_path.is_file() {
+            return Err(SecondBrainError::NoteNotFound(source.relative_path));
+        }
+        if candidate.absolute_path.exists() {
+            continue;
+        }
+
+        let source_bytes = fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
+            path: source.absolute_path.clone(),
+            source: error,
+        })?;
+        let fallback_title = title_fallback_from_path(&source.relative_path);
+        let parsed = parse_markdown_note(&source_bytes, &fallback_title, source.project.as_deref())?;
+
+        let mut updated_frontmatter = parsed.frontmatter;
+        if updated_frontmatter.title.is_none() {
+            updated_frontmatter.title = Some(parsed.title);
+        }
+        updated_frontmatter.project = candidate.project.clone();
+        updated_frontmatter.updated = Some(now_rfc3339());
+        if let Some(updated_by) = request
+            .updated_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            updated_frontmatter.updated_by = Some(updated_by.to_string());
+        }
+
+        let rendered = render_markdown_note(&updated_frontmatter, &parsed.body)?;
+        let revision = sha256_hex(rendered.as_bytes());
+
+        // Write destination atomically before deleting source so a failure mid-move never loses text.
+        atomic_write_file(&candidate.absolute_path, rendered.as_bytes())?;
+        fs::remove_file(&source.absolute_path).map_err(|error| SecondBrainError::Io {
+            path: source.absolute_path.clone(),
+            source: error,
+        })?;
+
+        return Ok(MoveNoteResult {
+            source_path: source.relative_path,
+            destination_path: candidate.relative_path,
+            target_project: candidate.project,
+            revision,
+        });
+    }
+
+    Err(SecondBrainError::InvalidPath(format!(
+        "Could not allocate unique destination path for move of '{}'",
+        source.relative_path
+    )))
+}
+
+fn strip_scope_prefix(relative_path: &str) -> Result<&str, SecondBrainError> {
+    if let Some(rest) = relative_path.strip_prefix("shared/") {
+        return Ok(rest);
+    }
+    if let Some(rest) = relative_path.strip_prefix("projects/")
+        && let Some((_, subpath)) = rest.split_once('/')
+    {
+        return Ok(subpath);
+    }
+    Err(SecondBrainError::PathOutsideNotesDir(
+        relative_path.to_string(),
+    ))
 }
 
 pub fn list_conflict_notes(notes_dir: &Path) -> Result<Vec<ConflictNote>, SecondBrainError> {

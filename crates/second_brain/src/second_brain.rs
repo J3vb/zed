@@ -23,15 +23,17 @@ pub use project::{
 };
 pub use secrets::{ALLOW_NONSECRET_MARKER, ScanOptions, SecretFinding, scan_filename, scan_text};
 pub use storage::{
-    AppendNoteRequest, AppendNoteResult, ConflictNote, NoteDocument, NoteFrontmatter,
-    ValidatedNotePath, WriteNoteRequest, WriteNoteResult, today_journal_relative_path,
+    AppendNoteRequest, AppendNoteResult, ConflictNote, CreateNoteRequest, CreateNoteResult,
+    MoveNoteRequest, MoveNoteResult, NoteDocument, NoteFrontmatter, ValidatedNotePath,
+    WriteNoteRequest, WriteNoteResult, slugify_title, today_journal_relative_path,
     validate_note_path,
 };
 
 use project::resolve_project_for_workspace;
 use storage::{
-    PathLockManager, append_note_to_disk, ensure_notes_layout, list_conflict_notes,
-    parse_markdown_note, read_note_from_disk, write_note_to_disk,
+    PathLockManager, append_note_to_disk, create_note_on_disk, ensure_notes_layout,
+    list_conflict_notes, move_note_on_disk, parse_markdown_note, read_note_from_disk,
+    write_note_to_disk,
 };
 
 #[derive(Debug, Error)]
@@ -324,6 +326,26 @@ impl SecondBrain {
         let result = append_note_to_disk(&self.notes_dir, &self.lock_manager, &request)?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.path)?;
+        Ok(result)
+    }
+
+    pub fn create_note(
+        &self,
+        request: CreateNoteRequest,
+    ) -> Result<CreateNoteResult, SecondBrainError> {
+        let result = create_note_on_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        self.index
+            .upsert_note_from_disk(&self.notes_dir, &result.path)?;
+        Ok(result)
+    }
+
+    pub fn move_note(&self, request: MoveNoteRequest) -> Result<MoveNoteResult, SecondBrainError> {
+        let result = move_note_on_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        self.index
+            .upsert_note_from_disk(&self.notes_dir, &result.destination_path)?;
+        if result.source_path != result.destination_path {
+            self.index.remove_note(&result.source_path)?;
+        }
         Ok(result)
     }
 
