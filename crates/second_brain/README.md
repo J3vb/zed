@@ -64,6 +64,9 @@ Alle hoofdmethoden hangen aan [`SecondBrain`](src/second_brain.rs) (veilig te de
 | Functie | Doel voor het scherm |
 | --- | --- |
 | `brain.read_note(relative_path, max_chars) -> Result<NoteDocument, _>` | Leest notitie met frontmatter, `title`, `tags`, `updated`, `updated_by`, `revision` (SHA-256) en inhoud. |
+| `brain.create_note(CreateNoteRequest) -> Result<CreateNoteResult, _>` | Maakt een nieuwe notitie aan met een unieke bestandsnaam afgeleid van de titel (`<slug>.md`, `<slug>-2.md`, ...), inclusief secret-controle, per-pad lock en directe FTS5-indexering. |
+| `brain.move_note(MoveNoteRequest) -> Result<MoveNoteResult, _>` | Verplaatst een notitie naar een ander project (of naar `shared/`) met deadlock-vrije locks, botsingsvrije doelnaam (overschrijft nooit een bestaand bestand), bijgewerkte `project`-frontmatter en directe FTS5-indexupdate. |
+| `slugify_title(&str) -> String` | Hulpfunctie die een titel omzet naar een veilige bestandsnaam-slug (voor live preview in een dialoog). |
 | `brain.write_note(WriteNoteRequest) -> Result<WriteNoteResult, _>` | Schrijft atomisch met per-pad lock, secret-controle en optimistic concurrency (`expected_revision`). Zonder `expected_revision` op een bestaand bestand wordt een `.conflict-*.md` bewaarkopie gemaakt zodat nooit tekst verloren gaat. |
 | `brain.append_note(AppendNoteRequest) -> Result<AppendNoteResult, _>` | Voegt lock-veilig tekst toe (optioneel onder een `heading`) met secret-controle; gelijktijdige schrijfacties verliezen nooit tekst. |
 | `brain.resolve_absolute_path(relative_path) -> Result<PathBuf, _>` | Vertaalt een veilig relatief notitiepad naar het absolute bestandspad om het gewone `.md`-bestand rechtstreeks in Zed's editor te openen bij een klik. |
