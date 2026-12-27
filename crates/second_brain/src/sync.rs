@@ -22,7 +22,7 @@ const SYNC_ROOTS: &[&str] = &["notes", "_meta"];
 static SYNC_CONFLICT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 static URL_CREDENTIALS_REGEX: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i-u:[a-z][a-z0-9+.-]*://)([^/ \t\r\n:@]+):([^/ \t\r\n@]+)@").ok()
+    Regex::new(r"(?i-u:[a-z][a-z0-9+.-]*://)([^/ \t\r\n@]+)@").ok()
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
