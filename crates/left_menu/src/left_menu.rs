@@ -6,7 +6,7 @@ mod new_thread_page;
 mod page;
 mod projects_page;
 
-use agent_ui::AgentPanel;
+use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
 use settings_ui::SettingsWindow;
 use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
@@ -16,8 +16,6 @@ use workspace::{MultiWorkspace, MultiWorkspaceEvent, Workspace};
 pub use more_page::MorePage;
 pub use new_thread_page::NewThreadPage;
 pub use projects_page::ProjectsPage;
-
-const LOCAL_AGENTS_ACTION: &str = "zed::LocalAgents";
 
 actions!(
     left_menu,
@@ -119,14 +117,14 @@ fn update_workspace(
 
 /// The part of the menu above the thread list.
 pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
-    let (new_thread_open, projects_open) = {
+    let (new_thread_open, projects_open, local_agents_open) = {
         let workspace = workspace.read(cx);
         (
             workspace.page::<NewThreadPage>().is_some(),
             workspace.page::<ProjectsPage>().is_some(),
+            workspace.page::<LocalAgentsPage>().is_some(),
         )
     };
-    let local_agents = cx.build_action(LOCAL_AGENTS_ACTION, None).ok();
 
     v_flex()
         .p_1p5()
@@ -149,15 +147,13 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             projects_open,
             update_workspace(workspace, ProjectsPage::open),
         ))
-        .when_some(local_agents, |this, action| {
-            this.child(menu_item(
-                "left-menu-local-agents",
-                "Local Agents",
-                IconName::Server,
-                false,
-                move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx),
-            ))
-        })
+        .child(menu_item(
+            "left-menu-local-agents",
+            "Local Agents",
+            IconName::Server,
+            local_agents_open,
+            update_workspace(workspace, LocalAgentsPage::open_in_workspace),
+        ))
         .into_any_element()
 }
 

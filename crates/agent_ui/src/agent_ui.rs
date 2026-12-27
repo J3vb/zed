@@ -725,18 +725,7 @@ pub fn init(
              _: &zed_actions::LocalAgents,
              window: &mut Window,
              cx: &mut Context<Workspace>| {
-                let existing = workspace
-                    .active_pane()
-                    .read(cx)
-                    .items()
-                    .find_map(|item| item.downcast::<LocalAgentsPage>());
-                if let Some(existing) = existing {
-                    LocalAgentsPage::refresh(cx);
-                    workspace.activate_item(&existing, true, true, window, cx);
-                } else {
-                    let page = LocalAgentsPage::open(window, cx);
-                    workspace.add_item_to_active_pane(Box::new(page), None, true, window, cx);
-                }
+                LocalAgentsPage::open_in_workspace(workspace, window, cx);
             },
         );
     })

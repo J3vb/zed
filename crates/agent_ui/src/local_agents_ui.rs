@@ -12,7 +12,10 @@ use ui::{
     ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
     WithScrollbar, prelude::*,
 };
-use workspace::item::{Item, ItemEvent};
+use workspace::{
+    Workspace,
+    item::{Item, ItemEvent},
+};
 
 use crate::local_models::{
     EngineState, Fit, Hardware, HubModel, LocalModelStore, ModelState, ModelVersion,
@@ -94,6 +97,34 @@ impl LocalAgentsPage {
     pub fn open(window: &mut Window, cx: &mut App) -> Entity<Self> {
         Self::refresh(cx);
         cx.new(|cx| Self::new(window, cx))
+    }
+
+    pub fn open_in_workspace(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        if workspace.full_area_enabled() {
+            if workspace.page::<Self>().is_some() {
+                Self::refresh(cx);
+            } else {
+                let page = Self::open(window, cx);
+                workspace.show_page(page, window, cx);
+            }
+            return;
+        }
+        let existing = workspace
+            .active_pane()
+            .read(cx)
+            .items()
+            .find_map(|item| item.downcast::<Self>());
+        if let Some(existing) = existing {
+            Self::refresh(cx);
+            workspace.activate_item(&existing, true, true, window, cx);
+        } else {
+            let page = Self::open(window, cx);
+            workspace.add_item_to_active_pane(Box::new(page), None, true, window, cx);
+        }
     }
 
     pub fn refresh(cx: &mut App) {
@@ -1680,6 +1711,24 @@ mod tests {
                 size
             );
         }
+    }
+
+    #[gpui::test]
+    async fn opens_as_full_area_page_when_enabled(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer::default()));
+        let (_, cx) = open_page(&server, None, cx);
+        let project = project::Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.enable_full_area::<crate::AgentPanel>(cx);
+            LocalAgentsPage::open_in_workspace(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.page::<LocalAgentsPage>().is_some());
+            assert_eq!(workspace.active_pane().read(cx).items_len(), 0);
+        });
     }
 
     #[test]
