@@ -34,6 +34,8 @@ jobs:
           jq -r --arg root "$PWD/" '.packages[] | "\(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml"))\t\(.name)"' |
           sort > "$RUNNER_TEMP/packages"
         git diff --name-only "$base" HEAD |
+          # Shared files belong to no crate, so test the app that is built from them.
+          sed -E 's#^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|assets/).*#crates/zed/#' |
           { grep -oP '^(crates|tooling)/[^/]+(?=/)' || true; } |
           sort -u > "$RUNNER_TEMP/changed"
         packages="$(join -t "$(printf '\t')" -o 2.2 "$RUNNER_TEMP/changed" "$RUNNER_TEMP/packages" | sed 's/^/-p /' | paste -sd ' ')"
