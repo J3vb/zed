@@ -254,6 +254,7 @@ impl RenderOnce for RegistryCard {
 
 pub(crate) fn card_frame(cx: &App) -> Div {
     v_flex()
+        .flex_none()
         .p_3()
         .mt_4()
         .w_full()

@@ -912,7 +912,7 @@ impl LocalAgentsPage {
 
     fn render_memory(&self, cx: &App) -> Option<Div> {
         let store = self.store.read(cx);
-        let line = h_flex().pt_4().gap_3();
+        let line = h_flex().flex_none().pt_4().gap_3();
         if !store.is_local() {
             return Some(
                 line.child(
@@ -1241,9 +1241,12 @@ impl Render for LocalAgentsPage {
                     .children(self.render_memory(cx))
                     .children(
                         self.render_engine_notice(cx)
-                            .map(|notice| div().pt_4().child(notice)),
+                            .map(|notice| div().flex_none().pt_4().child(notice)),
                     )
-                    .children(self.render_error(cx).map(|error| div().pt_4().child(error)))
+                    .children(
+                        self.render_error(cx)
+                            .map(|error| div().flex_none().pt_4().child(error)),
+                    )
                     .children(self.render_empty_state(!cards.is_empty(), cx))
                     .children(cards),
             )
