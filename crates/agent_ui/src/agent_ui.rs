@@ -11,6 +11,10 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+mod local_agents_ui;
+mod local_engine;
+mod local_models;
+mod local_server_ui;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
@@ -71,6 +75,7 @@ pub use crate::agent_panel::{
     ThreadTitleRegenerationResult,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
+pub use crate::local_agents_ui::LocalAgentsPage;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
@@ -681,6 +686,9 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
+    if !is_eval {
+        local_models::init(cx);
+    }
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
@@ -709,6 +717,25 @@ pub fn init(
                         window,
                         cx,
                     );
+                }
+            },
+        );
+        workspace.register_action(
+            |workspace: &mut Workspace,
+             _: &zed_actions::LocalAgents,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                let existing = workspace
+                    .active_pane()
+                    .read(cx)
+                    .items()
+                    .find_map(|item| item.downcast::<LocalAgentsPage>());
+                if let Some(existing) = existing {
+                    LocalAgentsPage::refresh(cx);
+                    workspace.activate_item(&existing, true, true, window, cx);
+                } else {
+                    let page = LocalAgentsPage::open(window, cx);
+                    workspace.add_item_to_active_pane(Box::new(page), None, true, window, cx);
                 }
             },
         );

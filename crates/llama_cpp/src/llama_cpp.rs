@@ -10,6 +10,7 @@ pub use language_model_core::chat_completion::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use url::Url;
 
 pub const LLAMA_CPP_API_URL: &str = "http://localhost:8080";
@@ -229,9 +230,23 @@ pub struct ModelEntry {
     /// Present in router mode; reports whether the model is currently loaded.
     #[serde(default)]
     pub status: Option<ModelStatus>,
+    /// Present in router mode; false for models the server did not download itself.
+    #[serde(default)]
+    pub can_remove: bool,
 }
 
 impl ModelEntry {
+    /// Whether all of the model's files are on disk. The router also lists
+    /// models that are still downloading or whose download stopped halfway.
+    pub fn is_downloaded(&self) -> bool {
+        self.status.as_ref().is_none_or(|status| {
+            !matches!(
+                status.value.as_str(),
+                "downloading" | "downloaded" | "incomplete"
+            )
+        })
+    }
+
     /// Whether this entry came from a server running in router mode.
     pub fn is_router_entry(&self) -> bool {
         self.status.is_some()
@@ -277,8 +292,12 @@ pub struct Architecture {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ModelStatus {
-    /// One of `loaded`, `loading`, `unloaded`, `downloading`, `downloaded`, `sleeping`.
+    /// One of `loaded`, `loading`, `unloaded`, `downloading`, `downloaded`, `sleeping`,
+    /// `incomplete`.
     pub value: String,
+    /// Whether the last attempt to load the model failed.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// Response of `GET /props`, describing the loaded model.
@@ -395,6 +414,22 @@ pub struct ModelEventData {
     /// Present on a `loading` status, reporting per-stage load progress.
     #[serde(default)]
     pub progress: Option<LoadProgress>,
+    /// Present on `download_failed` when the user paused or cancelled the download.
+    #[serde(default)]
+    pub stopped: bool,
+    /// The documented place for the files of a `download_progress` event,
+    /// although llama.cpp nests them under `progress`.
+    #[serde(flatten)]
+    pub files: HashMap<String, Value>,
+}
+
+/// Bytes downloaded so far across the files of one model.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub struct DownloadProgress {
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub total: u64,
 }
 
 /// Per-stage load progress carried by a `loading` event. A model loads its
@@ -408,6 +443,9 @@ pub struct LoadProgress {
     pub current: String,
     #[serde(default)]
     pub value: f32,
+    /// A `download_progress` event reports its files by URL here instead.
+    #[serde(flatten)]
+    pub files: HashMap<String, Value>,
 }
 
 impl LoadProgress {
@@ -442,12 +480,38 @@ impl ModelEvent {
     /// ticks return `false` — only terminal load/unload and list changes matter.
     pub fn changes_model_state(&self) -> bool {
         match self.event.as_str() {
-            "models_reload" | "model_remove" => true,
+            "models_reload" | "model_remove" | "download_finished" => true,
             _ => matches!(
                 self.data.as_ref().and_then(|data| data.status.as_deref()),
                 Some("loaded" | "unloaded")
             ),
         }
+    }
+
+    /// Combined progress of all files in a `download_progress` event.
+    pub fn download_progress(&self) -> Option<DownloadProgress> {
+        if self.event != "download_progress" {
+            return None;
+        }
+        let data = self.data.as_ref()?;
+        let combined = data
+            .progress
+            .iter()
+            .flat_map(|progress| progress.files.values())
+            .chain(data.files.values())
+            .filter_map(|file| DownloadProgress::deserialize(file).ok())
+            .fold(DownloadProgress::default(), |combined, file| {
+                DownloadProgress {
+                    done: combined.done.saturating_add(file.done),
+                    total: combined.total.saturating_add(file.total),
+                }
+            });
+        Some(combined)
+    }
+
+    /// Whether this event reports a download that broke off on its own.
+    pub fn is_download_failure(&self) -> bool {
+        self.event == "download_failed" && !self.data.as_ref().is_some_and(|data| data.stopped)
     }
 
     /// The non-zero exit code of a failed load, if this event reports one.
@@ -611,6 +675,66 @@ pub async fn get_props(
     let props: Props =
         serde_json::from_str(&body).context("Unable to parse llama.cpp props response")?;
     Ok(props)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelAction {
+    /// Downloads a `user/repo:QUANT` from Hugging Face, resuming partial files.
+    Download,
+    Load,
+    Unload,
+    /// Deletes the model's files, cancelling its download if one is running.
+    Remove,
+}
+
+/// Asks a server in router mode to change one of its models. Returns once the
+/// server accepted the request; downloads and loads continue in the background.
+pub async fn run_model_action(
+    client: &dyn HttpClient,
+    api_url: &str,
+    api_key: Option<&str>,
+    action: ModelAction,
+    model: &str,
+    extra_headers: &CustomHeaders,
+) -> Result<()> {
+    let (method, uri) = match action {
+        ModelAction::Download => (Method::POST, format!("{api_url}/models")),
+        ModelAction::Load => (Method::POST, format!("{api_url}/models/load")),
+        ModelAction::Unload => (Method::POST, format!("{api_url}/models/unload")),
+        ModelAction::Remove => (
+            Method::DELETE,
+            Url::parse_with_params(&format!("{api_url}/models"), [("model", model)])
+                .context("invalid llama.cpp API URL")?
+                .to_string(),
+        ),
+    };
+    let body = if action == ModelAction::Remove {
+        AsyncBody::default()
+    } else {
+        AsyncBody::from(serde_json::json!({ "model": model }).to_string())
+    };
+    let request = HttpRequest::builder()
+        .method(method)
+        .uri(uri)
+        .header("Content-Type", "application/json")
+        .when_some(api_key, |builder, api_key| {
+            builder.header("Authorization", format!("Bearer {api_key}"))
+        })
+        .extra_headers(extra_headers)
+        .body(body)?;
+
+    let mut response = client.send(request).await?;
+    let mut body = String::new();
+    response.body_mut().read_to_string(&mut body).await?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+
+    let message = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|body| Some(body.get("error")?.get("message")?.as_str()?.to_string()))
+        .unwrap_or(body);
+    anyhow::bail!("{message} ({})", response.status())
 }
 
 /// Opens the router's `GET /models/sse` event stream. Each item is one parsed
@@ -812,6 +936,38 @@ mod tests {
             !model_event(serde_json::json!({ "model": "m", "event": "download_progress" }))
                 .changes_model_state()
         );
+    }
+
+    #[test]
+    fn model_event_download_progress_and_failure() {
+        let files = serde_json::json!({
+            "https://example.test/a.gguf": { "done": 10, "total": 100 },
+            "https://example.test/b.gguf": { "done": 5, "total": 20 }
+        });
+        for data in [serde_json::json!({ "progress": files }), files] {
+            let progress = model_event(serde_json::json!({
+                "model": "m", "event": "download_progress", "data": data
+            }));
+            assert_eq!(
+                progress.download_progress(),
+                Some(DownloadProgress {
+                    done: 15,
+                    total: 120
+                })
+            );
+            assert!(!progress.is_download_failure());
+        }
+
+        for (data, failed) in [
+            (serde_json::json!({}), true),
+            (Value::Null, true),
+            (serde_json::json!({ "stopped": true }), false),
+        ] {
+            let event = model_event(
+                serde_json::json!({ "model": "m", "event": "download_failed", "data": data }),
+            );
+            assert_eq!(event.is_download_failure(), failed);
+        }
     }
 
     #[test]

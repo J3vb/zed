@@ -39,6 +39,7 @@ use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
 use crate::agent_connection_store::AgentConnectionStore;
 use crate::completion_provider::{AgentContextSelection, AgentContextSource};
+use crate::local_models::{LocalModelStore, ModelState, thinking_choice};
 use crate::system_notifications::NotificationTag;
 use crate::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, compose_terminal_thread_title,
@@ -80,7 +81,7 @@ use gpui::{
     Task, TaskExt, WeakEntity, prelude::*, pulsating_between,
 };
 use language::LanguageRegistry;
-use language_model::LanguageModelRegistry;
+use language_model::{LanguageModel, LanguageModelRegistry};
 use notifications::status_toast::StatusToast;
 use project::{Project, ProjectPath, Worktree};
 use settings::{NotifyWhenAgentWaiting, Settings, SettingsStore, update_settings_file};
@@ -2068,6 +2069,29 @@ impl AgentPanel {
 
         self.selected_agent = action.agent.clone().into();
         self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
+    }
+
+    /// Opens a new Zed Agent thread that talks to a local model.
+    fn new_local_agent_thread(
+        &mut self,
+        model: &LanguageModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_open_project(cx) {
+            return;
+        }
+
+        self.selected_agent = Agent::NativeAgent;
+        self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
+        if let Some(conversation_view) = self.active_conversation_view().cloned() {
+            Self::apply_model_override_when_ready(
+                &conversation_view,
+                format!("{}/{}", model.provider_id, model.id.0),
+                thinking_choice(model, cx),
+                cx,
+            );
+        }
     }
 
     fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
@@ -4754,27 +4778,42 @@ impl AgentPanel {
         self.ensure_sibling_host_installed(&conversation_view, window, cx);
 
         if let Some(model) = model_override {
-            // The native thread is constructed asynchronously after the
-            // connection establishes. Wait for the first `RootThreadUpdated`
-            // event that yields a native thread, then apply the override once.
-            let applied = Cell::new(false);
-            cx.subscribe(
-                &conversation_view,
-                move |_this, view, _event: &RootThreadUpdated, cx| {
-                    if applied.get() {
-                        return;
-                    }
-                    let Some(native_thread) = view.read(cx).as_native_thread(cx) else {
-                        return;
-                    };
-                    apply_native_model_override(&native_thread, &model, cx);
-                    applied.set(true);
-                },
-            )
-            .detach();
+            Self::apply_model_override_when_ready(&conversation_view, model, None, cx);
         }
 
         AgentThread { conversation_view }
+    }
+
+    fn apply_model_override_when_ready(
+        conversation_view: &Entity<ConversationView>,
+        model: String,
+        thinking: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(native_thread) = conversation_view.read(cx).as_native_thread(cx) {
+            apply_native_model_override(&native_thread, &model, cx);
+            apply_thinking_choice(&native_thread, thinking.as_deref(), cx);
+            return;
+        }
+        // The native thread is constructed asynchronously after the
+        // connection establishes. Wait for the first `RootThreadUpdated`
+        // event that yields a native thread, then apply the override once.
+        let applied = Cell::new(false);
+        cx.subscribe(
+            conversation_view,
+            move |_this, view, _event: &RootThreadUpdated, cx| {
+                if applied.get() {
+                    return;
+                }
+                let Some(native_thread) = view.read(cx).as_native_thread(cx) else {
+                    return;
+                };
+                apply_native_model_override(&native_thread, &model, cx);
+                apply_thinking_choice(&native_thread, thinking.as_deref(), cx);
+                applied.set(true);
+            },
+        )
+        .detach();
     }
 
     fn ensure_sibling_host_installed(
@@ -4822,6 +4861,18 @@ impl AgentPanel {
     }
 }
 
+/// The local models that can be chatted with, by name.
+fn local_models(cx: &App) -> Vec<LanguageModel> {
+    let Some(provider) = LanguageModelRegistry::read_global(cx)
+        .provider(&language_models::provider::llama_cpp::PROVIDER_ID)
+    else {
+        return Vec::new();
+    };
+    let mut models = provider.provided_models(cx);
+    models.sort_by_cached_key(|model| model.name.0.to_lowercase());
+    models
+}
+
 /// Apply a `provider/model-id` model override to a freshly-created native thread.
 /// Best-effort: logs an error and leaves the default model in place if the
 /// string can't be parsed or the model isn't registered.
@@ -4846,6 +4897,26 @@ pub(crate) fn apply_native_model_override(
     };
     thread.update(cx, |thread, cx| {
         thread.set_model(model, cx);
+    });
+}
+
+/// Applies "off", "on" or a level of the thread's model. Levels that the model
+/// doesn't have are left out, because the server refuses them.
+fn apply_thinking_choice(thread: &Entity<agent::Thread>, choice: Option<&str>, cx: &mut App) {
+    let Some(choice) = choice else {
+        return;
+    };
+    thread.update(cx, |thread, cx| {
+        let level = thread.model().and_then(|model| {
+            model
+                .supported_effort_levels()
+                .into_iter()
+                .find(|level| level.value == choice)
+        });
+        thread.set_thinking_enabled(choice != "off", cx);
+        if choice != "off" {
+            thread.set_thinking_effort(level.map(|level| level.value.to_string()), cx);
+        }
     });
 }
 
@@ -6174,6 +6245,65 @@ impl AgentPanel {
 
                             menu
                         })
+                        .separator()
+                        .header("Local Agents")
+                        .map(|mut menu| {
+                            for model in local_models(cx) {
+                                let name = model.name.0.clone();
+                                let status = LocalModelStore::global(cx)
+                                    .read(cx)
+                                    .state_of(&model.id.0)
+                                    .map(|state| match state {
+                                        ModelState::Loaded => "In memory",
+                                        ModelState::Loading => "Starting…",
+                                        _ => "Starts when used",
+                                    });
+                                let workspace = workspace.clone();
+                                menu = menu.custom_entry(
+                                    move |_, _| {
+                                        h_flex()
+                                            .w_full()
+                                            .gap_4()
+                                            .justify_between()
+                                            .child(
+                                                h_flex()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        Icon::new(IconName::AiLlamaCpp)
+                                                            .size(IconSize::Small)
+                                                            .color(Color::Muted),
+                                                    )
+                                                    .child(Label::new(name.clone())),
+                                            )
+                                            .children(status.map(|status| {
+                                                Label::new(status)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted)
+                                            }))
+                                            .into_any_element()
+                                    },
+                                    move |window, cx| {
+                                        if let Some(workspace) = workspace.upgrade()
+                                            && let Some(panel) =
+                                                workspace.read(cx).panel::<AgentPanel>(cx)
+                                        {
+                                            panel.update(cx, |panel, cx| {
+                                                panel.new_local_agent_thread(&model, window, cx)
+                                            });
+                                        }
+                                    },
+                                );
+                            }
+                            menu
+                        })
+                        .item(
+                            ContextMenuEntry::new("Add More Local Agents")
+                                .icon(IconName::Plus)
+                                .icon_color(Color::Muted)
+                                .handler(|window, cx| {
+                                    window.dispatch_action(Box::new(zed_actions::LocalAgents), cx)
+                                }),
+                        )
                         .separator()
                         .item(
                             ContextMenuEntry::new("Add More Agents")
@@ -15189,6 +15319,78 @@ mod tests {
                     .is_thread_only(),
             )
         })
+    }
+
+    #[gpui::test]
+    async fn test_local_agent_opens_thread_with_its_model(cx: &mut TestAppContext) {
+        let (panel, _, mut cx) = open_draft(cx).await;
+        let cx = &mut cx;
+        let local_provider = Arc::new(
+            language_model::fake_provider::FakeLanguageModelProvider::new(
+                language_models::provider::llama_cpp::PROVIDER_ID,
+                language_model::LanguageModelProviderName::new("llama.cpp"),
+            ),
+        );
+        let model = local_provider.model("acme/Tiny-1B-GGUF:Q4_K_M");
+        cx.update(|_, cx| {
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.register_provider(local_provider.clone(), cx);
+            });
+            assert!(local_models(cx).iter().any(|local| local.id == model.id));
+        });
+
+        for selected_agent in [
+            Agent::NativeAgent,
+            Agent::Custom {
+                id: "other-agent".into(),
+            },
+        ] {
+            panel.update_in(cx, |panel, window, cx| {
+                panel.selected_agent = selected_agent;
+                panel.new_local_agent_thread(&model, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                active_thread_options(&panel, cx).1.as_deref(),
+                Some("acme/Tiny-1B-GGUF:Q4_K_M")
+            );
+        }
+
+        for (choice, enabled) in [("on", true), ("off", false)] {
+            cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings
+                            .language_models
+                            .get_or_insert_default()
+                            .llama_cpp
+                            .get_or_insert_default()
+                            .server
+                            .get_or_insert_default()
+                            .models = Some(
+                            [(
+                                "acme/Tiny-1B-GGUF:Q4_K_M".to_string(),
+                                settings::LlamaCppModelSettingsContent {
+                                    context_size: None,
+                                    thinking: Some(choice.into()),
+                                },
+                            )]
+                            .into_iter()
+                            .collect(),
+                        );
+                    })
+                })
+            });
+            panel.update_in(cx, |panel, window, cx| {
+                panel.new_local_agent_thread(&model, window, cx)
+            });
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, cx| {
+                let view = panel.active_conversation_view().expect("a thread");
+                let thread = view.read(cx).as_native_thread(cx).expect("a Zed thread");
+                assert_eq!(thread.read(cx).thinking_enabled(), enabled);
+            });
+        }
     }
 
     #[gpui::test]
