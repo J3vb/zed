@@ -27,6 +27,9 @@ pub struct Model {
     pub supports_tools: bool,
     pub supports_images: bool,
     pub supports_thinking: bool,
+    /// Accepted `reasoning_effort` values, ordered from lowest to highest.
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
 }
 
 impl Model {
@@ -45,6 +48,7 @@ impl Model {
             supports_tools,
             supports_images,
             supports_thinking,
+            reasoning_efforts: Vec::new(),
         }
     }
 
@@ -186,6 +190,8 @@ pub struct ChatCompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<StreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_template_kwargs: Option<ChatTemplateKwargs>,
 }
 
@@ -322,7 +328,19 @@ impl Props {
             .chat_template
             .as_deref()
             .is_some_and(|template| template.contains("enable_thinking"));
-        preserves_reasoning || toggles_thinking
+        preserves_reasoning || toggles_thinking || !self.reasoning_efforts().is_empty()
+    }
+
+    /// The `reasoning_effort` values the chat template accepts, ordered from
+    /// lowest to highest. Values that turn thinking off are left out, because
+    /// `enable_thinking` controls that.
+    pub fn reasoning_efforts(&self) -> Vec<String> {
+        self.chat_template_caps
+            .iter()
+            .flat_map(|caps| caps.reasoning_effort_levels.iter().flatten())
+            .filter(|effort| !matches!(effort.as_str(), "none" | "off"))
+            .cloned()
+            .collect()
     }
 }
 
@@ -350,6 +368,9 @@ pub struct ChatTemplateCaps {
     pub supports_tools: bool,
     #[serde(default)]
     pub supports_preserve_reasoning: bool,
+    /// Absent on older servers, which don't report the accepted levels.
+    #[serde(default)]
+    pub reasoning_effort_levels: Option<Vec<String>>,
 }
 
 /// An event from the router's `/models/sse` feed, which the provider subscribes
