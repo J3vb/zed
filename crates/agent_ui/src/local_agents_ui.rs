@@ -1715,16 +1715,23 @@ mod tests {
             ..Default::default()
         }));
         let (page, cx) = open_page(&server, None, cx);
-        use_settings_file(cx).await;
-        cx.update(|_, cx| {
-            cx.set_http_client(FakeHttpClient::create(|_| async {
-                futures::future::pending().await
-            }));
-        });
+        let progress = Arc::new(crate::local_engine_install::InstallProgress::default());
+        progress
+            .file_count
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .file_index
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .received
+            .store(50_000_000, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .total
+            .store(100_000_000, std::sync::atomic::Ordering::Relaxed);
         page.update(cx, |page, cx| {
             page.store.update(cx, |store, cx| {
                 store.set_program(ProgramSource::Missing);
-                store.install_engine(cx);
+                store.set_installing(progress, cx);
             })
         });
         let shown = tree(cx);

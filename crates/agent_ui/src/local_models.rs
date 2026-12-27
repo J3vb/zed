@@ -274,6 +274,12 @@ impl LocalModelStore {
         self.installing.as_ref().map(|(progress, _)| &**progress)
     }
 
+    #[cfg(test)]
+    pub fn set_installing(&mut self, progress: Arc<InstallProgress>, cx: &mut Context<Self>) {
+        self.installing = Some((progress, cx.spawn(async move |_, _| futures::future::pending().await)));
+        cx.notify();
+    }
+
     /// Downloads llama.cpp and starts it.
     pub fn install_engine(&mut self, cx: &mut Context<Self>) {
         if self.installing.is_some() || self.owns_engine() {
