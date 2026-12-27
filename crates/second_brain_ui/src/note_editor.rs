@@ -297,8 +297,10 @@ impl SecondBrainPage {
         }
         editor.saving = true;
         editor.problem = None;
-        editor.title.update(cx, |title, cx| title.set_read_only(true, cx));
-        editor.body.update(cx, |body, cx| body.set_read_only(true, cx));
+        editor
+            .title
+            .update(cx, |title, _| title.set_read_only(true));
+        editor.body.update(cx, |body, _| body.set_read_only(true));
         let draft = editor.draft(cx);
         let store: Entity<SecondBrainStore> = self.store.clone();
         let work = store.update(cx, |store, cx| {
@@ -315,8 +317,10 @@ impl SecondBrainPage {
                     return;
                 };
                 editor.saving = false;
-                editor.title.update(cx, |title, cx| title.set_read_only(false, cx));
-                editor.body.update(cx, |body, cx| body.set_read_only(false, cx));
+                editor
+                    .title
+                    .update(cx, |title, _| title.set_read_only(false));
+                editor.body.update(cx, |body, _| body.set_read_only(false));
                 editor.problem = match outcome {
                     Ok(SaveOutcome::Saved { path }) => {
                         this.show_saved_note(path);
