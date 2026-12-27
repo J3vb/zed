@@ -4,6 +4,7 @@ pub mod mcp;
 pub mod project;
 pub mod secrets;
 pub mod storage;
+pub mod sync;
 pub mod workspace_project;
 
 use parking_lot::RwLock;
@@ -33,6 +34,9 @@ pub use storage::{
     MoveNoteRequest, MoveNoteResult, NoteDocument, NoteFrontmatter, ValidatedNotePath,
     WriteNoteRequest, WriteNoteResult, slugify_title, today_journal_relative_path,
     validate_note_path,
+};
+pub use sync::{
+    BlockedNote, GitSyncConfig, GitSyncCoordinator, SyncState, SyncStatus, SyncStatusCallback,
 };
 pub use workspace_project::{WorkspaceProject, slugify};
 
@@ -96,6 +100,9 @@ pub enum SecondBrainError {
     #[error("MCP server error: {0}")]
     McpServer(String),
 
+    #[error("Git sync error: {0}")]
+    Sync(String),
+
     #[error("I/O error at {path}: {source}")]
     Io {
         path: PathBuf,
@@ -153,6 +160,7 @@ pub struct SecondBrain {
     lock_manager: PathLockManager,
     local_project_overrides: RwLock<BTreeMap<PathBuf, String>>,
     active_workspace: RwLock<Option<PathBuf>>,
+    sync_notifier: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl SecondBrain {
@@ -176,7 +184,18 @@ impl SecondBrain {
             lock_manager,
             local_project_overrides: RwLock::new(config.local_project_overrides),
             active_workspace: RwLock::new(None),
+            sync_notifier: RwLock::new(None),
         })
+    }
+
+    pub(crate) fn set_sync_notifier(&self, notifier: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self.sync_notifier.write() = notifier;
+    }
+
+    fn notify_sync_change(&self) {
+        if let Some(notifier) = self.sync_notifier.read().as_ref() {
+            notifier();
+        }
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -322,6 +341,7 @@ impl SecondBrain {
                 self.index
                     .upsert_note_from_disk(&self.notes_dir, backup_path)?;
             }
+            self.notify_sync_change();
         }
         Ok(result)
     }
@@ -333,6 +353,7 @@ impl SecondBrain {
         let result = append_note_to_disk(&self.notes_dir, &self.lock_manager, &request)?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.path)?;
+        self.notify_sync_change();
         Ok(result)
     }
 
@@ -343,6 +364,7 @@ impl SecondBrain {
         let result = create_note_on_disk(&self.notes_dir, &self.lock_manager, &request)?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.path)?;
+        self.notify_sync_change();
         Ok(result)
     }
 
@@ -353,6 +375,7 @@ impl SecondBrain {
         if result.source_path != result.destination_path {
             self.index.remove_note(&result.source_path)?;
         }
+        self.notify_sync_change();
         Ok(result)
     }
 
@@ -402,6 +425,14 @@ pub fn start_mcp_server(
     config: McpServerConfig,
 ) -> Result<McpHttpServer, SecondBrainError> {
     McpHttpServer::start(brain, config)
+}
+
+pub fn start_git_sync(
+    brain: Arc<SecondBrain>,
+    config: GitSyncConfig,
+    on_status: Option<SyncStatusCallback>,
+) -> Result<GitSyncCoordinator, SecondBrainError> {
+    GitSyncCoordinator::start(brain, config, on_status)
 }
 
 fn read_project_summary(notes_dir: &Path, slug: &str) -> Option<String> {

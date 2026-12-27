@@ -16860,6 +16860,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "smol",
  "sqlez",
  "sysinfo 0.39.6",
  "tempfile",
