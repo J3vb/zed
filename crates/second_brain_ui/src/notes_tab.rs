@@ -459,17 +459,15 @@ impl SecondBrainPage {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(destination_path) => {
-                        this.error = None;
-                        this.show_saved_note(destination_path);
-                        this.reload(cx);
-                    }
-                    Err(error) => {
-                        this.error = Some(format!("{error:#}").into());
-                        cx.notify();
-                    }
+            this.update(cx, |this, cx| match result {
+                Ok(destination_path) => {
+                    this.error = None;
+                    this.show_saved_note(destination_path);
+                    this.reload(cx);
+                }
+                Err(error) => {
+                    this.error = Some(format!("{error:#}").into());
+                    cx.notify();
                 }
             })
         })

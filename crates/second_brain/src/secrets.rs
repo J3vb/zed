@@ -132,8 +132,8 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
 
     definitions
         .iter()
-        .filter_map(|(rule, description, pattern, value_group)| {
-            match Regex::new(pattern) {
+        .filter_map(
+            |(rule, description, pattern, value_group)| match Regex::new(pattern) {
                 Ok(regex) => Some(SecretPattern {
                     rule,
                     description,
@@ -144,8 +144,8 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
                     log::error!("Invalid secret scanner regex for rule {rule}: {error}");
                     None
                 }
-            }
-        })
+            },
+        )
         .collect()
 });
 
@@ -335,9 +335,7 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
             .iter()
             .any(|keyword| lower_line.contains(keyword));
 
-        if has_suspicious_context
-            && let Some(token_regex) = ENTROPY_TOKEN_REGEX.as_ref()
-        {
+        if has_suspicious_context && let Some(token_regex) = ENTROPY_TOKEN_REGEX.as_ref() {
             for token_match in token_regex.find_iter(line) {
                 if overlaps_existing(&matched_ranges, token_match.start(), token_match.end()) {
                     continue;
@@ -350,8 +348,9 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
                     matched_ranges.push((token_match.start(), token_match.end()));
                     findings.push(SecretFinding {
                         rule: "high_entropy_secret".to_string(),
-                        description: "High-entropy secret-like token detected near sensitive keyword"
-                            .to_string(),
+                        description:
+                            "High-entropy secret-like token detected near sensitive keyword"
+                                .to_string(),
                         line: line_number,
                         column: token_match.start() + 1,
                     });
@@ -415,16 +414,18 @@ fn is_placeholder_value(raw_value: &str) -> bool {
     if (trimmed.starts_with('<') && trimmed.ends_with('>'))
         || trimmed.starts_with("${")
         || trimmed.starts_with("$(")
-        || (trimmed.starts_with('$') && trimmed[1..].chars().all(|character| character.is_ascii_alphanumeric() || character == '_'))
+        || (trimmed.starts_with('$')
+            && trimmed[1..]
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_'))
         || trimmed.starts_with("env:")
     {
         return true;
     }
 
-    if trimmed
-        .chars()
-        .all(|character| character == '*' || character == 'x' || character == 'X' || character == '.')
-    {
+    if trimmed.chars().all(|character| {
+        character == '*' || character == 'x' || character == 'X' || character == '.'
+    }) {
         return true;
     }
 
@@ -472,7 +473,10 @@ fn is_entropy_exempt(line: &str, start: usize, token: &str) -> bool {
         return true;
     }
 
-    if UUID_REGEX.as_ref().is_some_and(|regex| regex.is_match(token)) {
+    if UUID_REGEX
+        .as_ref()
+        .is_some_and(|regex| regex.is_match(token))
+    {
         return true;
     }
 
@@ -571,7 +575,8 @@ mod tests {
     #[test]
     fn detects_suspicious_assignments_and_ignores_placeholders() {
         let fake_password = ["SuperS3cret", "Pass!9921"].concat();
-        let safe_text = "API_KEY=<YOUR_API_KEY>\nDB_PASSWORD=${DB_PASS}\nTOKEN=REDACTED\nmax_tokens: 4096\n";
+        let safe_text =
+            "API_KEY=<YOUR_API_KEY>\nDB_PASSWORD=${DB_PASS}\nTOKEN=REDACTED\nmax_tokens: 4096\n";
         assert!(scan_text(safe_text, ScanOptions::default()).is_empty());
 
         let unsafe_text = format!("DB_PASSWORD=\"{fake_password}\"\n");
@@ -615,7 +620,12 @@ mod tests {
 
     #[test]
     fn detects_connection_string_with_password_and_high_entropy() {
-        let fake_db_url = ["postgres://admin:", "FakeDbP4ss987!", "@db.example.internal:5432/app"].concat();
+        let fake_db_url = [
+            "postgres://admin:",
+            "FakeDbP4ss987!",
+            "@db.example.internal:5432/app",
+        ]
+        .concat();
         let findings = scan_text(&fake_db_url, ScanOptions::default());
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].rule, "connection_string_password");

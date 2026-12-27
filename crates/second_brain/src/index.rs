@@ -176,9 +176,9 @@ impl NoteIndex {
                     insert_note_record(&connection, record)?;
                 }
 
-                connection.exec_bound("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?);")?(
-                    SCHEMA_VERSION,
-                )?;
+                connection.exec_bound(
+                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?);",
+                )?(SCHEMA_VERSION)?;
                 Ok(())
             })
             .map_err(|error| SecondBrainError::Index(error.to_string()))?;
@@ -225,11 +225,12 @@ impl NoteIndex {
 
         for (relative_path, absolute_path, mtime_nanos, size_bytes) in disk_files {
             disk_paths.insert(relative_path.clone());
-            let unchanged = existing_map
-                .get(&relative_path)
-                .is_some_and(|&(stored_mtime, stored_size)| {
-                    stored_mtime == mtime_nanos && stored_size == size_bytes
-                });
+            let unchanged =
+                existing_map
+                    .get(&relative_path)
+                    .is_some_and(|&(stored_mtime, stored_size)| {
+                        stored_mtime == mtime_nanos && stored_size == size_bytes
+                    });
             if unchanged {
                 continue;
             }
@@ -343,7 +344,12 @@ impl NoteIndex {
             );
             let mut text_params: Vec<String> = vec![match_query];
 
-            append_scope_filter(&mut sql, &mut text_params, &scope, query.active_project.as_deref());
+            append_scope_filter(
+                &mut sql,
+                &mut text_params,
+                &scope,
+                query.active_project.as_deref(),
+            );
             if let Some(folder) = normalized_folder {
                 sql.push_str(" AND m.folder = ?");
                 text_params.push(folder);
@@ -422,7 +428,12 @@ impl NoteIndex {
              FROM notes_meta AS m WHERE 1 = 1",
         );
         let mut text_params: Vec<String> = Vec::new();
-        append_scope_filter(&mut sql, &mut text_params, &scope, query.active_project.as_deref());
+        append_scope_filter(
+            &mut sql,
+            &mut text_params,
+            &scope,
+            query.active_project.as_deref(),
+        );
         if let Some(folder) = normalized_folder {
             sql.push_str(" AND m.folder = ?");
             text_params.push(folder);
@@ -511,7 +522,12 @@ impl NoteIndex {
              FROM notes_meta AS m WHERE 1 = 1",
         );
         let mut text_params: Vec<String> = Vec::new();
-        append_scope_filter(&mut sql, &mut text_params, &scope, query.active_project.as_deref());
+        append_scope_filter(
+            &mut sql,
+            &mut text_params,
+            &scope,
+            query.active_project.as_deref(),
+        );
         if let Some(folder) = normalized_folder {
             sql.push_str(" AND m.folder = ?");
             text_params.push(folder);
@@ -595,7 +611,12 @@ impl NoteIndex {
         .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
         let rows = statement
-            .map(|row| Ok((row.column_text(0)?.to_string(), row.column_int64(1)? as usize)))
+            .map(|row| {
+                Ok((
+                    row.column_text(0)?.to_string(),
+                    row.column_int64(1)? as usize,
+                ))
+            })
             .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
         Ok(rows.into_iter().collect())
@@ -605,9 +626,10 @@ impl NoteIndex {
         let connection = self.connection.lock();
         let count: i64 = connection
             .select_row::<i64>("SELECT COUNT(*) FROM notes_meta;")
-            .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-            .map_err(|error| SecondBrainError::Index(error.to_string()))?
-            .unwrap_or(0);
+            .map_err(|error| SecondBrainError::Index(error.to_string()))?(
+        )
+        .map_err(|error| SecondBrainError::Index(error.to_string()))?
+        .unwrap_or(0);
         drop(connection);
 
         let index_size_bytes = sqlite_total_size_bytes(&self.index_path);
@@ -721,7 +743,11 @@ fn collect_watch_event(
 
     match event.kind {
         EventKind::Access(_) => return,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any | EventKind::Other => {}
+        EventKind::Create(_)
+        | EventKind::Modify(_)
+        | EventKind::Remove(_)
+        | EventKind::Any
+        | EventKind::Other => {}
     }
 
     if event.paths.is_empty() {
@@ -847,7 +873,7 @@ fn configure_connection(connection: &Connection) -> Result<(), SecondBrainError>
         connection
             .exec(pragma)
             .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-            .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
     }
     Ok(())
 }
@@ -861,23 +887,24 @@ fn ensure_schema(connection: &Connection) -> Result<bool, SecondBrainError> {
             );",
         )
         .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+    .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
     let existing_version: Option<String> = connection
         .select_row::<String>("SELECT value FROM index_meta WHERE key = 'schema_version';")
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+        .map_err(|error| SecondBrainError::Index(error.to_string()))?(
+    )
+    .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
     let version_matches = existing_version.as_deref() == Some(SCHEMA_VERSION);
     if !version_matches {
         connection
             .exec("DROP TABLE IF EXISTS notes_fts;")
             .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-            .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
         connection
             .exec("DROP TABLE IF EXISTS notes_meta;")
             .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-            .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
     }
 
     connection
@@ -899,7 +926,7 @@ fn ensure_schema(connection: &Connection) -> Result<bool, SecondBrainError> {
             );",
         )
         .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+    .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
     connection
         .exec("CREATE INDEX IF NOT EXISTS idx_notes_meta_project_folder ON notes_meta(project, folder);")
@@ -909,7 +936,7 @@ fn ensure_schema(connection: &Connection) -> Result<bool, SecondBrainError> {
     connection
         .exec("CREATE INDEX IF NOT EXISTS idx_notes_meta_updated ON notes_meta(updated DESC);")
         .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+    .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
     connection
         .exec(
@@ -921,7 +948,7 @@ fn ensure_schema(connection: &Connection) -> Result<bool, SecondBrainError> {
             );",
         )
         .map_err(|error| SecondBrainError::Index(error.to_string()))?()
-        .map_err(|error| SecondBrainError::Index(error.to_string()))?;
+    .map_err(|error| SecondBrainError::Index(error.to_string()))?;
 
     Ok(!version_matches)
 }
@@ -947,9 +974,7 @@ fn insert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
     insert_meta.bind_text(12, &record.excerpt)?;
     insert_meta.exec()?;
 
-    let row_id: i64 = connection
-        .select_row::<i64>("SELECT last_insert_rowid();")?()
-        ?
+    let row_id: i64 = connection.select_row::<i64>("SELECT last_insert_rowid();")?()?
         .ok_or_else(|| anyhow::anyhow!("Missing last_insert_rowid after insert"))?;
 
     let mut insert_fts = Statement::prepare(
@@ -1015,10 +1040,10 @@ fn upsert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
 }
 
 fn delete_note_by_path(connection: &Connection, path: &str) -> anyhow::Result<bool> {
-    let existing_id: Option<i64> =
-        connection.select_row_bound::<&str, i64>("SELECT id FROM notes_meta WHERE path = ?;")?(
-            path,
-        )?;
+    let existing_id: Option<i64> = connection
+        .select_row_bound::<&str, i64>("SELECT id FROM notes_meta WHERE path = ?;")?(
+        path
+    )?;
     let Some(row_id) = existing_id else {
         return Ok(false);
     };
@@ -1075,11 +1100,10 @@ fn collect_all_note_records(notes_dir: &Path) -> Result<Vec<IndexedNoteRecord>, 
 fn discover_markdown_files(
     notes_dir: &Path,
 ) -> Result<Vec<(String, PathBuf, i64, i64)>, SecondBrainError> {
-    let canonical_notes =
-        dunce::canonicalize(notes_dir).map_err(|error| SecondBrainError::Io {
-            path: notes_dir.to_path_buf(),
-            source: error,
-        })?;
+    let canonical_notes = dunce::canonicalize(notes_dir).map_err(|error| SecondBrainError::Io {
+        path: notes_dir.to_path_buf(),
+        source: error,
+    })?;
 
     let mut files = Vec::new();
     // WalkDir with follow_links(false) never traverses symlinks out of canonical_notes.
@@ -1135,7 +1159,8 @@ fn build_note_record(
         }
     };
     let fallback_title = title_fallback_from_path(&parsed_path.relative_path);
-    let parsed = match parse_markdown_note(&bytes, &fallback_title, parsed_path.project.as_deref()) {
+    let parsed = match parse_markdown_note(&bytes, &fallback_title, parsed_path.project.as_deref())
+    {
         Ok(parsed) => parsed,
         Err(error) => {
             log::warn!("Skipping note with unparseable content {relative_path}: {error}");
@@ -1178,10 +1203,7 @@ fn build_note_record(
 }
 
 fn build_excerpt(body: &str, max_chars: usize) -> String {
-    let collapsed: String = body
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = collapsed.chars();
     let excerpt: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {

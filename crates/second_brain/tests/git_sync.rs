@@ -15,8 +15,9 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
-    let output = smol::block_on(command.output())
-        .unwrap_or_else(|error| panic!("failed to run git {:?} in {}: {error}", args, dir.display()));
+    let output = smol::block_on(command.output()).unwrap_or_else(|error| {
+        panic!("failed to run git {:?} in {}: {error}", args, dir.display())
+    });
     assert!(
         output.status.success(),
         "git {:?} failed in {}:\nstdout: {}\nstderr: {}",
@@ -94,16 +95,12 @@ impl TwoPcGitFixture {
         configure_test_git_user(&pc_b_dir, "PC Beta", "beta@example.test");
 
         let pc_a_brain = Arc::new(
-            SecondBrain::open(
-                SecondBrainConfig::new(pc_a_dir.clone()).with_index_path(cache_a),
-            )
-            .expect("open pc_a brain"),
+            SecondBrain::open(SecondBrainConfig::new(pc_a_dir.clone()).with_index_path(cache_a))
+                .expect("open pc_a brain"),
         );
         let pc_b_brain = Arc::new(
-            SecondBrain::open(
-                SecondBrainConfig::new(pc_b_dir.clone()).with_index_path(cache_b),
-            )
-            .expect("open pc_b brain"),
+            SecondBrain::open(SecondBrainConfig::new(pc_b_dir.clone()).with_index_path(cache_b))
+                .expect("open pc_b brain"),
         );
 
         Self {
@@ -240,7 +237,10 @@ fn two_pcs_sync_notes_and_meta_with_initial_fetch_and_status_callbacks() {
         "PC B did not finish initial fetch and index PC A's note"
     );
 
-    let projects_b = fixture.pc_b_brain.list_projects().expect("list projects on pc_b");
+    let projects_b = fixture
+        .pc_b_brain
+        .list_projects()
+        .expect("list projects on pc_b");
     assert!(
         projects_b.iter().any(|project| project.slug == "extra"),
         "PC B did not sync _meta/projects.yaml"
@@ -338,7 +338,10 @@ fn offline_work_continues_counts_pending_changes_and_catches_up_when_online() {
         })
         .expect("create offline note 1");
     let status_offline_1 = sync_b.sync_now().expect("sync_now offline 1");
-    assert_eq!(status_offline_1.state, SyncState::Offline { pending_changes: 1 });
+    assert_eq!(
+        status_offline_1.state,
+        SyncState::Offline { pending_changes: 1 }
+    );
     assert_eq!(status_offline_1.pending_changes, 1);
 
     fixture
@@ -353,7 +356,10 @@ fn offline_work_continues_counts_pending_changes_and_catches_up_when_online() {
         })
         .expect("create offline note 2");
     let status_offline_2 = sync_b.sync_now().expect("sync_now offline 2");
-    assert_eq!(status_offline_2.state, SyncState::Offline { pending_changes: 2 });
+    assert_eq!(
+        status_offline_2.state,
+        SyncState::Offline { pending_changes: 2 }
+    );
     assert_eq!(status_offline_2.pending_changes, 2);
 
     // Meanwhile PC A (online) creates a separate note and pushes
@@ -518,8 +524,7 @@ fn both_pcs_offline_editing_same_note_preserves_both_versions_with_zero_merge_ma
             path: "projects/demo/notes/plan.md".to_string(),
             title: "Project Plan".to_string(),
             tags: vec!["plan".to_string(), "laptop".to_string()],
-            content: "LAPTOP_CONFLICT_VERSION_BETA: chosen by laptop while offline.\n"
-                .to_string(),
+            content: "LAPTOP_CONFLICT_VERSION_BETA: chosen by laptop while offline.\n".to_string(),
             project: Some("demo".to_string()),
             expected_revision: Some(rev_b),
             updated_by: Some("laptop-b".to_string()),
@@ -559,7 +564,11 @@ fn both_pcs_offline_editing_same_note_preserves_both_versions_with_zero_merge_ma
         .read_note(conflict_note_path, None)
         .expect("read conflict copy on pc_b");
 
-    assert!(main_note_b.content.contains("DESKTOP_CONFLICT_VERSION_ALPHA"));
+    assert!(
+        main_note_b
+            .content
+            .contains("DESKTOP_CONFLICT_VERSION_ALPHA")
+    );
     assert!(copy_note_b.content.contains("LAPTOP_CONFLICT_VERSION_BETA"));
     assert_eq!(
         copy_note_b.conflict_of.as_deref(),
@@ -589,7 +598,10 @@ fn both_pcs_offline_editing_same_note_preserves_both_versions_with_zero_merge_ma
 
     // PC A pulls the merge commit and also gets both versions cleanly
     let conflict_status_a = sync_a.sync_now().expect("pc_a pull conflict commit");
-    assert!(matches!(conflict_status_a.state, SyncState::Conflict { .. }));
+    assert!(matches!(
+        conflict_status_a.state,
+        SyncState::Conflict { .. }
+    ));
     let copy_note_a = fixture
         .pc_a_brain
         .read_note(conflict_note_path, None)
@@ -605,11 +617,17 @@ fn both_pcs_offline_editing_same_note_preserves_both_versions_with_zero_merge_ma
     )
     .expect("remove resolved conflict copy");
     assert_eq!(
-        sync_b.sync_now().expect("pc_b sync after resolving conflict").state,
+        sync_b
+            .sync_now()
+            .expect("pc_b sync after resolving conflict")
+            .state,
         SyncState::UpToDate
     );
     assert_eq!(
-        sync_a.sync_now().expect("pc_a sync after resolving conflict").state,
+        sync_a
+            .sync_now()
+            .expect("pc_a sync after resolving conflict")
+            .state,
         SyncState::UpToDate
     );
 
@@ -667,7 +685,10 @@ fn pre_commit_secret_check_blocks_only_suspicious_note_and_syncs_safe_notes() {
         other => panic!("expected SyncState::BlockedSecret, got {other:?}"),
     };
     assert_eq!(blocked_notes.len(), 1);
-    assert_eq!(blocked_notes[0].path, "notes/shared/notes/blocked-secret.md");
+    assert_eq!(
+        blocked_notes[0].path,
+        "notes/shared/notes/blocked-secret.md"
+    );
 
     // Verify secret value NEVER leaks into SyncStatus or serialized JSON
     let serialized = serde_json::to_string(&status_a).expect("serialize SyncStatus");
@@ -727,8 +748,11 @@ fn only_notes_and_meta_sync_and_settings_folder_is_never_touched() {
     // Seed a tracked settings file in local repo AND an untracked settings file AND a manually staged settings file
     let settings_dir = fixture.pc_a_dir.join("settings");
     fs::create_dir_all(&settings_dir).expect("create settings dir");
-    fs::write(settings_dir.join("local.json"), r#"{"theme": "local-only"}"#)
-        .expect("write untracked settings");
+    fs::write(
+        settings_dir.join("local.json"),
+        r#"{"theme": "local-only"}"#,
+    )
+    .expect("write untracked settings");
     fs::write(
         settings_dir.join("staged.json"),
         r#"{"machine": "must-never-commit"}"#,

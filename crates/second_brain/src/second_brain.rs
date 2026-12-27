@@ -64,7 +64,9 @@ pub enum SecondBrainError {
     #[error("Note not found: {0}")]
     NoteNotFound(String),
 
-    #[error("Cross-project write denied for target '{target_project}'; specify explicit project parameter")]
+    #[error(
+        "Cross-project write denied for target '{target_project}'; specify explicit project parameter"
+    )]
     CrossProjectWriteDenied {
         target_project: String,
         requested_project: Option<String>,
@@ -230,7 +232,10 @@ impl SecondBrain {
         Ok(())
     }
 
-    pub fn resolve_project(&self, workspace_dir: &Path) -> Result<ProjectResolution, SecondBrainError> {
+    pub fn resolve_project(
+        &self,
+        workspace_dir: &Path,
+    ) -> Result<ProjectResolution, SecondBrainError> {
         let overrides = self.local_project_overrides.read();
         resolve_project_for_workspace(&self.root_dir, workspace_dir, &overrides)
     }
@@ -328,7 +333,10 @@ impl SecondBrain {
         read_note_from_disk(&self.notes_dir, relative_path, max_chars)
     }
 
-    pub fn write_note(&self, request: WriteNoteRequest) -> Result<WriteNoteResult, SecondBrainError> {
+    pub fn write_note(
+        &self,
+        request: WriteNoteRequest,
+    ) -> Result<WriteNoteResult, SecondBrainError> {
         let result = write_note_to_disk(&self.notes_dir, &self.lock_manager, &request)?;
         if let WriteNoteResult::Written {
             ref path,
@@ -379,7 +387,10 @@ impl SecondBrain {
         Ok(result)
     }
 
-    pub fn search_notes(&self, query: SearchNotesQuery) -> Result<Vec<SearchHit>, SecondBrainError> {
+    pub fn search_notes(
+        &self,
+        query: SearchNotesQuery,
+    ) -> Result<Vec<SearchHit>, SecondBrainError> {
         self.index.search(&query)
     }
 

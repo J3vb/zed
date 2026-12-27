@@ -11,19 +11,18 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::SecondBrain;
 use crate::SecondBrainError;
 use crate::secrets::{ScanOptions, SecretFinding, scan_filename, scan_text};
 use crate::storage::{
     atomic_write_file, parse_markdown_note, render_markdown_note, title_fallback_from_path,
 };
-use crate::SecondBrain;
 
 const SYNC_ROOTS: &[&str] = &["notes", "_meta"];
 static SYNC_CONFLICT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-static URL_CREDENTIALS_REGEX: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i-u:[a-z][a-z0-9+.-]*://)([^/ \t\r\n@]+)@").ok()
-});
+static URL_CREDENTIALS_REGEX: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i-u:[a-z][a-z0-9+.-]*://)([^/ \t\r\n@]+)@").ok());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockedNote {
@@ -346,7 +345,9 @@ fn compute_next_fetch_delay(config: &GitSyncConfig, offline_failures: u32) -> Du
         return config.fetch_interval.max(Duration::from_millis(50));
     }
     let base_secs = config.fetch_interval.as_secs().clamp(1, 10);
-    let factor = 1u64.checked_shl((offline_failures - 1).min(5)).unwrap_or(32);
+    let factor = 1u64
+        .checked_shl((offline_failures - 1).min(5))
+        .unwrap_or(32);
     let backoff = Duration::from_secs(base_secs.saturating_mul(factor));
     backoff.min(config.fetch_interval.max(Duration::from_millis(50)))
 }
@@ -434,16 +435,14 @@ impl SyncEngine {
         }
 
         // Step 3: Integrate remote changes losslessly (never touching `settings/`).
-        if !is_offline
-            && let Err(error) = self.integrate_remote(&branch, &blocked_notes)
-        {
+        if !is_offline && let Err(error) = self.integrate_remote(&branch, &blocked_notes) {
             last_error = Some(redact_git_message(&error.to_string()));
         }
 
         // Step 4: Push local commits if ahead of remote (or initial push to empty remote).
         if !is_offline && self.has_head() {
-            let needs_push = self.commits_ahead_of_remote(&branch) > 0
-                || !self.remote_branch_exists(&branch);
+            let needs_push =
+                self.commits_ahead_of_remote(&branch) > 0 || !self.remote_branch_exists(&branch);
             if needs_push {
                 let push_args = ["push", "-u", &self.config.remote_name, &branch];
                 match self.run_git(&push_args) {
@@ -768,8 +767,10 @@ impl SyncEngine {
         // local file and avoid clobbering it during merge.
         if !blocked_notes.is_empty() {
             let incoming_files = self.list_diff_paths("HEAD", &remote_ref)?;
-            let blocked_set: BTreeSet<&str> =
-                blocked_notes.iter().map(|note| note.path.as_str()).collect();
+            let blocked_set: BTreeSet<&str> = blocked_notes
+                .iter()
+                .map(|note| note.path.as_str())
+                .collect();
             if incoming_files
                 .iter()
                 .any(|path| blocked_set.contains(path.as_str()))
@@ -850,13 +851,9 @@ impl SyncEngine {
                         atomic_write_file(&absolute_path, &bytes)?;
                     }
                     self.run_git_checked(&["add", "--", relative_path])?;
-                } else if let Err(error) = self.run_git(&[
-                    "rm",
-                    "--cached",
-                    "--ignore-unmatch",
-                    "--",
-                    relative_path,
-                ]) {
+                } else if let Err(error) =
+                    self.run_git(&["rm", "--cached", "--ignore-unmatch", "--", relative_path])
+                {
                     log::warn!("Failed to unstage unmerged non-sync path {relative_path}: {error}");
                 }
                 continue;
@@ -868,8 +865,7 @@ impl SyncEngine {
                     atomic_write_file(&absolute_path, &remote)?;
 
                     // Save the complete competing local version alongside it as a conflict copy.
-                    let conflict_relative =
-                        self.write_conflict_copy(relative_path, &local)?;
+                    let conflict_relative = self.write_conflict_copy(relative_path, &local)?;
 
                     self.run_git_checked(&["add", "--", relative_path, &conflict_relative])?;
                 }
@@ -918,9 +914,7 @@ impl SyncEngine {
             original_repo_path.strip_prefix("notes/")
             && note_relative.to_ascii_lowercase().ends_with(".md")
         {
-            let stem = note_relative
-                .strip_suffix(".md")
-                .unwrap_or(note_relative);
+            let stem = note_relative.strip_suffix(".md").unwrap_or(note_relative);
             let conflict_note_rel = format!("{stem}.conflict-{timestamp}-{device}-{sequence}.md");
             let conflict_repo_rel = format!("notes/{conflict_note_rel}");
 
@@ -1006,8 +1000,10 @@ impl SyncEngine {
 
     fn count_pending_changes(&self, branch: &str, blocked_notes: &[BlockedNote]) -> usize {
         let commits_ahead = self.commits_ahead_of_remote(branch);
-        let blocked_set: BTreeSet<&str> =
-            blocked_notes.iter().map(|note| note.path.as_str()).collect();
+        let blocked_set: BTreeSet<&str> = blocked_notes
+            .iter()
+            .map(|note| note.path.as_str())
+            .collect();
         let uncommitted_safe = self
             .list_changed_sync_paths()
             .unwrap_or_default()
@@ -1034,9 +1030,8 @@ impl SyncEngine {
             // Use the PC's existing Git credentials without ever hanging on interactive prompts.
             .env("GIT_TERMINAL_PROMPT", "0");
 
-        smol::block_on(command.output()).map_err(|error| {
-            SecondBrainError::Sync(format!("Failed to execute git: {error}"))
-        })
+        smol::block_on(command.output())
+            .map_err(|error| SecondBrainError::Sync(format!("Failed to execute git: {error}")))
     }
 
     fn run_git_checked(&self, args: &[&str]) -> Result<Output, SecondBrainError> {

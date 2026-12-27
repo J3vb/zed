@@ -20,8 +20,8 @@ fn make_test_brain() -> (TempDir, TempDir, Arc<SecondBrain>) {
     let notes_root = TempDir::new().expect("create notes root temp dir");
     let cache_root = TempDir::new().expect("create cache root temp dir");
     let index_path = cache_root.path().join("index.sqlite");
-    let config = SecondBrainConfig::new(notes_root.path().to_path_buf())
-        .with_index_path(index_path);
+    let config =
+        SecondBrainConfig::new(notes_root.path().to_path_buf()).with_index_path(index_path);
     let brain = Arc::new(SecondBrain::open(config).expect("open second brain"));
     (notes_root, cache_root, brain)
 }
@@ -275,7 +275,10 @@ fn project_recognition_via_git_remote_worktree_and_overrides() {
 
     let config = SecondBrainConfig::new(notes_root.path().to_path_buf())
         .with_index_path(cache_root.path().join("project_test.sqlite"))
-        .with_local_override(local_only_dir.path().to_path_buf(), "local-proj".to_string());
+        .with_local_override(
+            local_only_dir.path().to_path_buf(),
+            "local-proj".to_string(),
+        );
     let brain = SecondBrain::open(config).expect("open brain");
 
     // 1. Git remote match from subdirectory, stripping credentials
@@ -297,7 +300,11 @@ fn project_recognition_via_git_remote_worktree_and_overrides() {
     );
 
     // 2. Git worktree pointing to main repo's commondir
-    let wt_gitdir = fake_repo.path().join(".git").join("worktrees").join("feature");
+    let wt_gitdir = fake_repo
+        .path()
+        .join(".git")
+        .join("worktrees")
+        .join("feature");
     fs::create_dir_all(&wt_gitdir).expect("create worktree gitdir");
     fs::write(wt_gitdir.join("commondir"), "../..\n").expect("write commondir");
     let worktree_root = TempDir::new().expect("create worktree root");
@@ -436,10 +443,7 @@ fn fts5_search_scopes_ranking_rebuild_and_corruption_recovery() {
         SecondBrainConfig::new(notes_root.path().to_path_buf()).with_index_path(index_path),
     )
     .expect("reopen after index corruption");
-    assert_eq!(
-        rebuilt_brain.index_stats().expect("stats").indexed_notes,
-        3
-    );
+    assert_eq!(rebuilt_brain.index_stats().expect("stats").indexed_notes, 3);
     let after_rebuild_hits = rebuilt_brain
         .search_notes(SearchNotesQuery {
             query: "BM25".to_string(),
@@ -705,7 +709,10 @@ fn concurrent_appends_and_writes_never_lose_text() {
         .expect("read final forced note")
         .content;
     for conflict in &conflicts {
-        assert_eq!(conflict.conflict_of.as_deref(), Some("shared/notes/forced.md"));
+        assert_eq!(
+            conflict.conflict_of.as_deref(),
+            Some("shared/notes/forced.md")
+        );
         let backup = brain
             .read_note(&conflict.path, None)
             .expect("read conflict backup");
@@ -1161,7 +1168,10 @@ fn mcp_http_server_loopback_auth_and_all_six_tools() {
         }
     }));
     let search_json: Value = serde_json::from_str(&search_reply.body).expect("parse search_notes");
-    assert_eq!(search_json["result"]["structuredContent"]["active_project"], "nova");
+    assert_eq!(
+        search_json["result"]["structuredContent"]["active_project"],
+        "nova"
+    );
     assert_eq!(
         search_json["result"]["structuredContent"]["results"]
             .as_array()
@@ -1203,21 +1213,51 @@ fn benchmark_1000_notes_memory_and_search_latency() {
     fs::create_dir_all(notes_dir.join("shared").join("notes")).expect("create shared/notes");
 
     let projects = [
-        "apollo", "borealis", "cobalt", "draco", "eclipse", "falcon", "granite", "helios",
-        "ion", "juniper",
+        "apollo", "borealis", "cobalt", "draco", "eclipse", "falcon", "granite", "helios", "ion",
+        "juniper",
     ];
     let folders = ["notes", "memory", "journal"];
     let topics = [
-        ("sqlite", "FTS5 inverted index and BM25 relevance tuning for local markdown search"),
-        ("windows", "MSVC toolchain paths and ARM64 cross compilation notes"),
-        ("concurrency", "Per-file locking and optimistic revision checks prevent lost updates"),
-        ("security", "Secret scanner blocks fake credentials before touching disk"),
-        ("mcp", "Loopback Streamable HTTP JSON-RPC endpoint with bearer authentication"),
-        ("architecture", "Modular core crate decoupled from UI panel rendering"),
-        ("performance", "Low memory footprint alongside local llama.cpp inference"),
-        ("testing", "Deterministic integration suites for storage and file watching"),
-        ("frontmatter", "YAML metadata header with title tags updated timestamp"),
-        ("workflows", "Multi-project scope resolution through normalized git remotes"),
+        (
+            "sqlite",
+            "FTS5 inverted index and BM25 relevance tuning for local markdown search",
+        ),
+        (
+            "windows",
+            "MSVC toolchain paths and ARM64 cross compilation notes",
+        ),
+        (
+            "concurrency",
+            "Per-file locking and optimistic revision checks prevent lost updates",
+        ),
+        (
+            "security",
+            "Secret scanner blocks fake credentials before touching disk",
+        ),
+        (
+            "mcp",
+            "Loopback Streamable HTTP JSON-RPC endpoint with bearer authentication",
+        ),
+        (
+            "architecture",
+            "Modular core crate decoupled from UI panel rendering",
+        ),
+        (
+            "performance",
+            "Low memory footprint alongside local llama.cpp inference",
+        ),
+        (
+            "testing",
+            "Deterministic integration suites for storage and file watching",
+        ),
+        (
+            "frontmatter",
+            "YAML metadata header with title tags updated timestamp",
+        ),
+        (
+            "workflows",
+            "Multi-project scope resolution through normalized git remotes",
+        ),
     ];
 
     for index in 0..1000usize {
@@ -1296,10 +1336,22 @@ fn benchmark_1000_notes_memory_and_search_latency() {
     let query_specs: Vec<(&str, ProjectScope, Option<&str>)> = vec![
         ("BM25 relevance tuning", ProjectScope::All, None),
         ("needle_0742_token", ProjectScope::All, None),
-        ("loopback bearer authentication", ProjectScope::Current, Some("mcp")),
-        ("MSVC toolchain ARM64", ProjectScope::Project("borealis".to_string()), None),
+        (
+            "loopback bearer authentication",
+            ProjectScope::Current,
+            Some("mcp"),
+        ),
+        (
+            "MSVC toolchain ARM64",
+            ProjectScope::Project("borealis".to_string()),
+            None,
+        ),
         ("llama.cpp inference", ProjectScope::Shared, None),
-        ("optimistic revision", ProjectScope::All, Some("concurrency")),
+        (
+            "optimistic revision",
+            ProjectScope::All,
+            Some("concurrency"),
+        ),
         ("secret scanner credentials", ProjectScope::Current, None),
         ("git remotes", ProjectScope::All, Some("workflows")),
         ("snippet extraction", ProjectScope::All, None),
@@ -1437,7 +1489,10 @@ fn ui_helper_methods_and_token_persistence() {
     );
     assert_eq!(reply.status, 200);
     let parsed: Value = serde_json::from_str(&reply.body).expect("parse list_notes");
-    assert_eq!(parsed["result"]["structuredContent"]["active_project"], "zephyr");
+    assert_eq!(
+        parsed["result"]["structuredContent"]["active_project"],
+        "zephyr"
+    );
     server.shutdown();
 }
 
@@ -1445,7 +1500,10 @@ fn ui_helper_methods_and_token_persistence() {
 fn create_note_generates_unique_filenames_and_blocks_secrets() {
     let (_notes_root, _cache_root, brain) = make_test_brain();
 
-    assert_eq!(slugify_title("Café & Architectuur: v2!"), "cafe-architectuur-v2");
+    assert_eq!(
+        slugify_title("Café & Architectuur: v2!"),
+        "cafe-architectuur-v2"
+    );
     assert_eq!(slugify_title("CON"), "note-con");
     assert_eq!(slugify_title("!!!"), "untitled");
 
@@ -1526,9 +1584,16 @@ fn create_note_generates_unique_filenames_and_blocks_secrets() {
             updated_by: None,
         })
         .expect_err("create_note must block secret");
-    assert!(matches!(secret_err, SecondBrainError::SecretDetected { .. }));
+    assert!(matches!(
+        secret_err,
+        SecondBrainError::SecretDetected { .. }
+    ));
     assert!(!secret_err.to_string().contains(&fake_key));
-    assert!(brain.read_note("shared/notes/geheim-test.md", None).is_err());
+    assert!(
+        brain
+            .read_note("shared/notes/geheim-test.md", None)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1579,11 +1644,19 @@ fn move_note_preserves_text_handles_collisions_and_updates_index() {
     assert_eq!(moved.target_project.as_deref(), Some("beta"));
 
     // Source file is gone, existing beta file is untouched, moved note has updated project & preserved text
-    assert!(brain.read_note("projects/alpha/notes/roadmap.md", None).is_err());
+    assert!(
+        brain
+            .read_note("projects/alpha/notes/roadmap.md", None)
+            .is_err()
+    );
     let untouched_beta = brain
         .read_note("projects/beta/notes/roadmap.md", None)
         .expect("existing beta note intact");
-    assert!(untouched_beta.content.contains("mag nooit overschreven worden"));
+    assert!(
+        untouched_beta
+            .content
+            .contains("mag nooit overschreven worden")
+    );
 
     let moved_doc = brain
         .read_note("projects/beta/notes/roadmap-2.md", None)

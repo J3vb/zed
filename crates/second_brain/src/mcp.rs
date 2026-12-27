@@ -18,12 +18,8 @@ use crate::project::{ProjectScope, validate_project_slug};
 use crate::storage::{AppendNoteRequest, WriteNoteRequest};
 use crate::{ListNotesQuery, SearchNotesQuery, SecondBrain, SecondBrainError};
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-];
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const HEADER_SESSION_ID: &str = "Mcp-Session-Id";
 
@@ -320,20 +316,21 @@ impl McpHandler {
             arguments: Value,
         }
 
-        let parsed: ToolCallParams = match params.and_then(|value| serde_json::from_value(value).ok()) {
-            Some(parsed) => parsed,
-            None => {
-                return JsonRpcResponse {
-                    jsonrpc: "2.0",
-                    id,
-                    result: None,
-                    error: Some(JsonRpcError {
-                        code: -32602,
-                        message: "Invalid params for tools/call".to_string(),
-                    }),
-                };
-            }
-        };
+        let parsed: ToolCallParams =
+            match params.and_then(|value| serde_json::from_value(value).ok()) {
+                Some(parsed) => parsed,
+                None => {
+                    return JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: None,
+                        error: Some(JsonRpcError {
+                            code: -32602,
+                            message: "Invalid params for tools/call".to_string(),
+                        }),
+                    };
+                }
+            };
 
         let tool_result = match (parsed.name.as_str(), &self.agent_writes) {
             ("list_projects", _) => self.call_list_projects(),
@@ -361,8 +358,8 @@ impl McpHandler {
 
         let result_value = match tool_result {
             Ok(structured) => {
-                let text = serde_json::to_string_pretty(&structured)
-                    .unwrap_or_else(|_| "{}".to_string());
+                let text =
+                    serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
                 json!({
                     "content": [{ "type": "text", "text": text }],
                     "structuredContent": structured,
@@ -386,10 +383,15 @@ impl McpHandler {
         }
     }
 
-    fn resolve_active_project(&self, cwd: Option<&str>) -> Result<Option<String>, SecondBrainError> {
+    fn resolve_active_project(
+        &self,
+        cwd: Option<&str>,
+    ) -> Result<Option<String>, SecondBrainError> {
         if let Some(cwd_str) = cwd.map(str::trim).filter(|value| !value.is_empty()) {
             let project = self.brain.workspace_project(Path::new(cwd_str))?;
-            return Ok(project.filter(|project| project.exists).map(|project| project.slug));
+            return Ok(project
+                .filter(|project| project.exists)
+                .map(|project| project.slug));
         }
         if let Some(active_workspace) = self.brain.active_workspace() {
             let resolution = self.brain.resolve_project(&active_workspace)?;
@@ -624,7 +626,9 @@ impl McpHandler {
                 "path": entry.path,
                 "message": "The person approves this in Zed. Do not wait for it or send it again."
             }),
-            FactOutcome::AlreadyThere { path } => json!({ "status": "already_there", "path": path }),
+            FactOutcome::AlreadyThere { path } => {
+                json!({ "status": "already_there", "path": path })
+            }
         })
     }
 }
@@ -848,7 +852,8 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
 
             match handler.handle_json_rpc(&body_text) {
                 Some(json_body) => {
-                    let mut response = Response::from_string(json_body).with_status_code(StatusCode(200));
+                    let mut response =
+                        Response::from_string(json_body).with_status_code(StatusCode(200));
                     if let Ok(content_type) =
                         Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
                     {

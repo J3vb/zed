@@ -196,7 +196,9 @@ pub fn normalize_git_remote(raw_url: &str) -> Option<String> {
 /// Finds the git repository containing `workspace_dir` (supporting both standard
 /// `.git/` directories and `.git` worktree files) and extracts normalized remotes,
 /// with `origin` prioritized first.
-pub fn detect_git_remotes(workspace_dir: &Path) -> Result<Vec<DetectedGitRemote>, SecondBrainError> {
+pub fn detect_git_remotes(
+    workspace_dir: &Path,
+) -> Result<Vec<DetectedGitRemote>, SecondBrainError> {
     let Some((git_dir, common_dir)) = find_git_dirs(workspace_dir)? else {
         return Ok(Vec::new());
     };

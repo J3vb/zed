@@ -604,10 +604,7 @@ fn sync_status_display(status: &SyncStatus) -> (Color, String, String) {
             } else {
                 format!("{count} conflicts")
             };
-            let tooltip = format!(
-                "Both versions were kept for: {}",
-                conflict_files.join(", ")
-            );
+            let tooltip = format!("Both versions were kept for: {}", conflict_files.join(", "));
             (Color::Warning, label, tooltip)
         }
         SyncState::BlockedSecret { blocked_notes } => {

@@ -88,9 +88,10 @@ impl Drop for StagingDir {
 }
 
 fn sha256_digest(asset: &GithubReleaseAsset) -> Option<&str> {
-    asset.digest.as_deref().filter(|digest| {
-        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-    })
+    asset
+        .digest
+        .as_deref()
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 async fn install_build(
@@ -148,7 +149,8 @@ async fn install_build(
         http_client,
         progress: progress.clone(),
     });
-    let staging = StagingDir(engine_dir.join(format!("program-new-{}", uuid::Uuid::new_v4().simple())));
+    let staging =
+        StagingDir(engine_dir.join(format!("program-new-{}", uuid::Uuid::new_v4().simple())));
     let remove = RemoveOptions {
         recursive: true,
         ignore_if_not_exists: true,
@@ -269,11 +271,9 @@ fn parse_cuda_version(output: &str) -> Option<u32> {
         let (major, minor) = capability_text.split_once('.')?;
         let line_capability = (number(major)?, number(minor)?);
         driver = Some(driver.map_or(line_driver, |current: u32| current.min(line_driver)));
-        capability = Some(
-            capability.map_or(line_capability, |current: (u32, u32)| {
-                current.min(line_capability)
-            }),
-        );
+        capability = Some(capability.map_or(line_capability, |current: (u32, u32)| {
+            current.min(line_capability)
+        }));
     }
     let (driver, capability) = (driver?, capability?);
     if driver >= 580 && capability >= (7, 5) {
@@ -460,12 +460,27 @@ mod tests {
             ]
         );
         for (os, arch, graphics, name) in [
-            ("windows", "aarch64", Graphics::Cuda(12), "win-vulkan-arm64.zip"),
+            (
+                "windows",
+                "aarch64",
+                Graphics::Cuda(12),
+                "win-vulkan-arm64.zip",
+            ),
             ("windows", "x86_64", Graphics::Vulkan, "win-vulkan-x64.zip"),
-            ("windows", "aarch64", Graphics::Vulkan, "win-vulkan-arm64.zip"),
+            (
+                "windows",
+                "aarch64",
+                Graphics::Vulkan,
+                "win-vulkan-arm64.zip",
+            ),
             ("windows", "x86_64", Graphics::None, "win-cpu-x64.zip"),
             ("windows", "aarch64", Graphics::None, "win-cpu-arm64.zip"),
-            ("linux", "x86_64", Graphics::None, "ubuntu-vulkan-x64.tar.gz"),
+            (
+                "linux",
+                "x86_64",
+                Graphics::None,
+                "ubuntu-vulkan-x64.tar.gz",
+            ),
             ("macos", "aarch64", Graphics::None, "macos-arm64.tar.gz"),
         ] {
             assert_eq!(
@@ -615,7 +630,13 @@ mod tests {
             assert_eq!(progress.file_count.load(Relaxed), 1);
             assert_eq!(progress.file_index.load(Relaxed), 1);
             assert_eq!(progress.received.load(Relaxed), archive.len() as u64);
-            assert!(directory.path().join("program").join(program_name()).is_file());
+            assert!(
+                directory
+                    .path()
+                    .join("program")
+                    .join(program_name())
+                    .is_file()
+            );
             assert!(staging_dirs(directory.path()).is_empty());
         }
     }
@@ -625,10 +646,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let binary_name = program_name();
         let program_bytes = zip_archive(&[(&binary_name, b"server"), ("LICENSE", b"old")]).await;
-        let library_bytes =
-            zip_archive(&[("cudart64_13.dll", b"cuda"), ("LICENSE", b"new")]).await;
+        let library_bytes = zip_archive(&[("cudart64_13.dll", b"cuda"), ("LICENSE", b"new")]).await;
         let program = TestAsset::verified("llama-b1-bin-win-cuda-13.5-x64.zip", program_bytes);
-        let libraries = TestAsset::verified("cudart-llama-bin-win-cuda-13.5-x64.zip", library_bytes);
+        let libraries =
+            TestAsset::verified("cudart-llama-bin-win-cuda-13.5-x64.zip", library_bytes);
         let build = || Build::new("windows", "x86_64", Graphics::Cuda(13)).unwrap();
 
         let error = install_from(build(), vec![program.clone()], directory.path(), cx)

@@ -205,7 +205,10 @@ impl PathLockManager {
         })
     }
 
-    pub fn acquire(&self, normalized_relative_path: &str) -> Result<PathLockGuard, SecondBrainError> {
+    pub fn acquire(
+        &self,
+        normalized_relative_path: &str,
+    ) -> Result<PathLockGuard, SecondBrainError> {
         let lock_key = normalized_relative_path.to_ascii_lowercase();
         {
             let mut locked = self.in_process.locked_paths.lock();
@@ -390,9 +393,10 @@ pub(crate) fn parse_relative_note_path(
                 "Hidden files or directories are not allowed in notes: {trimmed}"
             )));
         }
-        if segment.chars().any(|character| {
-            matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        }) {
+        if segment
+            .chars()
+            .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
             return Err(SecondBrainError::InvalidPath(format!(
                 "Note path contains unsupported filename characters: {trimmed}"
             )));
@@ -480,9 +484,8 @@ pub fn validate_note_path(
         if let Ok(metadata) = fs::symlink_metadata(&absolute_path)
             && metadata.file_type().is_symlink()
         {
-            let canonical_link = dunce::canonicalize(&absolute_path).map_err(|_| {
-                SecondBrainError::PathOutsideNotesDir(parsed.relative_path.clone())
-            })?;
+            let canonical_link = dunce::canonicalize(&absolute_path)
+                .map_err(|_| SecondBrainError::PathOutsideNotesDir(parsed.relative_path.clone()))?;
             if !canonical_link.starts_with(&canonical_notes_dir) {
                 return Err(SecondBrainError::PathOutsideNotesDir(parsed.relative_path));
             }
@@ -546,8 +549,7 @@ pub fn parse_markdown_note(
     default_project: Option<&str>,
 ) -> Result<ParsedNote, SecondBrainError> {
     let revision = sha256_hex(raw_bytes);
-    let raw_text = std::str::from_utf8(raw_bytes)
-        .map_err(|_| SecondBrainError::InvalidUtf8)?;
+    let raw_text = std::str::from_utf8(raw_bytes).map_err(|_| SecondBrainError::InvalidUtf8)?;
     let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
 
     let (mut frontmatter, body) = split_frontmatter(text)?;
@@ -601,9 +603,8 @@ fn split_frontmatter(text: &str) -> Result<(NoteFrontmatter, String), SecondBrai
     let frontmatter: NoteFrontmatter = if yaml_slice.trim().is_empty() {
         NoteFrontmatter::default()
     } else {
-        serde_yaml::from_str(yaml_slice).map_err(|error| {
-            SecondBrainError::FrontmatterParse(error.to_string())
-        })?
+        serde_yaml::from_str(yaml_slice)
+            .map_err(|error| SecondBrainError::FrontmatterParse(error.to_string()))?
     };
 
     let trimmed_body = body_slice.strip_prefix('\n').unwrap_or(body_slice);
@@ -817,11 +818,8 @@ pub fn append_note_to_disk(
             &fallback_title,
             validated.project.as_deref(),
         )?;
-        let merged_body = append_markdown_section(
-            &parsed.body,
-            request.heading.as_deref(),
-            &request.content,
-        );
+        let merged_body =
+            append_markdown_section(&parsed.body, request.heading.as_deref(), &request.content);
         (parsed.frontmatter, merged_body, false)
     } else {
         let title = request
@@ -840,7 +838,8 @@ pub fn append_note_to_disk(
             conflict_of: None,
             extra: BTreeMap::new(),
         };
-        let initial_body = append_markdown_section("", request.heading.as_deref(), &request.content);
+        let initial_body =
+            append_markdown_section("", request.heading.as_deref(), &request.content);
         (frontmatter, initial_body, true)
     };
 
@@ -971,7 +970,9 @@ fn create_conflict_backup(
 fn sanitize_agent_label(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .filter(|character| character.is_ascii_alphanumeric() || *character == '-' || *character == '_')
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+        })
         .take(24)
         .map(|character| character.to_ascii_lowercase())
         .collect();
@@ -1097,9 +1098,8 @@ pub fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondB
 
     Err(SecondBrainError::Io {
         path: target_path.to_path_buf(),
-        source: last_error.unwrap_or_else(|| {
-            std::io::Error::other("Atomic rename failed after retries")
-        }),
+        source: last_error
+            .unwrap_or_else(|| std::io::Error::other("Atomic rename failed after retries")),
     })
 }
 
@@ -1109,12 +1109,16 @@ pub fn slugify_title(title: &str) -> String {
 
     for character in title.chars() {
         let folded = match character {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some('a'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
+                Some('a')
+            }
             'ç' | 'Ç' => Some('c'),
             'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => Some('e'),
             'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => Some('i'),
             'ñ' | 'Ñ' => Some('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => Some('o'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => {
+                Some('o')
+            }
             'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => Some('u'),
             'ý' | 'ÿ' | 'Ý' => Some('y'),
             other if other.is_ascii_alphanumeric() => Some(other.to_ascii_lowercase()),
@@ -1318,12 +1322,14 @@ pub fn move_note_on_disk(
             continue;
         }
 
-        let source_bytes = fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
-            path: source.absolute_path.clone(),
-            source: error,
-        })?;
+        let source_bytes =
+            fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
+                path: source.absolute_path.clone(),
+                source: error,
+            })?;
         let fallback_title = title_fallback_from_path(&source.relative_path);
-        let parsed = parse_markdown_note(&source_bytes, &fallback_title, source.project.as_deref())?;
+        let parsed =
+            parse_markdown_note(&source_bytes, &fallback_title, source.project.as_deref())?;
 
         let mut updated_frontmatter = parsed.frontmatter;
         if updated_frontmatter.title.is_none() {
@@ -1380,11 +1386,10 @@ fn strip_scope_prefix(relative_path: &str) -> Result<&str, SecondBrainError> {
 
 pub fn list_conflict_notes(notes_dir: &Path) -> Result<Vec<ConflictNote>, SecondBrainError> {
     let mut conflicts = Vec::new();
-    let canonical_notes =
-        dunce::canonicalize(notes_dir).map_err(|error| SecondBrainError::Io {
-            path: notes_dir.to_path_buf(),
-            source: error,
-        })?;
+    let canonical_notes = dunce::canonicalize(notes_dir).map_err(|error| SecondBrainError::Io {
+        path: notes_dir.to_path_buf(),
+        source: error,
+    })?;
 
     for entry in walkdir::WalkDir::new(&canonical_notes)
         .follow_links(false)

@@ -365,11 +365,7 @@ async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppCon
     run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
     run_git(
         fixture.directory.path(),
-        &[
-            "clone",
-            bare.to_str().unwrap(),
-            local.to_str().unwrap(),
-        ],
+        &["clone", bare.to_str().unwrap(), local.to_str().unwrap()],
     );
     run_git(&local, &["config", "user.name", "Test User"]);
     run_git(&local, &["config", "user.email", "test@example.invalid"]);

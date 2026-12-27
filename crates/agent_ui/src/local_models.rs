@@ -284,7 +284,10 @@ impl LocalModelStore {
 
     #[cfg(test)]
     pub fn set_installing(&mut self, progress: Arc<InstallProgress>, cx: &mut Context<Self>) {
-        self.installing = Some((progress, cx.spawn(async move |_, _| futures::future::pending().await)));
+        self.installing = Some((
+            progress,
+            cx.spawn(async move |_, _| futures::future::pending().await),
+        ));
         cx.notify();
     }
 
@@ -339,7 +342,10 @@ impl LocalModelStore {
     pub fn is_starting_engine(&self) -> bool {
         self.engine_task.is_some()
             || self.engine_process.is_some()
-                && matches!(self.engine, EngineState::Offline(_) | EngineState::Connecting)
+                && matches!(
+                    self.engine,
+                    EngineState::Offline(_) | EngineState::Connecting
+                )
     }
 
     /// Whether Zed runs the server, instead of another program or computer.

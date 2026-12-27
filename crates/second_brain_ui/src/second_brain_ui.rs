@@ -59,9 +59,7 @@ fn init_with_state_dir(state_dir: PathBuf, cx: &mut App) {
 struct AgentWriteToast;
 
 fn agent_write_toast_id(write_id: &str) -> NotificationId {
-    NotificationId::composite::<AgentWriteToast>(gpui::ElementId::Name(
-        write_id.to_string().into(),
-    ))
+    NotificationId::composite::<AgentWriteToast>(gpui::ElementId::Name(write_id.to_string().into()))
 }
 
 fn show_agent_write(
