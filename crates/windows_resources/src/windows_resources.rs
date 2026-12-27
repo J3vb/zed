@@ -45,12 +45,19 @@ pub enum Target {
 
 pub fn compile(target: Target) -> Result<(), Box<dyn std::error::Error>> {
     let channel = std::env::var("RELEASE_CHANNEL").unwrap_or_default();
-    let (icon_filename, product_name) = match channel.as_str() {
+    println!("cargo:rerun-if-env-changed=ZED_DISPLAY_NAME");
+    let custom_display_name = std::env::var("ZED_DISPLAY_NAME")
+        .ok()
+        .filter(|name| !name.is_empty());
+    let (icon_filename, default_product_name) = match channel.as_str() {
         "stable" => ("app-icon.ico", "Zed"),
         "preview" => ("app-icon-preview.ico", "Zed Preview"),
         "nightly" => ("app-icon-nightly.ico", "Zed Nightly"),
         _ => ("app-icon-dev.ico", "Zed Dev"),
     };
+    let product_name = custom_display_name
+        .as_deref()
+        .unwrap_or(default_product_name);
     // Keep checkout paths out of the generated .rc and its preprocessed copy.
     // Both rc.exe and llvm-rc search the directory containing the resources.
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR")?);

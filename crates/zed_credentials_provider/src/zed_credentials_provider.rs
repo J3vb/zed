@@ -39,21 +39,22 @@ pub fn global(cx: &App) -> Arc<dyn CredentialsProvider> {
         .unwrap_or_else(|| new(cx))
 }
 
+fn should_use_development_provider(
+    release_channel: Option<ReleaseChannel>,
+    is_debug_build: bool,
+    use_keychain_in_dev: bool,
+) -> bool {
+    // Release builds must always use the system keychain, even on the `dev`
+    // channel, so personal release builds never write plain-text credentials.
+    matches!(release_channel, Some(ReleaseChannel::Dev)) && is_debug_build && !use_keychain_in_dev
+}
+
 fn new(cx: &App) -> Arc<dyn CredentialsProvider> {
-    let use_development_provider = match ReleaseChannel::try_global(cx) {
-        Some(ReleaseChannel::Dev) => {
-            // In development we default to using the development
-            // credentials provider to avoid getting spammed by relentless
-            // keychain access prompts.
-            //
-            // However, if the `ZED_DEVELOPMENT_USE_KEYCHAIN` environment
-            // variable is set, we will use the actual keychain.
-            !*ZED_DEVELOPMENT_USE_KEYCHAIN
-        }
-        Some(ReleaseChannel::Nightly | ReleaseChannel::Preview | ReleaseChannel::Stable) | None => {
-            false
-        }
-    };
+    let use_development_provider = should_use_development_provider(
+        ReleaseChannel::try_global(cx),
+        cfg!(debug_assertions),
+        *ZED_DEVELOPMENT_USE_KEYCHAIN,
+    );
 
     if use_development_provider {
         Arc::new(DevelopmentCredentialsProvider::new())
@@ -189,5 +190,40 @@ impl CredentialsProvider for DevelopmentCredentialsProvider {
             self.save_credentials(&credentials)
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_builds_always_use_system_keychain() {
+        assert!(!should_use_development_provider(
+            Some(ReleaseChannel::Dev),
+            false,
+            false
+        ));
+        assert!(!should_use_development_provider(
+            Some(ReleaseChannel::Dev),
+            false,
+            true
+        ));
+        assert!(!should_use_development_provider(
+            Some(ReleaseChannel::Dev),
+            true,
+            true
+        ));
+        assert!(should_use_development_provider(
+            Some(ReleaseChannel::Dev),
+            true,
+            false
+        ));
+        assert!(!should_use_development_provider(
+            Some(ReleaseChannel::Stable),
+            true,
+            false
+        ));
+        assert!(!should_use_development_provider(None, true, false));
     }
 }
