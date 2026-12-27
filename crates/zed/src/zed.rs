@@ -6514,6 +6514,7 @@ mod tests {
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
+                "left_menu",
                 "welcome",
                 "line_ending_selector",
                 "lsp_command_selector",
