@@ -8,7 +8,19 @@ use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task};
 
 use crate::worktree_store::WorktreeStore;
 
+/// Address of a server that runs inside Zed itself.
+pub struct ContextServerHttpEndpoint {
+    pub url: url::Url,
+    pub headers: HashMap<String, String>,
+}
+
 pub trait ContextServerDescriptor {
+    /// Returned by servers that are reached over HTTP instead of started with
+    /// [`Self::command`].
+    fn http_endpoint(&self, _cx: &AsyncApp) -> Option<Task<Result<ContextServerHttpEndpoint>>> {
+        None
+    }
+
     fn command(
         &self,
         worktree_store: Entity<WorktreeStore>,

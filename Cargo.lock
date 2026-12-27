@@ -10150,6 +10150,7 @@ dependencies = [
  "project",
  "recent_projects",
  "remote",
+ "second_brain_ui",
  "serde_json",
  "settings",
  "settings_ui",
@@ -16839,6 +16840,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "second_brain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "dunce",
+ "hex",
+ "log",
+ "notify",
+ "parking_lot",
+ "rand 0.9.4",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "sqlez",
+ "sysinfo 0.39.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "url",
+ "util",
+ "uuid",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "second_brain_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "context_server",
+ "db",
+ "editor",
+ "extension",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "markdown",
+ "paths",
+ "project",
+ "second_brain",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "time",
+ "time_format",
+ "ui",
+ "url",
+ "util",
+ "workspace",
 ]
 
 [[package]]

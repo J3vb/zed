@@ -8,6 +8,7 @@ mod projects_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
+use second_brain_ui::SecondBrainPage;
 use settings_ui::SettingsWindow;
 use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
 use util::ResultExt as _;
@@ -31,6 +32,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     settings_ui::embed_in_workspace(cx);
+    second_brain_ui::init(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         workspace.enable_full_area::<AgentPanel>(cx);
@@ -117,11 +119,12 @@ fn update_workspace(
 
 /// The part of the menu above the thread list.
 pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
-    let (new_thread_open, projects_open, local_agents_open) = {
+    let (new_thread_open, projects_open, second_brain_open, local_agents_open) = {
         let workspace = workspace.read(cx);
         (
             workspace.page::<NewThreadPage>().is_some(),
             workspace.page::<ProjectsPage>().is_some(),
+            workspace.page::<SecondBrainPage>().is_some(),
             workspace.page::<LocalAgentsPage>().is_some(),
         )
     };
@@ -146,6 +149,13 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             IconName::Folder,
             projects_open,
             update_workspace(workspace, ProjectsPage::open),
+        ))
+        .child(menu_item(
+            "left-menu-second-brain",
+            "Second Brain",
+            IconName::Book,
+            second_brain_open,
+            update_workspace(workspace, SecondBrainPage::open),
         ))
         .child(menu_item(
             "left-menu-local-agents",
