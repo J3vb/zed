@@ -57,6 +57,7 @@ futures.workspace = true
 fuzzy.workspace = true
 fuzzy_nucleo.workspace = true
 git.workspace = true
+github_releases.workspace = true
 gpui.workspace = true
 html_to_markdown.workspace = true
 http_client.workspace = true
@@ -114,6 +115,7 @@ url.workspace = true
 util.workspace = true
 uuid.workspace = true
 watch.workspace = true
+which.workspace = true
 workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
@@ -124,6 +126,7 @@ image.workspace = true
 acp_thread = { workspace = true, features = ["test-support"] }
 agent = { workspace = true, features = ["test-support"] }
 agent_servers = { workspace = true, features = ["test-support"] }
+async_zip.workspace = true
 buffer_diff = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
 credentials_provider = { workspace = true, features = ["test-support"] }
@@ -143,6 +146,7 @@ remote_connection = { workspace = true, features = ["test-support"] }
 
 search = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+sha2.workspace = true
 shlex.workspace = true
 tempfile.workspace = true
 vim.workspace = true

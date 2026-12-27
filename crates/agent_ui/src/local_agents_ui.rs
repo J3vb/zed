@@ -17,11 +17,15 @@ use workspace::{
     item::{Item, ItemEvent},
 };
 
+use crate::local_engine::ProgramSource;
 use crate::local_models::{
     EngineState, Fit, Hardware, HubModel, LocalModelStore, ModelState, ModelVersion,
     default_version, fetch_versions, search_hub, update_llama_cpp_settings,
 };
-use crate::local_server_ui::{LocalServerSettings, choices, hint, row as settings_row};
+use crate::local_server_ui::{
+    INSTALL_HINT, LocalServerSettings, choices, hint, install_button, install_controls,
+    install_status, row as settings_row,
+};
 use crate::ui::registry::{self, RegistryAction, RegistryPage};
 
 const TITLE: &str = "Local Agents";
@@ -130,6 +134,7 @@ impl LocalAgentsPage {
     pub fn refresh(cx: &mut App) {
         LocalModelStore::global(cx).update(cx, |store, cx| {
             store.detect_hardware(cx);
+            store.detect_program(cx);
             store.retry(cx);
         });
     }
@@ -925,27 +930,37 @@ impl LocalAgentsPage {
             );
         }
         let hardware = store.hardware()?;
-        let gpu = hardware.gpu.as_ref().map(|gpu| match gpu.memory {
-            Some(memory) => format!("{} · {} GPU memory", gpu.name, format_memory(memory)),
-            None => gpu.name.to_string(),
-        });
-        Some(
-            line.children(gpu.map(|gpu| Label::new(gpu).size(LabelSize::Small)))
-                .child(div().w_40().child(ProgressBar::new(
-                    "local-agents-memory",
-                    hardware.used_memory as f32,
-                    hardware.total_memory.max(1) as f32,
+        let (gpu_name, meters) = memory_meters(hardware);
+        let meter = |meter: MemoryMeter| {
+            h_flex()
+                .gap_2()
+                .child(div().w_32().child(ProgressBar::new(
+                    meter.id,
+                    meter.used as f32,
+                    meter.total.max(1) as f32,
                     cx,
                 )))
                 .child(
-                    Label::new(format!(
-                        "{} of {} memory in use",
-                        format_memory(hardware.used_memory),
-                        format_memory(hardware.total_memory)
-                    ))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                ),
+                    Label::new(meter.label)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+        };
+        let mut meters = meters.into_iter();
+        let first = meters.next()?;
+        let second = meters.next();
+        Some(
+            line.flex_wrap()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .children(gpu_name.map(|name| Label::new(name).size(LabelSize::Small)))
+                        .child(meter(first)),
+                )
+                .when_some(second, |this, second| {
+                    this.child(Label::new("·").size(LabelSize::Small).color(Color::Muted))
+                        .child(meter(second))
+                }),
         )
     }
 
@@ -965,6 +980,41 @@ impl LocalAgentsPage {
                     .severity(Severity::Info)
                     .child(Label::new("Starting llama.cpp…")),
             ),
+            EngineState::Offline(_) if store.is_local() && store.install_progress().is_some() => {
+                let (details, fraction) = install_status(store.install_progress()?);
+                Some(
+                    Banner::new()
+                        .severity(Severity::Info)
+                        .child(
+                            v_flex()
+                                .child(Label::new("Installing llama.cpp"))
+                                .child(
+                                    Label::new(details)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .action_slot(install_controls(&self.store, fraction, cx)),
+                )
+            }
+            EngineState::Offline(_)
+                if store.is_local() && store.program() == Some(ProgramSource::Missing) =>
+            {
+                Some(
+                    Banner::new()
+                        .severity(Severity::Warning)
+                        .child(
+                            v_flex()
+                                .child(Label::new("llama.cpp isn't installed yet."))
+                                .child(
+                                    Label::new(INSTALL_HINT)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .action_slot(install_button(&self.store)),
+                )
+            }
             EngineState::Offline(error) => {
                 let is_local = store.is_local();
                 Some(
@@ -1172,6 +1222,45 @@ fn format_size(bytes: u64) -> String {
 /// Memory is sold in binary gigabytes, unlike downloads.
 fn format_memory(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / (1024. * 1024. * 1024.))
+}
+
+struct MemoryMeter {
+    id: &'static str,
+    used: u64,
+    total: u64,
+    label: String,
+}
+
+fn memory_meters(hardware: &Hardware) -> (Option<SharedString>, Vec<MemoryMeter>) {
+    let meter = |id: &'static str, used: u64, total: u64, kind: &str| MemoryMeter {
+        id,
+        used,
+        total,
+        label: format!(
+            "{} of {} {kind} in use",
+            format_memory(used),
+            format_memory(total)
+        ),
+    };
+    let gpu = hardware.gpu.as_ref();
+    let gpu_memory = gpu.and_then(|gpu| Some((gpu.used_memory, gpu.memory?)));
+    // Without its own memory, a GPU uses the computer's shared memory.
+    let ram_label = if gpu.is_some() && gpu_memory.is_none() {
+        "shared memory"
+    } else {
+        "RAM"
+    };
+    let mut meters = Vec::new();
+    if let Some((used, total)) = gpu_memory {
+        meters.push(meter("local-agents-gpu", used, total, "GPU memory"));
+    }
+    meters.push(meter(
+        "local-agents-memory",
+        hardware.used_memory,
+        hardware.total_memory,
+        ram_label,
+    ));
+    (gpu.map(|gpu| gpu.name.clone()), meters)
 }
 
 fn fit_label(fit: Fit) -> Label {
@@ -1625,6 +1714,126 @@ mod tests {
             })
             .detach();
         });
+    }
+
+    #[gpui::test]
+    async fn offers_to_install_llama_cpp(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            offline: true,
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        assert!(!tree(cx).contains("install-local-engine"));
+        page.update(cx, |page, cx| {
+            page.store.update(cx, |store, cx| {
+                store.set_program(ProgramSource::Missing);
+                cx.notify();
+            })
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("install-local-engine"), "{shown}");
+        assert!(!shown.contains("start-local-engine"), "{shown}");
+        page.update(cx, |page, cx| {
+            page.tab = Tab::Server;
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("install-local-engine"), "{shown}");
+        assert!(!shown.contains("start-local-server"), "{shown}");
+    }
+
+    #[gpui::test]
+    async fn shows_install_progress_and_cancel_on_both_tabs(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            offline: true,
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        let progress = Arc::new(crate::local_engine_install::InstallProgress::default());
+        progress
+            .file_count
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .file_index
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .received
+            .store(50_000_000, std::sync::atomic::Ordering::Relaxed);
+        progress
+            .total
+            .store(100_000_000, std::sync::atomic::Ordering::Relaxed);
+        page.update(cx, |page, cx| {
+            page.store.update(cx, |store, cx| {
+                store.set_program(ProgramSource::Missing);
+                store.set_installing(progress, cx);
+            })
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("cancel-local-engine-install"), "{shown}");
+
+        page.update(cx, |page, cx| {
+            page.tab = Tab::Server;
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("cancel-local-engine-install"), "{shown}");
+
+        page.update(cx, |page, cx| {
+            page.store.update(cx, |store, cx| store.cancel_install(cx))
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("install-local-engine"), "{shown}");
+        assert!(!shown.contains("cancel-local-engine-install"), "{shown}");
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.store.read(cx).error(), None);
+        });
+    }
+
+    #[test]
+    fn shows_gpu_memory_and_ram_separately() {
+        let gib = 1024 * 1024 * 1024;
+        let dedicated = Hardware {
+            total_memory: 64 * gib,
+            used_memory: 18 * gib,
+            gpu: Some(crate::local_models::Gpu {
+                name: "NVIDIA GeForce RTX 4080 SUPER".into(),
+                memory: Some(16 * gib),
+                used_memory: 3 * gib,
+            }),
+        };
+        let (gpu_name, meters) = memory_meters(&dedicated);
+        assert_eq!(gpu_name.as_deref(), Some("NVIDIA GeForce RTX 4080 SUPER"));
+        assert_eq!(meters.len(), 2);
+        assert_eq!(meters[0].id, "local-agents-gpu");
+        assert_eq!(meters[0].label, "3 GB of 16 GB GPU memory in use");
+        assert_eq!(meters[1].id, "local-agents-memory");
+        assert_eq!(meters[1].label, "18 GB of 64 GB RAM in use");
+
+        let shared = Hardware {
+            total_memory: 128 * gib,
+            used_memory: 20 * gib,
+            gpu: Some(crate::local_models::Gpu {
+                name: "NVIDIA N1X".into(),
+                memory: None,
+                used_memory: 0,
+            }),
+        };
+        let (gpu_name, meters) = memory_meters(&shared);
+        assert_eq!(gpu_name.as_deref(), Some("NVIDIA N1X"));
+        assert_eq!(meters.len(), 1);
+        assert_eq!(meters[0].id, "local-agents-memory");
+        assert_eq!(meters[0].label, "20 GB of 128 GB shared memory in use");
+
+        let cpu_only = Hardware {
+            total_memory: 32 * gib,
+            used_memory: 8 * gib,
+            gpu: None,
+        };
+        let (gpu_name, meters) = memory_meters(&cpu_only);
+        assert_eq!(gpu_name, None);
+        assert_eq!(meters.len(), 1);
+        assert_eq!(meters[0].id, "local-agents-memory");
+        assert_eq!(meters[0].label, "8 GB of 32 GB RAM in use");
     }
 
     #[gpui::test]

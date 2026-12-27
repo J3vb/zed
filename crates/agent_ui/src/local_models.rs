@@ -22,11 +22,15 @@ use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use url::{Host, Url};
 use util::{ResultExt as _, command::new_command};
 
-use crate::local_engine::{EngineConfig, last_log_line, log_path, network_address};
+use crate::{
+    local_engine::{EngineConfig, ProgramSource, last_log_line, log_path, network_address},
+    local_engine_install::{InstallProgress, install},
+};
 
 const HUGGING_FACE_URL: &str = "https://huggingface.co";
 const HUB_RESULT_LIMIT: &str = "40";
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const INSTALL_PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,11 +95,14 @@ pub(crate) struct LocalModelStore {
     api_key_state: ApiKeyState,
     api_url: SharedString,
     engine: EngineState,
-    engine_process: Option<util::command::Child>,
+    engine_process: Option<util::process::Child>,
     /// What the running `engine_process` was started with.
     running_config: Option<EngineConfig>,
     /// Starting or restarting, until the process exists.
     engine_task: Option<Task<()>>,
+    program: Option<ProgramSource>,
+    program_task: Option<Task<()>>,
+    installing: Option<(Arc<InstallProgress>, Task<()>)>,
     start_when_offline: bool,
     /// Models to put back in memory once the server is up again.
     models_to_load: Vec<String>,
@@ -153,6 +160,16 @@ impl LocalModelStore {
         let api_url = LlamaCppLanguageModelProvider::api_url(cx);
         let subscriptions = vec![
             cx.observe_global::<SettingsStore>(|this, cx| {
+                let has_path = LlamaCppLanguageModelProvider::settings(cx)
+                    .server
+                    .path
+                    .is_some();
+                if this
+                    .program
+                    .is_some_and(|program| (program == ProgramSource::Chosen) != has_path)
+                {
+                    this.detect_program(cx);
+                }
                 let api_url = LlamaCppLanguageModelProvider::api_url(cx);
                 if this.api_url != api_url {
                     this.api_url = api_url;
@@ -202,6 +219,9 @@ impl LocalModelStore {
             engine_process: None,
             running_config: None,
             engine_task: None,
+            program: None,
+            program_task: None,
+            installing: None,
             start_when_offline: false,
             models_to_load: Vec::new(),
             network_address: None,
@@ -221,6 +241,91 @@ impl LocalModelStore {
 
     pub fn engine(&self) -> &EngineState {
         &self.engine
+    }
+
+    /// Where the server's program comes from, once known.
+    pub fn program(&self) -> Option<ProgramSource> {
+        self.program
+    }
+
+    #[cfg(test)]
+    pub fn set_program(&mut self, program: ProgramSource) {
+        self.program = Some(program);
+    }
+
+    pub fn detect_program(&mut self, cx: &mut Context<Self>) {
+        let settings = LlamaCppLanguageModelProvider::settings(cx).server.clone();
+        let fs = <dyn Fs>::global(cx);
+        self.program_task = Some(cx.spawn(async move |this, cx| {
+            let program = cx
+                .background_spawn(
+                    async move { ProgramSource::detect(&settings, fs.as_ref()).await },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                this.program = Some(program);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn install_progress(&self) -> Option<&InstallProgress> {
+        self.installing.as_ref().map(|(progress, _)| &**progress)
+    }
+
+    #[cfg(test)]
+    pub fn set_installing(&mut self, progress: Arc<InstallProgress>, cx: &mut Context<Self>) {
+        self.installing = Some((progress, cx.spawn(async move |_, _| futures::future::pending().await)));
+        cx.notify();
+    }
+
+    /// Downloads llama.cpp and starts it.
+    pub fn install_engine(&mut self, cx: &mut Context<Self>) {
+        if self.installing.is_some() || self.owns_engine() {
+            return;
+        }
+        self.error = None;
+        let progress = Arc::new(InstallProgress::default());
+        let installed = cx.background_spawn(install(
+            cx.http_client(),
+            <dyn Fs>::global(cx),
+            cx.background_executor().clone(),
+            progress.clone(),
+        ));
+        let task = cx.spawn(async move |this, cx| {
+            let mut installed = installed.fuse();
+            let result = loop {
+                let timer = cx.background_executor().timer(INSTALL_PROGRESS_INTERVAL);
+                futures::select_biased! {
+                    result = installed => break result,
+                    _ = timer.fuse() => {
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.program = Some(ProgramSource::InstalledByZed);
+                        this.start_engine(cx);
+                    }
+                    Err(error) => this.set_error(format!("{error:#}"), cx),
+                }
+                this.installing = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.installing = Some((progress, task));
+        cx.notify();
+    }
+
+    pub fn cancel_install(&mut self, cx: &mut Context<Self>) {
+        self.installing = None;
+        cx.notify();
     }
 
     pub fn is_starting_engine(&self) -> bool {
@@ -313,13 +418,17 @@ impl LocalModelStore {
     }
 
     pub fn detect_hardware(&mut self, cx: &mut Context<Self>) {
-        let known_gpu = self.hardware.as_ref().map(|hardware| hardware.gpu.clone());
+        let has_gpu = self
+            .hardware
+            .as_ref()
+            .is_none_or(|hardware| hardware.gpu.is_some());
         self.hardware_task = Some(cx.spawn(async move |this, cx| {
             let (hardware, network_address) = cx
                 .background_spawn(async move {
-                    let gpu = match known_gpu {
-                        Some(gpu) => gpu,
-                        None => detect_nvidia_gpu().await,
+                    let gpu = if has_gpu {
+                        detect_nvidia_gpu().await
+                    } else {
+                        None
                     };
                     let network_address = network_address();
                     let system = System::new_with_specifics(
@@ -344,6 +453,9 @@ impl LocalModelStore {
 
     /// Refreshes after the user asked for it, looking up the API key again.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.program == Some(ProgramSource::Missing) {
+            self.detect_program(cx);
+        }
         self.api_key_state = ApiKeyState::new(self.api_url.clone(), API_KEY_ENV_VAR.clone());
         // Completion is awaited through `refresh`, which joins this load.
         let _load = self.api_key_state.load_if_needed(
@@ -672,7 +784,7 @@ impl LocalModelStore {
         self.launch_engine(stopping, cx);
     }
 
-    fn take_engine_process(&mut self) -> Option<util::command::Child> {
+    fn take_engine_process(&mut self) -> Option<util::process::Child> {
         self.running_config = None;
         let mut process = self.engine_process.take()?;
         process.kill().log_err();
@@ -681,7 +793,7 @@ impl LocalModelStore {
         Some(process)
     }
 
-    fn launch_engine(&mut self, stopping: Option<util::command::Child>, cx: &mut Context<Self>) {
+    fn launch_engine(&mut self, stopping: Option<util::process::Child>, cx: &mut Context<Self>) {
         self.error = None;
         let load_key = self.api_key_state.load_cached(
             self.api_url.clone(),
@@ -698,13 +810,13 @@ impl LocalModelStore {
             load_key.await.log_err();
             let result = async {
                 let config = this.read_with(cx, |this, cx| this.engine_config(cx))??;
-                config.prepare(fs.as_ref()).await?;
-                anyhow::Ok(config)
+                let program = config.prepare(fs.as_ref()).await?;
+                anyhow::Ok((program, config))
             }
             .await;
             this.update(cx, |this, cx| {
                 this.engine_task = None;
-                match result.and_then(|config| Ok((config.spawn()?, config))) {
+                match result.and_then(|(program, config)| Ok((config.spawn(&program)?, config))) {
                     Ok((process, config)) => {
                         this.engine_process = Some(process);
                         this.running_config = Some(config);
@@ -801,6 +913,7 @@ pub(crate) struct Gpu {
     pub name: SharedString,
     /// Absent when the GPU shares the computer's memory.
     pub memory: Option<u64>,
+    pub used_memory: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -818,18 +931,21 @@ pub(crate) enum Fit {
 }
 
 impl Hardware {
-    /// Estimates whether a model of this size runs well: in GPU memory, or in
-    /// half of the memory when that is shared or the GPU's memory is unknown.
+    /// Estimates whether a model of this size runs well: in GPU memory with
+    /// headroom for the system, or in half of the memory when that is shared
+    /// or the GPU's memory is unknown.
     pub fn fit(&self, model_size: u64) -> Fit {
         let needed = model_size
             .saturating_add(model_size / 10)
             .saturating_add(GIB);
-        let comfortable = self
-            .gpu
-            .as_ref()
-            .and_then(|gpu| gpu.memory)
-            .unwrap_or(self.total_memory / 2);
-        let limit = comfortable.max(self.total_memory / 100 * 85);
+        let (comfortable, limit) = match self.gpu.as_ref().and_then(|gpu| gpu.memory) {
+            Some(gpu_memory) => {
+                let comfortable = gpu_memory / 100 * 85;
+                let limit = comfortable.saturating_add(self.total_memory / 100 * 75);
+                (comfortable, limit)
+            }
+            None => (self.total_memory / 2, self.total_memory / 100 * 85),
+        };
         if needed <= comfortable {
             Fit::Fits
         } else if needed <= limit {
@@ -843,7 +959,7 @@ impl Hardware {
 async fn detect_nvidia_gpu() -> Option<Gpu> {
     let output = new_command("nvidia-smi")
         .args([
-            "--query-gpu=memory.total,name",
+            "--query-gpu=memory.total,memory.used,name",
             "--format=csv,noheader,nounits",
         ])
         .kill_on_drop(true)
@@ -851,26 +967,46 @@ async fn detect_nvidia_gpu() -> Option<Gpu> {
         .await
         // Computers without an NVIDIA GPU don't have this tool.
         .ok()?;
+    if !output.status.success() {
+        return None;
+    }
     parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn parse_nvidia_smi(output: &str) -> Option<Gpu> {
     let mut gpus = output.lines().filter_map(|line| {
-        let (memory, name) = line.split_once(',')?;
-        let memory = memory
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .map(|mebibytes| mebibytes.saturating_mul(1024 * 1024));
-        Some((SharedString::from(name.trim().to_string()), memory))
+        let mut fields = line.splitn(3, ',').map(str::trim);
+        let mut bytes = || {
+            let field = fields.next()?;
+            if let Ok(mebibytes) = field.parse::<u64>() {
+                Some(Some(mebibytes.saturating_mul(1024 * 1024)))
+            } else if field.starts_with('[') && field.ends_with(']') {
+                // Unified-memory GPUs report `[N/A]` or `[Not Supported]`.
+                Some(None)
+            } else {
+                None
+            }
+        };
+        let (memory, used_memory) = (bytes()?, bytes()?);
+        let name = fields.next().filter(|name| !name.is_empty())?;
+        Some((
+            SharedString::from(name.to_string()),
+            memory,
+            used_memory.unwrap_or(0),
+        ))
     });
-    let (name, mut memory) = gpus.next()?;
-    for (_, other_memory) in gpus {
+    let (name, mut memory, mut used_memory) = gpus.next()?;
+    for (_, other_memory, other_used_memory) in gpus {
+        used_memory = used_memory.saturating_add(other_used_memory);
         memory = memory
             .zip(other_memory)
             .map(|(memory, other)| memory.saturating_add(other));
     }
-    Some(Gpu { name, memory })
+    Some(Gpu {
+        name,
+        memory,
+        used_memory,
+    })
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -1128,6 +1264,7 @@ mod tests {
             gpu: Some(Gpu {
                 name: "Shared".into(),
                 memory: None,
+                used_memory: 0,
             }),
         };
         assert_eq!(shared.fit(49 * GIB), Fit::Fits);
@@ -1140,11 +1277,36 @@ mod tests {
             gpu: Some(Gpu {
                 name: "Separate".into(),
                 memory: Some(16 * GIB),
+                used_memory: 0,
             }),
         };
         assert_eq!(separate.fit(10 * GIB), Fit::Fits);
+        assert_eq!(separate.fit(14 * GIB), Fit::Tight);
         assert_eq!(separate.fit(20 * GIB), Fit::Tight);
+        assert_eq!(separate.fit(42 * GIB), Fit::Tight);
         assert_eq!(separate.fit(60 * GIB), Fit::TooBig);
+
+        let more_vram_than_ram = Hardware {
+            total_memory: 16 * GIB,
+            used_memory: 0,
+            gpu: Some(Gpu {
+                name: "Big GPU".into(),
+                memory: Some(24 * GIB),
+                used_memory: 0,
+            }),
+        };
+        assert_eq!(more_vram_than_ram.fit(17 * GIB), Fit::Fits);
+        assert_eq!(more_vram_than_ram.fit(24 * GIB), Fit::Tight);
+        assert_eq!(more_vram_than_ram.fit(32 * GIB), Fit::TooBig);
+
+        let cpu_only = Hardware {
+            total_memory: 32 * GIB,
+            used_memory: 0,
+            gpu: None,
+        };
+        assert_eq!(cpu_only.fit(10 * GIB), Fit::Fits);
+        assert_eq!(cpu_only.fit(20 * GIB), Fit::Tight);
+        assert_eq!(cpu_only.fit(28 * GIB), Fit::TooBig);
     }
 
     #[test]
@@ -1173,24 +1335,27 @@ mod tests {
     #[test]
     fn nvidia_memory_may_be_shared_or_split() {
         assert_eq!(
-            parse_nvidia_smi("16376, NVIDIA GeForce RTX 4080 SUPER\n"),
+            parse_nvidia_smi("16376, 1024, NVIDIA GeForce RTX 4080 SUPER\n"),
             Some(Gpu {
                 name: "NVIDIA GeForce RTX 4080 SUPER".into(),
                 memory: Some(16376 * 1024 * 1024),
+                used_memory: GIB,
             })
         );
         assert_eq!(
-            parse_nvidia_smi("[N/A], NVIDIA N1X\n"),
+            parse_nvidia_smi("[N/A], [N/A], NVIDIA N1X\n"),
             Some(Gpu {
                 name: "NVIDIA N1X".into(),
                 memory: None,
+                used_memory: 0,
             })
         );
         assert_eq!(
-            parse_nvidia_smi("1024, A\n1024, B\n").and_then(|gpu| gpu.memory),
+            parse_nvidia_smi("1024, 0, A\n1024, 0, B\n").and_then(|gpu| gpu.memory),
             Some(2 * GIB)
         );
         assert_eq!(parse_nvidia_smi("no devices were found"), None);
+        assert_eq!(parse_nvidia_smi("Error, failed, driver not found"), None);
     }
 
     #[test]

@@ -58,7 +58,7 @@ Zed automatically discovers the served models with their context length and tool
 
 ### Run llama.cpp from Zed {#llama-cpp-run}
 
-Zed can also start the server for you. Run {#action zed::LocalAgents} and open the **Server** tab to choose the `llama-server` program and a folder with GGUF models, set the API key and port, and allow other computers on your network to use the server. The server stops when you close Zed. The API key is stored in your system keychain, not in the settings file.
+Zed can also install and start the server for you. Run {#action zed::LocalAgents} to download the official llama.cpp release from GitHub if `llama-server` isn't installed yet, or open the **Server** tab to choose an existing `llama-server` program and a folder with GGUF models, set the API key and port, and allow other computers on your network to use the server. The server stops when you close Zed. The API key is stored in your system keychain, not in the settings file.
 
 The context size and thinking level are set per model, on the **Models** tab. The other choices end up in your settings:
 

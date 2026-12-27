@@ -10,7 +10,14 @@ use collections::BTreeMap;
 use fs::Fs;
 use language_models::provider::llama_cpp::LlamaCppServerSettings;
 use url::Url;
-use util::command::{Child, Stdio, new_command};
+use util::{
+    command::{Stdio, new_std_command},
+    process::Child,
+};
+
+use crate::local_engine_install::installed_program;
+
+const PROGRAM_NAME: &str = "llama-server";
 
 /// Everything that decides how Zed runs `llama-server`.
 #[derive(Clone, PartialEq)]
@@ -54,7 +61,10 @@ impl EngineConfig {
     }
 
     /// Writes the options per model, which llama.cpp only takes from a file.
-    pub async fn prepare(&self, fs: &dyn Fs) -> Result<()> {
+    ///
+    /// Returns the program to run: the user's choice, else what Zed installed, else
+    /// what the PATH holds.
+    pub async fn prepare(&self, fs: &dyn Fs) -> Result<PathBuf> {
         if let Some(program) = &self.program {
             ensure!(
                 fs.is_file(program).await,
@@ -70,7 +80,16 @@ impl EngineConfig {
             );
         }
         fs.create_dir(&engine_dir()).await?;
-        fs.atomic_write(presets_path(), self.presets()).await
+        fs.atomic_write(presets_path(), self.presets()).await?;
+        if let Some(program) = &self.program {
+            return Ok(program.clone());
+        }
+        let installed = installed_program();
+        Ok(if fs.is_file(&installed).await {
+            installed
+        } else {
+            PROGRAM_NAME.into()
+        })
     }
 
     fn presets(&self) -> String {
@@ -109,34 +128,31 @@ impl EngineConfig {
     }
 
     /// Starts the server without a model, so that it can download and switch models.
-    pub fn spawn(&self) -> Result<Child> {
-        let mut command = match &self.program {
-            Some(program) => new_command(program),
-            None => new_command("llama-server"),
-        };
-        command
-            .args(self.arguments())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+    pub fn spawn(&self, program: &Path) -> Result<Child> {
+        let mut command = new_std_command(program);
+        command.args(self.arguments());
         if let Some(api_key) = &self.api_key {
             // Unlike an argument, this doesn't show up in the list of processes.
             command.env("LLAMA_API_KEY", &**api_key);
         }
-        command.spawn().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
+        Child::spawn(command, Stdio::null(), Stdio::null(), Stdio::null()).map_err(|error| {
+            let not_found = error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::NotFound)
+            });
+            if not_found {
                 anyhow::anyhow!(
-                    "Couldn't find llama-server. Choose the llama.cpp program on the Server tab."
+                    "Couldn't find llama-server. Install llama.cpp or choose the program on the Server tab."
                 )
             } else {
-                anyhow::Error::from(error).context("Couldn't start llama-server")
+                error.context("Couldn't start llama-server")
             }
         })
     }
 }
 
-fn engine_dir() -> PathBuf {
+pub(crate) fn engine_dir() -> PathBuf {
     paths::data_dir().join("llama.cpp")
 }
 
@@ -169,10 +185,33 @@ pub(crate) fn network_address() -> Option<IpAddr> {
     (!address.is_loopback() && !address.is_unspecified()).then_some(address)
 }
 
+/// Where Zed gets `llama-server` from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramSource {
+    Chosen,
+    InstalledByZed,
+    Path,
+    Missing,
+}
+
+impl ProgramSource {
+    pub async fn detect(settings: &LlamaCppServerSettings, fs: &dyn Fs) -> Self {
+        if settings.path.is_some() {
+            Self::Chosen
+        } else if fs.is_file(&installed_program()).await {
+            Self::InstalledByZed
+        } else if which::which(PROGRAM_NAME).is_ok() {
+            Self::Path
+        } else {
+            Self::Missing
+        }
+    }
+}
+
 pub(crate) fn is_program_path(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("llama-server"))
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(PROGRAM_NAME))
 }
 
 #[cfg(test)]
