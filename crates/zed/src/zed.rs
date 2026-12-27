@@ -6538,6 +6538,7 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "search",
+                "second_brain",
                 "settings_editor",
                 "settings_profile_selector",
                 "skill_creator",
