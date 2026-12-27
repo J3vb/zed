@@ -485,11 +485,7 @@ fn is_entropy_exempt(line: &str, start: usize, token: &str) -> bool {
 
     // Exclude URL segments immediately following `://`
     let prefix = &line[..start];
-    if prefix.ends_with("://") || prefix.ends_with("http://") || prefix.ends_with("https://") {
-        return true;
-    }
-
-    false
+    prefix.ends_with("://") || prefix.ends_with("http://") || prefix.ends_with("https://")
 }
 
 fn character_class_count(token: &str) -> usize {

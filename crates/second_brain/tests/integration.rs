@@ -887,7 +887,7 @@ fn mcp_http_server_loopback_auth_and_all_six_tools() {
 
     let token = AuthToken::generate();
     let auth_header_value = format!("Bearer {}", token.expose());
-    let server = start_mcp_server(brain.clone(), McpServerConfig::loopback(0, token))
+    let server = start_mcp_server(brain, McpServerConfig::loopback(0, token))
         .expect("start loopback MCP server");
     assert!(server.address().ip().is_loopback());
     let port = server.port();
@@ -1365,4 +1365,77 @@ fn benchmark_1000_notes_memory_and_search_latency() {
         p95_ms < 250.0,
         "p95 search latency unexpectedly slow: {p95_ms:.2} ms"
     );
+}
+
+#[test]
+fn ui_helper_methods_and_token_persistence() {
+    let (notes_root, cache_root, brain) = make_test_brain();
+
+    let project_info = brain
+        .ensure_project("zephyr", Some("Zephyr UI"))
+        .expect("ensure_project");
+    assert_eq!(project_info.slug, "zephyr");
+    assert_eq!(project_info.note_count, 1);
+
+    let abs_path = brain
+        .resolve_absolute_path("projects/zephyr/project.md")
+        .expect("resolve_absolute_path");
+    assert!(abs_path.is_file());
+    assert!(abs_path.starts_with(dunce::canonicalize(brain.notes_dir()).expect("canon")));
+
+    let shared_journal = brain.today_journal_path(None).expect("shared journal path");
+    assert!(shared_journal.starts_with("shared/journal/"));
+    assert!(shared_journal.ends_with(".md"));
+
+    let project_journal = brain
+        .today_journal_path(Some("zephyr"))
+        .expect("project journal path");
+    assert!(project_journal.starts_with("projects/zephyr/journal/"));
+
+    // Token persistence via AuthToken::load_or_create
+    let token_path = cache_root.path().join("second_brain.token");
+    let created_token = AuthToken::load_or_create(&token_path).expect("create token");
+    let reloaded_token = AuthToken::load_or_create(&token_path).expect("reload token");
+    assert!(reloaded_token.verify(created_token.expose()));
+
+    // Active workspace propagation to MCP server when cwd is omitted
+    write_projects_yaml(
+        notes_root.path(),
+        "projects:\n  zephyr:\n    name: Zephyr UI\n    remotes:\n      - github.com/acme/zephyr\n",
+    );
+    let repo_dir = TempDir::new().expect("create zephyr repo");
+    fs::create_dir_all(repo_dir.path().join(".git")).expect("create .git");
+    fs::write(
+        repo_dir.path().join(".git").join("config"),
+        "[remote \"origin\"]\n\turl = git@github.com:acme/zephyr.git\n",
+    )
+    .expect("write git config");
+    brain.set_active_workspace(Some(repo_dir.path().to_path_buf()));
+
+    let server = start_mcp_server(brain, McpServerConfig::loopback(0, reloaded_token.clone()))
+        .expect("start mcp");
+    let auth_header = format!("Bearer {}", reloaded_token.expose());
+    let reply = send_http_request(
+        server.port(),
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &auth_header),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "list_notes",
+                "arguments": { "scope": "current" }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(reply.status, 200);
+    let parsed: Value = serde_json::from_str(&reply.body).expect("parse list_notes");
+    assert_eq!(parsed["result"]["structuredContent"]["active_project"], "zephyr");
+    server.shutdown();
 }
