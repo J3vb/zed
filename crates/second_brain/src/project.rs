@@ -150,6 +150,13 @@ pub fn normalize_git_remote(raw_url: &str) -> Option<String> {
         let path = parsed.path().trim_matches('/').to_string();
         (host, path)
     } else if let Some((left, right)) = trimmed.split_once(':') {
+        // Reject Windows drive-letter local paths such as `D:\repos\foo.git` or `C:/repos/foo.git`.
+        if left.len() == 1
+            && left.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && (right.starts_with('\\') || right.starts_with('/'))
+        {
+            return None;
+        }
         // SCP-like syntax: git@github.com:owner/repo.git
         let host_part = left.rsplit_once('@').map_or(left, |(_, host)| host).trim();
         if host_part.is_empty() || host_part.contains('/') || host_part.contains('\\') {
