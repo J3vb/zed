@@ -773,11 +773,18 @@ fn apply_watch_batch(
         let relative = match path.strip_prefix(notes_dir) {
             Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
             Err(_) => {
-                // On Windows, notify may emit paths with or without verbatim prefix; retry canonicalized.
-                let canonical = dunce::canonicalize(&path).unwrap_or(path);
-                match canonical.strip_prefix(notes_dir) {
-                    Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
-                    Err(_) => continue,
+                // On Windows, notify may emit paths with a `\\?\` verbatim prefix.
+                // Try lexical simplification first so deleted files (where canonicalize
+                // returns NotFound) are still removed from the index.
+                let simplified = dunce::simplified(&path);
+                if let Ok(relative) = simplified.strip_prefix(notes_dir) {
+                    relative.to_string_lossy().replace('\\', "/")
+                } else {
+                    let canonical = dunce::canonicalize(&path).unwrap_or(path);
+                    match canonical.strip_prefix(notes_dir) {
+                        Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+                        Err(_) => continue,
+                    }
                 }
             }
         };

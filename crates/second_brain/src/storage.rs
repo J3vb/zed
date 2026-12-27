@@ -1066,14 +1066,16 @@ pub fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondB
     }
 
     // On Windows, concurrent readers or filesystem watchers can briefly hold a
-    // share handle on the target file, causing transient PermissionDenied during rename.
+    // share handle on the target file, causing transient PermissionDenied or
+    // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33) during rename.
     let mut last_error = None;
     for attempt in 0..10 {
         match fs::rename(&temp_path, target_path) {
             Ok(()) => return Ok(()),
             Err(error)
                 if cfg!(windows)
-                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(32 | 33)))
                     && attempt < 9 =>
             {
                 last_error = Some(error);
