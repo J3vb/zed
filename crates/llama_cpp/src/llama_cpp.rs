@@ -549,6 +549,7 @@ pub async fn stream_chat_completion(
     request: ChatCompletionRequest,
     extra_headers: &CustomHeaders,
 ) -> Result<BoxStream<'static, Result<ResponseStreamEvent>>> {
+    let api_url = api_url.trim_end_matches('/');
     let uri = format!("{api_url}/v1/chat/completions");
     let request_builder = http::Request::builder()
         .method(Method::POST)
@@ -604,6 +605,7 @@ pub async fn get_models(
     api_key: Option<&str>,
     extra_headers: &CustomHeaders,
 ) -> Result<Vec<ModelEntry>> {
+    let api_url = api_url.trim_end_matches('/');
     let uri = format!("{api_url}/v1/models");
     let request = HttpRequest::builder()
         .method(Method::GET)
@@ -645,6 +647,7 @@ pub async fn get_props(
     // Router-mode `/props` takes a `model` query parameter selecting which
     // instance to describe. Model ids contain `/` and `:` (e.g.
     // `unsloth/Qwen3.5-2B-GGUF:Q4_1`), so the value is URL-encoded.
+    let api_url = api_url.trim_end_matches('/');
     let uri = match model {
         Some(model) => Url::parse_with_params(&format!("{api_url}/props"), [("model", model)])
             .context("invalid llama.cpp API URL")?
@@ -697,6 +700,7 @@ pub async fn run_model_action(
     model: &str,
     extra_headers: &CustomHeaders,
 ) -> Result<()> {
+    let api_url = api_url.trim_end_matches('/');
     let (method, uri) = match action {
         ModelAction::Download => (Method::POST, format!("{api_url}/models")),
         ModelAction::Load => (Method::POST, format!("{api_url}/models/load")),
@@ -746,6 +750,7 @@ pub async fn stream_model_events(
     api_key: Option<&str>,
     extra_headers: &CustomHeaders,
 ) -> Result<BoxStream<'static, Result<ModelEvent>>> {
+    let api_url = api_url.trim_end_matches('/');
     let uri = format!("{api_url}/models/sse");
     let request = HttpRequest::builder()
         .method(Method::GET)
