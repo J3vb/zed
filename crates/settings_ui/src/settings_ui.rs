@@ -1,4 +1,5 @@
 mod components;
+mod embedded;
 mod page_data;
 pub mod pages;
 
@@ -42,14 +43,13 @@ use ui::{
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
-use workspace::{
-    AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings,
-    client_side_decorations,
-};
+use workspace::{AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings};
 use zed_actions::{
     AGENT_SKILLS_SETTINGS_PATH, OpenProjectSettings, OpenSettings, OpenSettingsAt,
     OpenSettingsAtTarget, OpenSettingsPage,
 };
+
+pub use embedded::embed_in_workspace;
 
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
@@ -864,6 +864,11 @@ fn open_settings_editor_with(
 ) {
     telemetry::event!("Settings Viewed");
 
+    if let Some(window_handle) = embedded::window_to_embed_in(workspace_handle, cx) {
+        embedded::open(window_handle, cx, callback);
+        return;
+    }
+
     if cx.has_global::<PendingSettingsOpen>() {
         cx.global_mut::<PendingSettingsOpen>()
             .requests
@@ -1000,6 +1005,7 @@ fn active_language_mut() -> Option<std::sync::RwLockWriteGuard<'static, Option<S
 
 pub struct SettingsWindow {
     title_bar: Option<Entity<PlatformTitleBar>>,
+    embedded_in: Option<WeakEntity<MultiWorkspace>>,
     original_window: Option<WindowHandle<MultiWorkspace>>,
     files: Vec<(SettingsUiFile, FocusHandle)>,
     worktree_root_dirs: HashMap<WorktreeId, String>,
@@ -2036,6 +2042,7 @@ impl SettingsWindow {
 
         let mut this = Self {
             title_bar,
+            embedded_in: None,
             original_window,
 
             worktree_root_dirs: HashMap::default(),
@@ -4060,23 +4067,25 @@ impl SettingsWindow {
                         div().pr_2().pb_1().child(
                             Button::new("manage-trust", "Manage Trust")
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
-                                .on_click(cx.listener(move |_this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(original_window) = original_window {
-                                        original_window
-                                            .update(cx, |multi_workspace, window, cx| {
-                                                multi_workspace
-                                                    .workspace()
-                                                    .update(cx, |workspace, cx| {
-                                                        workspace
-                                                            .show_worktree_trust_security_modal(
-                                                                true, window, cx,
-                                                            );
-                                                    });
-                                            })
-                                            .log_err();
+                                        cx.defer(move |cx| {
+                                            original_window
+                                                .update(cx, |multi_workspace, window, cx| {
+                                                    multi_workspace.workspace().update(
+                                                        cx,
+                                                        |workspace, cx| {
+                                                            workspace
+                                                                .show_worktree_trust_security_modal(
+                                                                    true, window, cx,
+                                                                );
+                                                        },
+                                                    );
+                                                })
+                                                .log_err();
+                                        });
                                     }
-                                    // Close the settings window
-                                    window.remove_window();
+                                    this.close(window, cx);
                                 })),
                         ),
                     )
@@ -4220,24 +4229,26 @@ impl SettingsWindow {
                 let Some(original_window) = self.original_window else {
                     return;
                 };
-                original_window
-                    .update(cx, |multi_workspace, window, cx| {
-                        multi_workspace
-                            .workspace()
-                            .clone()
-                            .update(cx, |workspace, cx| {
-                                workspace
-                                    .with_local_or_wsl_workspace(
-                                        window,
-                                        cx,
-                                        open_user_settings_in_workspace,
-                                    )
-                                    .detach();
-                            });
-                    })
-                    .ok();
+                cx.defer(move |cx| {
+                    original_window
+                        .update(cx, |multi_workspace, window, cx| {
+                            multi_workspace
+                                .workspace()
+                                .clone()
+                                .update(cx, |workspace, cx| {
+                                    workspace
+                                        .with_local_or_wsl_workspace(
+                                            window,
+                                            cx,
+                                            open_user_settings_in_workspace,
+                                        )
+                                        .detach();
+                                });
+                        })
+                        .log_err();
+                });
 
-                window.remove_window();
+                self.close(window, cx);
             }
             SettingsUiFile::Project((worktree_id, path)) => {
                 let settings_path = path.join(paths::local_settings_file_relative_path());
@@ -4287,41 +4298,43 @@ impl SettingsWindow {
                 // TODO: move zed::open_local_file() APIs to this crate, and
                 // re-implement the "initial_contents" behavior
                 let workspace_weak = corresponding_workspace.downgrade();
-                workspace_window
-                    .update(cx, |_, window, cx| {
-                        cx.spawn_in(window, async move |_, cx| {
-                            if let Some(create_task) = create_task {
-                                create_task.await.ok()?;
-                            };
+                cx.defer(move |cx| {
+                    workspace_window
+                        .update(cx, |_, window, cx| {
+                            cx.spawn_in(window, async move |_, cx| {
+                                if let Some(create_task) = create_task {
+                                    create_task.await.ok()?;
+                                };
 
-                            workspace_weak
-                                .update_in(cx, |workspace, window, cx| {
-                                    workspace.open_path(
-                                        (worktree_id, settings_path.clone()),
-                                        None,
-                                        true,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .ok()?
-                                .await
-                                .log_err()?;
+                                workspace_weak
+                                    .update_in(cx, |workspace, window, cx| {
+                                        workspace.open_path(
+                                            (worktree_id, settings_path.clone()),
+                                            None,
+                                            true,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .ok()?
+                                    .await
+                                    .log_err()?;
 
-                            workspace_weak
-                                .update_in(cx, |_, window, cx| {
-                                    window.activate_window();
-                                    cx.notify();
-                                })
-                                .ok();
+                                workspace_weak
+                                    .update_in(cx, |_, window, cx| {
+                                        window.activate_window();
+                                        cx.notify();
+                                    })
+                                    .log_err();
 
-                            Some(())
+                                Some(())
+                            })
+                            .detach();
                         })
-                        .detach();
-                    })
-                    .ok();
+                        .log_err();
+                });
 
-                window.remove_window();
+                self.close(window, cx);
             }
             SettingsUiFile::Server(_) => {
                 // Server files are not editable
@@ -4589,6 +4602,10 @@ impl SettingsWindow {
     }
 
     pub(crate) fn active_project(&self, cx: &App) -> Option<Entity<Project>> {
+        if let Some(multi_workspace) = &self.embedded_in {
+            let workspace = multi_workspace.upgrade()?.read(cx).workspace().clone();
+            return Some(workspace.read(cx).project().clone());
+        }
         let original_window = self.original_window.as_ref()?;
         let multi_workspace = original_window.read(cx).ok()?;
         Some(multi_workspace.workspace().read(cx).project().clone())
@@ -4655,11 +4672,18 @@ impl SettingsWindow {
     }
 }
 
+impl Focusable for SettingsWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
 
-        client_side_decorations(
+        embedded::decorate(
+            self.embedded_in.is_some(),
             v_flex()
                 .text_color(cx.theme().colors().text)
                 .size_full()
@@ -4732,7 +4756,7 @@ impl Render for SettingsWindow {
                         .font(ui_font)
                         .bg(cx.theme().colors().background)
                         .text_color(cx.theme().colors().text)
-                        .when(!cfg!(target_os = "macos"), |this| {
+                        .when(self.title_bar.is_some(), |this| {
                             this.border_t_1().border_color(cx.theme().colors().border)
                         })
                         .child(self.render_nav(window, cx))
@@ -4841,7 +4865,11 @@ fn update_settings_file_inner(
     match file {
         SettingsUiFile::Project((worktree_id, rel_path)) => {
             let rel_path = rel_path.join(paths::local_settings_file_relative_path());
-            let Some(settings_window) = window.root::<SettingsWindow>().flatten() else {
+            let Some(settings_window) = window
+                .root::<SettingsWindow>()
+                .flatten()
+                .or_else(|| embedded::settings_for_window(window, cx))
+            else {
                 anyhow::bail!("No settings window found");
             };
 
@@ -5473,6 +5501,7 @@ pub mod test {
             };
             Self {
                 title_bar: None,
+                embedded_in: None,
                 original_window: None,
                 worktree_root_dirs: HashMap::default(),
                 files: Vec::default(),
@@ -5613,6 +5642,7 @@ pub mod test {
 
         let mut settings_window = SettingsWindow {
             title_bar: None,
+            embedded_in: None,
             original_window: None,
             worktree_root_dirs: HashMap::default(),
             files: Vec::default(),

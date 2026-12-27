@@ -10129,6 +10129,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
+name = "left_menu"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "agent-client-protocol",
+ "agent_ui",
+ "editor",
+ "fs",
+ "gpui",
+ "itertools 0.14.0",
+ "language_model",
+ "menu",
+ "project",
+ "recent_projects",
+ "remote",
+ "serde_json",
+ "settings",
+ "settings_ui",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "libbz2-rs-sys"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17379,6 +17404,7 @@ dependencies = [
  "itertools 0.14.0",
  "language",
  "language_model",
+ "left_menu",
  "log",
  "menu",
  "notifications",
@@ -23300,6 +23326,7 @@ dependencies = [
  "language_selector",
  "language_tools",
  "languages",
+ "left_menu",
  "line_ending_selector",
  "log",
  "lsp_command_selector",

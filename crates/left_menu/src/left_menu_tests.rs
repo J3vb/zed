@@ -1,0 +1,102 @@
+use agent_ui::{
+    Agent, AgentPanel, test_support::init_test, thread_metadata_store::ThreadMetadataStore,
+};
+use fs::FakeFs;
+use gpui::{TestAppContext, VisualTestContext};
+use project::Project;
+use serde_json::json;
+use workspace::item::test::TestItem;
+
+use super::*;
+
+async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        agent::ThreadStore::init_global(cx);
+        ThreadMetadataStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+        cx.set_menus([gpui::Menu::new("File")
+            .items([gpui::MenuItem::action("New Window", workspace::NewWindow)])]);
+        init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/shop", json!({ "main.py": "" })).await;
+    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+    let project = Project::test(fs, ["/shop".as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(panel, window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui::test]
+async fn test_pages_replace_each_other(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx).await;
+
+    cx.dispatch_action(OpenProjects);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.page::<ProjectsPage>().is_some()
+    }));
+
+    cx.dispatch_action(OpenMore);
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.page::<ProjectsPage>().is_none());
+        assert!(workspace.page::<MorePage>().is_some());
+    });
+}
+
+#[gpui::test]
+async fn test_sending_a_message_opens_the_chat(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .panel::<AgentPanel>(cx)
+            .unwrap()
+            .update(cx, |panel, cx| panel.select_agent(Agent::Stub, window, cx));
+    });
+
+    cx.dispatch_action(OpenNewThread);
+    cx.run_until_parked();
+    let page = workspace
+        .read_with(cx, |workspace, _| workspace.page::<NewThreadPage>())
+        .unwrap();
+    page.update(cx, |page, _| page.select_for_test(Agent::Stub));
+    cx.simulate_input("Fix the export");
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.has_page());
+        assert!(workspace.chat_fills_area(cx));
+        let thread = workspace
+            .panel::<AgentPanel>(cx)
+            .unwrap()
+            .read(cx)
+            .active_agent_thread(cx)
+            .expect("the new thread should be the active one");
+        let text = thread.read(cx).to_markdown(cx);
+        assert!(text.contains("Fix the export"), "{text}");
+    });
+}
+
+#[gpui::test]
+async fn test_opening_a_file_closes_the_page(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx).await;
+    cx.dispatch_action(OpenMore);
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.has_page()));
+}

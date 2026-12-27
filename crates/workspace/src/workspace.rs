@@ -1,5 +1,6 @@
 pub mod active_file_name;
 pub mod dock;
+mod full_area;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -1703,6 +1704,7 @@ pub struct Workspace {
     zoomed: Option<AnyWeakView>,
     previous_dock_drag_coordinates: Option<Point<Pixels>>,
     zoomed_position: Option<DockPosition>,
+    full_area: Option<full_area::FullArea>,
     maximized_pane: Option<WeakEntity<Pane>>,
     center: PaneGroup,
     left_dock: Entity<Dock>,
@@ -2223,6 +2225,7 @@ impl Workspace {
             weak_self: weak_handle.clone(),
             zoomed: None,
             zoomed_position: None,
+            full_area: None,
             maximized_pane: None,
             previous_dock_drag_coordinates: None,
             center,
@@ -3009,7 +3012,7 @@ impl Workspace {
     }
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
-        StatusBarSettings::get_global(cx).show
+        StatusBarSettings::get_global(cx).show && !self.has_page()
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -4797,7 +4800,9 @@ impl Workspace {
         let mut reveal_dock = false;
 
         let other_is_zoomed = self.zoomed.is_some() && self.zoomed_position != Some(dock_side);
-        let was_visible = self.is_dock_at_position_open(dock_side, cx) && !other_is_zoomed;
+        let was_visible = self.is_dock_at_position_open(dock_side, cx)
+            && !other_is_zoomed
+            && !self.chat_hidden_in_dock(dock_side, cx);
 
         if let Some(panel) = self.dock_at_position(dock_side).read(cx).active_panel() {
             telemetry::event!(
@@ -5025,6 +5030,7 @@ impl Workspace {
     ) -> Option<Arc<dyn PanelHandle>> {
         let mut result_panel = None;
         let mut serialize = false;
+        let mut focus_panel = false;
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 let mut focus_center = false;
@@ -5036,6 +5042,7 @@ impl Workspace {
                         if should_focus(&**panel, window, cx) {
                             dock.set_open(true, window, cx);
                             panel.activation_focus_handle(cx).focus(window, cx);
+                            focus_panel = true;
                         } else {
                             focus_center = true;
                         }
@@ -5054,6 +5061,10 @@ impl Workspace {
             }
         }
 
+        if focus_panel {
+            self.full_area_panel_shown(T::persistent_name());
+        }
+
         if serialize {
             self.serialize_workspace(window, cx);
         }
@@ -5064,6 +5075,7 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full_area_panel_shown(T::persistent_name());
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 dock.update(cx, |dock, cx| {
@@ -5105,6 +5117,9 @@ impl Workspace {
     // Otherwise, focusing the center pane triggers dismiss_zoomed_items_to_reveal
     // which closes the zoomed dock.
     pub fn fallback_focus_handle(&self, window: &Window, cx: &App) -> FocusHandle {
+        if let Some(focus_handle) = self.full_area_focus_handle(cx) {
+            return focus_handle;
+        }
         self.all_docks()
             .into_iter()
             .find_map(|dock| {
@@ -5128,6 +5143,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.full_area_reveal(dock_to_reveal, cx);
+
         // If a center pane is zoomed, unzoom it.
         for pane in &self.panes {
             if pane != &self.active_pane || dock_to_reveal.is_some() {
@@ -6517,6 +6534,7 @@ impl Workspace {
                 });
                 if *local {
                     self.unfollow_in_pane(pane, window, cx);
+                    self.full_area_reveal(None, cx);
                 }
                 serialize_workspace = *focus_changed || pane != self.active_pane();
                 if pane == self.active_pane() {
@@ -9160,7 +9178,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Stateful<Div>> {
-        if self.zoomed_position == Some(position) {
+        if self.zoomed_position == Some(position) || self.dock_holds_chat(position, cx) {
             return None;
         }
 
@@ -9404,13 +9422,18 @@ impl Workspace {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
-            .child(self.center.render(
+            .relative()
+            .flex()
+            .flex_col()
+            .children(self.render_back_to_chat(cx))
+            .child(div().flex_1().min_h_0().child(self.center.render(
                 self.zoomed.as_ref(),
                 self.maximized_pane.as_ref(),
                 render_cx,
                 window,
                 cx,
-            ))
+            )))
+            .children(self.render_full_chat(cx))
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -10357,6 +10380,7 @@ impl Render for Workspace {
         }
 
         let pad_center_pane = self.centered_layout
+            && !self.chat_fills_area(cx)
             && self.center.panes().len() == 1
             && self.active_item(cx).is_some();
         let pad_zoomed_pane =
@@ -10851,6 +10875,7 @@ impl Render for Workspace {
                                     }
                                 })
                             }))
+                            .children(self.render_page(cx))
                             .children(self.render_notifications(window, cx)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
