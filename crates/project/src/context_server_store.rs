@@ -236,6 +236,16 @@ impl ContextServerConfiguration {
                 let descriptor =
                     cx.update(|cx| registry.read(cx).context_server_descriptor(&id.0))?;
 
+                if let Some(endpoint) = descriptor.http_endpoint(cx) {
+                    let endpoint = endpoint.await.log_err()?;
+                    return Some(ContextServerConfiguration::Http {
+                        url: endpoint.url,
+                        headers: endpoint.headers,
+                        timeout: None,
+                        oauth: None,
+                    });
+                }
+
                 let command_future = descriptor.command(worktree_store, cx);
                 let timeout_future = cx.background_executor().timer(EXTENSION_COMMAND_TIMEOUT);
 

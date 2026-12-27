@@ -1,8 +1,10 @@
+pub mod agent_writes;
 pub mod index;
 pub mod mcp;
 pub mod project;
 pub mod secrets;
 pub mod storage;
+pub mod workspace_project;
 
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
+pub use agent_writes::{
+    AgentChange, AgentWrite, AgentWriteCallback, AgentWriteStatus, AgentWrites, ChangeRequest,
+    FactOutcome, FactRequest, FactTarget, PERSON, agent_writes_path,
+};
 pub use index::{
     ChangeCallback, IndexStats, ListNotesQuery, NoteIndex, NoteSummary, NoteWatcher, SearchHit,
     SearchNotesQuery, WatchChange, default_index_path,
@@ -27,6 +33,7 @@ pub use storage::{
     ValidatedNotePath, WriteNoteRequest, WriteNoteResult, today_journal_relative_path,
     validate_note_path,
 };
+pub use workspace_project::{WorkspaceProject, slugify};
 
 use project::resolve_project_for_workspace;
 use storage::{

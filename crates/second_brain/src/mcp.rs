@@ -13,7 +13,8 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::project::ProjectScope;
+use crate::agent_writes::{AgentWrites, ChangeRequest, FactOutcome, FactRequest, FactTarget};
+use crate::project::{ProjectScope, validate_project_slug};
 use crate::storage::{AppendNoteRequest, WriteNoteRequest};
 use crate::{ListNotesQuery, SearchNotesQuery, SecondBrain, SecondBrainError};
 
@@ -151,9 +152,10 @@ impl McpServerConfig {
     }
 }
 
-/// Pure JSON-RPC 2.0 MCP handler exposing the 6 second-brain tools.
+/// Pure JSON-RPC 2.0 MCP handler exposing the second-brain tools.
 pub struct McpHandler {
     brain: Arc<SecondBrain>,
+    agent_writes: Option<Arc<AgentWrites>>,
     session_id: String,
 }
 
@@ -187,7 +189,17 @@ impl McpHandler {
     pub fn new(brain: Arc<SecondBrain>) -> Self {
         Self {
             brain,
+            agent_writes: None,
             session_id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    /// Agents can only add short facts and propose changes, so that everything
+    /// they do is listed and can be undone. The free write tools are left out.
+    pub fn with_agent_writes(brain: Arc<SecondBrain>, agent_writes: Arc<AgentWrites>) -> Self {
+        Self {
+            agent_writes: Some(agent_writes),
+            ..Self::new(brain)
         }
     }
 
@@ -241,7 +253,7 @@ impl McpHandler {
             "tools/list" => JsonRpcResponse {
                 jsonrpc: "2.0",
                 id: request_id,
-                result: Some(json!({ "tools": tool_definitions() })),
+                result: Some(json!({ "tools": self.tool_definitions() })),
                 error: None,
             },
             "tools/call" => self.handle_tool_call(request_id, request.params),
@@ -269,21 +281,35 @@ impl McpHandler {
             .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version))
             .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0]);
 
+        let mut result = json!({
+            "protocolVersion": negotiated_version,
+            "capabilities": {
+                "tools": {}
+            },
+            "serverInfo": {
+                "name": "zed-second-brain",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        });
+        if self.agent_writes.is_some() {
+            result["instructions"] = json!(AGENT_INSTRUCTIONS);
+        }
+
         JsonRpcResponse {
             jsonrpc: "2.0",
             id,
-            result: Some(json!({
-                "protocolVersion": negotiated_version,
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "zed-second-brain",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            })),
+            result: Some(result),
             error: None,
         }
+    }
+
+    fn tool_definitions(&self) -> Vec<Value> {
+        let mut tools = tool_definitions();
+        if self.agent_writes.is_some() {
+            tools.retain(|tool| tool["annotations"]["readOnlyHint"] == json!(true));
+            tools.extend(agent_write_tool_definitions());
+        }
+        tools
     }
 
     fn handle_tool_call(&self, id: Value, params: Option<Value>) -> JsonRpcResponse {
@@ -309,14 +335,18 @@ impl McpHandler {
             }
         };
 
-        let tool_result = match parsed.name.as_str() {
-            "list_projects" => self.call_list_projects(),
-            "search_notes" => self.call_search_notes(parsed.arguments),
-            "list_notes" => self.call_list_notes(parsed.arguments),
-            "read_note" => self.call_read_note(parsed.arguments),
-            "write_note" => self.call_write_note(parsed.arguments),
-            "append_note" => self.call_append_note(parsed.arguments),
-            unknown => {
+        let tool_result = match (parsed.name.as_str(), &self.agent_writes) {
+            ("list_projects", _) => self.call_list_projects(),
+            ("search_notes", _) => self.call_search_notes(parsed.arguments),
+            ("list_notes", _) => self.call_list_notes(parsed.arguments),
+            ("read_note", _) => self.call_read_note(parsed.arguments),
+            ("write_note", None) => self.call_write_note(parsed.arguments),
+            ("append_note", None) => self.call_append_note(parsed.arguments),
+            ("add_fact", Some(agent_writes)) => self.call_add_fact(agent_writes, parsed.arguments),
+            ("propose_change", Some(agent_writes)) => {
+                call_propose_change(agent_writes, parsed.arguments)
+            }
+            (unknown, _) => {
                 return JsonRpcResponse {
                     jsonrpc: "2.0",
                     id,
@@ -358,8 +388,8 @@ impl McpHandler {
 
     fn resolve_active_project(&self, cwd: Option<&str>) -> Result<Option<String>, SecondBrainError> {
         if let Some(cwd_str) = cwd.map(str::trim).filter(|value| !value.is_empty()) {
-            let resolution = self.brain.resolve_project(Path::new(cwd_str))?;
-            return Ok(resolution.project);
+            let project = self.brain.workspace_project(Path::new(cwd_str))?;
+            return Ok(project.filter(|project| project.exists).map(|project| project.slug));
         }
         if let Some(active_workspace) = self.brain.active_workspace() {
             let resolution = self.brain.resolve_project(&active_workspace)?;
@@ -528,6 +558,104 @@ impl McpHandler {
         serde_json::to_value(outcome)
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))
     }
+
+    fn call_add_fact(
+        &self,
+        agent_writes: &AgentWrites,
+        arguments: Value,
+    ) -> Result<Value, SecondBrainError> {
+        #[derive(Deserialize)]
+        struct Args {
+            text: String,
+            reason: String,
+            agent: String,
+            #[serde(default)]
+            cwd: Option<String>,
+            #[serde(default)]
+            project: Option<String>,
+            #[serde(default)]
+            note: Option<String>,
+        }
+
+        let args: Args = serde_json::from_value(arguments)
+            .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
+        let project = args.project.as_deref().map(str::trim);
+        let target = match (project.filter(|value| !value.is_empty()), args.cwd) {
+            (Some("shared"), _) => FactTarget::Shared,
+            (Some(slug), _) => {
+                validate_project_slug(slug)?;
+                let projects = self.brain.list_projects()?;
+                if !projects.iter().any(|project| project.slug == slug) {
+                    return Err(SecondBrainError::InvalidArguments(format!(
+                        "There is no project `{slug}`; leave `project` out and pass `cwd` to use \
+                         the project you are working in"
+                    )));
+                }
+                FactTarget::Project(slug.to_string())
+            }
+            (None, Some(cwd)) => {
+                let project = self
+                    .brain
+                    .workspace_project(Path::new(cwd.trim()))?
+                    .ok_or(SecondBrainError::ProjectRequiredForWrite)?;
+                if !agent_writes.ask_first() {
+                    self.brain.connect_workspace_project(&project)?;
+                }
+                FactTarget::Project(project.slug)
+            }
+            (None, None) => {
+                return Err(SecondBrainError::InvalidArguments(
+                    "Pass `cwd`, the folder of the project you are working in, or `project`"
+                        .to_string(),
+                ));
+            }
+        };
+        let outcome = agent_writes.add_fact(FactRequest {
+            text: args.text,
+            reason: args.reason,
+            agent: args.agent,
+            target,
+            note: args.note,
+        })?;
+        Ok(match outcome {
+            FactOutcome::Saved(entry) => json!({ "status": "saved", "path": entry.path }),
+            FactOutcome::Waiting(entry) => json!({
+                "status": "waiting_for_approval",
+                "path": entry.path,
+                "message": "The person approves this in Zed. Do not wait for it or send it again."
+            }),
+            FactOutcome::AlreadyThere { path } => json!({ "status": "already_there", "path": path }),
+        })
+    }
+}
+
+fn call_propose_change(
+    agent_writes: &AgentWrites,
+    arguments: Value,
+) -> Result<Value, SecondBrainError> {
+    #[derive(Deserialize)]
+    struct Args {
+        path: String,
+        old_text: String,
+        new_text: String,
+        reason: String,
+        agent: String,
+    }
+
+    let args: Args = serde_json::from_value(arguments)
+        .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
+    let entry = agent_writes.propose_change(ChangeRequest {
+        path: args.path,
+        old_text: args.old_text,
+        new_text: args.new_text,
+        reason: args.reason,
+        agent: args.agent,
+    })?;
+    Ok(json!({
+        "status": "waiting_for_approval",
+        "path": entry.path,
+        "message": "The person approves this in Zed. Do not wait for it or send it again."
+    }))
 }
 
 fn serialize_response(response: JsonRpcResponse) -> Option<String> {
@@ -553,6 +681,13 @@ impl McpHttpServer {
         brain: Arc<SecondBrain>,
         config: McpServerConfig,
     ) -> Result<Self, SecondBrainError> {
+        Self::start_with_handler(McpHandler::new(brain), config)
+    }
+
+    pub fn start_with_handler(
+        handler: McpHandler,
+        config: McpServerConfig,
+    ) -> Result<Self, SecondBrainError> {
         // Hard-coded loopback IPv4 address so the server is never reachable from other hosts.
         let bind_address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
         let server = Server::http(bind_address)
@@ -575,7 +710,7 @@ impl McpHttpServer {
         }
 
         let server = Arc::new(server);
-        let handler = Arc::new(McpHandler::new(brain));
+        let handler = Arc::new(handler);
         let token = Arc::new(config.token);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let worker_count = config.worker_threads.clamp(1, 16);
@@ -886,6 +1021,57 @@ fn tool_definitions() -> Vec<Value> {
             },
             "annotations": {
                 "readOnlyHint": false
+            }
+        }),
+    ]
+}
+
+const AGENT_INSTRUCTIONS: &str = "The second brain holds the notes of the person you work for, \
+about all their projects. Search it before you ask them something they may have decided earlier, \
+and at the start of work where earlier decisions matter. Save what a later agent would otherwise \
+have to ask again, with add_fact.";
+
+fn agent_write_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "add_fact",
+            "description": "Save one short fact to the second brain, so that it is known in later threads and to other agents. Save by yourself: decisions, preferences of the person, solutions that took effort to find, and anything the person asks to remember. Do not save: guesses, things that only matter now, what the code or its history already says, and never passwords, keys or other secrets. Search first with search_notes, to avoid saving something twice. The person sees every addition and can undo it. To correct existing text, use propose_change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "One fact that makes sense on its own, in one or two sentences." },
+                    "reason": { "type": "string", "description": "Why this is worth keeping, in a few words. Shown to the person." },
+                    "agent": { "type": "string", "description": "Your name, such as 'Claude' or 'Codex'. Shown to the person." },
+                    "cwd": { "type": "string", "description": "Absolute path of the folder you are working in. Decides which project the fact belongs to." },
+                    "project": { "type": "string", "description": "Only for a fact about something else than the project in cwd: 'shared' for what holds for all projects, or a slug from list_projects." },
+                    "note": { "type": "string", "description": "Optional note inside the project, such as 'memory/decisions.md'. Default: memory/facts.md." }
+                },
+                "required": ["text", "reason", "agent"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        }),
+        json!({
+            "name": "propose_change",
+            "description": "Propose to change or remove text that is already in a note, for example because it is out of date. Nothing changes until the person approves it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path of the note, as returned by search_notes or list_notes." },
+                    "old_text": { "type": "string", "description": "The exact text to replace. Must be in the note exactly once." },
+                    "new_text": { "type": "string", "description": "The new text. Leave empty to remove the old text." },
+                    "reason": { "type": "string", "description": "Why the text should change, in a few words. Shown to the person." },
+                    "agent": { "type": "string", "description": "Your name, such as 'Claude' or 'Codex'. Shown to the person." }
+                },
+                "required": ["path", "old_text", "new_text", "reason", "agent"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
             }
         }),
     ]

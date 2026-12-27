@@ -10144,6 +10144,7 @@ dependencies = [
  "project",
  "recent_projects",
  "remote",
+ "second_brain_ui",
  "serde_json",
  "settings",
  "settings_ui",
@@ -16863,6 +16864,38 @@ dependencies = [
  "uuid",
  "walkdir",
  "zeroize",
+]
+
+[[package]]
+name = "second_brain_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "context_server",
+ "db",
+ "editor",
+ "extension",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "markdown",
+ "paths",
+ "project",
+ "second_brain",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "time",
+ "time_format",
+ "ui",
+ "url",
+ "util",
+ "workspace",
 ]
 
 [[package]]
