@@ -844,12 +844,20 @@ impl SyncEngine {
             let absolute_path = self.repo_dir().join(relative_path);
 
             if !is_sync_managed_path(relative_path) {
-                // Never clobber local files outside `notes/` and `_meta/` (such as `settings/`).
+                // Never delete or clobber local files outside `notes/` and `_meta/` (such as `settings/`).
                 if let Some(bytes) = local_bytes {
-                    atomic_write_file(&absolute_path, &bytes)?;
+                    if !absolute_path.exists() {
+                        atomic_write_file(&absolute_path, &bytes)?;
+                    }
                     self.run_git_checked(&["add", "--", relative_path])?;
-                } else if let Err(error) = self.run_git(&["rm", "-f", "--", relative_path]) {
-                    log::warn!("Failed to remove unmerged non-sync path {relative_path}: {error}");
+                } else if let Err(error) = self.run_git(&[
+                    "rm",
+                    "--cached",
+                    "--ignore-unmatch",
+                    "--",
+                    relative_path,
+                ]) {
+                    log::warn!("Failed to unstage unmerged non-sync path {relative_path}: {error}");
                 }
                 continue;
             }
