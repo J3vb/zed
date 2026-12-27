@@ -8,6 +8,12 @@ This is Jeroen's personal fork of Zed (`J3vb/zed`). These rules win over the ups
 * Never put a secret in a settings field, and never add a setting that expects one. A project's `.zed/settings.json` is committed with the project. If a tool only accepts a secret through `env` or `headers`, keep it in the user settings file outside any repository.
 * If a secret does get committed, stop and tell Jeroen so the key can be revoked. Deleting it in a later commit is not enough.
 * Open pull requests against `J3vb/zed` only. Never open pull requests or issues on, or push to, `zed-industries/zed`.
+* `main` is a clean copy of Zed's own `main`: never commit to it or open a pull request against it. Our version lives on `dev`: branch from `dev` and open pull requests against `dev`.
+* Bring in a new Zed version only when Jeroen asks:
+  1. Update `main` with **Sync fork** on GitHub. If GitHub offers to discard commits, stop and tell Jeroen: something was committed to `main` by mistake.
+  2. Create a branch from `dev`, run `git merge origin/main`, fix conflicts there and run the tests of the crates we changed.
+  3. Open a pull request against `dev` and merge it with a merge commit. Squashing loses the link with `main`, so the same conflicts come back next time.
+* Never rebase or force-push `dev`, because several agents build on it.
 * Keep upstream merges easy: put new features in their own crates, and keep edits to existing Zed files small.
 * Ask Jeroen before a large rewrite or a change of approach.
 
