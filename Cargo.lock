@@ -482,6 +482,7 @@ dependencies = [
  "command_palette_hooks",
  "component",
  "context_server",
+ "credentials_provider",
  "ctor",
  "db",
  "editor",
@@ -507,6 +508,8 @@ dependencies = [
  "language",
  "language_model",
  "language_model_selector",
+ "language_models",
+ "llama_cpp",
  "log",
  "lru 0.16.4",
  "lsp",
@@ -537,6 +540,7 @@ dependencies = [
  "serde_json_lenient",
  "settings",
  "shlex 2.0.1",
+ "sysinfo 0.39.6",
  "task",
  "telemetry",
  "tempfile",
@@ -557,6 +561,7 @@ dependencies = [
  "watch",
  "workspace",
  "zed_actions",
+ "zed_credentials_provider",
 ]
 
 [[package]]

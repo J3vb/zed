@@ -1,0 +1,981 @@
+use std::{io::ErrorKind, sync::Arc, time::Duration};
+
+use anyhow::{Context as _, Result};
+use collections::HashMap;
+use credentials_provider::CredentialsProvider;
+use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, future};
+use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
+use http_client::{AsyncBody, CustomHeaders, HttpClient};
+use language_model::{ApiKeyState, LanguageModelRegistry};
+use language_models::provider::llama_cpp::{
+    API_KEY_ENV_VAR, LlamaCppLanguageModelProvider, PROVIDER_ID,
+};
+use llama_cpp::{
+    DownloadProgress, ModelAction, ModelEntry, ModelEvent, get_models, run_model_action,
+    stream_model_events,
+};
+use serde::Deserialize;
+use settings::SettingsStore;
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+use url::{Host, Url};
+use util::{ResultExt as _, command::new_command};
+
+const HUGGING_FACE_URL: &str = "https://huggingface.co";
+const HUB_RESULT_LIMIT: &str = "40";
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const GIB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum EngineState {
+    Connecting,
+    Offline(SharedString),
+    /// The server was started with one fixed model, so it can't switch models.
+    SingleModel(Vec<ModelEntry>),
+    Router(Vec<ModelEntry>),
+}
+
+impl EngineState {
+    fn from_entries(entries: Vec<ModelEntry>) -> Self {
+        // A single-model server always lists its model, so only a router can be empty.
+        if entries.is_empty() || entries.iter().any(ModelEntry::is_router_entry) {
+            Self::Router(entries)
+        } else {
+            Self::SingleModel(entries)
+        }
+    }
+
+    pub fn entries(&self) -> &[ModelEntry] {
+        match self {
+            Self::Connecting | Self::Offline(_) => &[],
+            Self::SingleModel(entries) | Self::Router(entries) => entries,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelState {
+    Unloaded,
+    Loading,
+    Loaded,
+    Downloading,
+    Incomplete,
+}
+
+impl ModelState {
+    pub fn of(entry: &ModelEntry) -> Self {
+        match entry.status.as_ref().map(|status| status.value.as_str()) {
+            None | Some("loaded" | "sleeping") => Self::Loaded,
+            Some("loading") => Self::Loading,
+            Some("downloading" | "downloaded") => Self::Downloading,
+            Some("incomplete") => Self::Incomplete,
+            Some(_) => Self::Unloaded,
+        }
+    }
+}
+
+struct Connection {
+    http_client: Arc<dyn HttpClient>,
+    api_url: SharedString,
+    api_key: Option<Arc<str>>,
+    headers: CustomHeaders,
+}
+
+/// Tracks the llama.cpp server and its models for the Local Agents page and the
+/// agent panel's new thread menu.
+pub(crate) struct LocalModelStore {
+    credentials_provider: Arc<dyn CredentialsProvider>,
+    api_key_state: ApiKeyState,
+    api_url: SharedString,
+    engine: EngineState,
+    engine_process: Option<util::command::Child>,
+    downloads: HashMap<String, DownloadProgress>,
+    pending_actions: HashMap<String, Task<()>>,
+    error: Option<SharedString>,
+    hardware: Option<Hardware>,
+    hardware_task: Option<Task<()>>,
+    refresh_task: Option<Task<()>>,
+    refresh_again: bool,
+    watch_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct GlobalLocalModelStore(Entity<LocalModelStore>);
+
+impl Global for GlobalLocalModelStore {}
+
+impl LocalModelStore {
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(store) = cx.try_global::<GlobalLocalModelStore>() {
+            return store.0.clone();
+        }
+        let store = cx.new(Self::new);
+        cx.set_global(GlobalLocalModelStore(store.clone()));
+        store
+    }
+
+    fn new(cx: &mut Context<Self>) -> Self {
+        let api_url = LlamaCppLanguageModelProvider::api_url(cx);
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                let api_url = LlamaCppLanguageModelProvider::api_url(cx);
+                if this.api_url != api_url {
+                    this.api_url = api_url;
+                    this.engine = EngineState::Connecting;
+                    this.downloads.clear();
+                    this.error = None;
+                    this.refresh(cx);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(
+                &LanguageModelRegistry::global(cx),
+                |this, _, event, cx| match event {
+                    // While something loads the watcher already polls, and the
+                    // provider reports every progress tick.
+                    language_model::Event::ProviderStateChanged(provider)
+                        if *provider == PROVIDER_ID && this.watch_task.is_none() =>
+                    {
+                        // The user may just have entered the API key in the settings.
+                        if matches!(this.engine, EngineState::Offline(_)) {
+                            this.retry(cx)
+                        } else {
+                            this.refresh(cx)
+                        }
+                    }
+                    _ => {}
+                },
+            ),
+            cx.on_app_quit(|this, _| {
+                if let Some(mut process) = this.engine_process.take() {
+                    process.kill().log_err();
+                }
+                future::ready(())
+            }),
+        ];
+        let mut this = Self {
+            credentials_provider: zed_credentials_provider::global(cx),
+            api_key_state: ApiKeyState::new(api_url.clone(), API_KEY_ENV_VAR.clone()),
+            api_url,
+            engine: EngineState::Connecting,
+            engine_process: None,
+            downloads: HashMap::default(),
+            pending_actions: HashMap::default(),
+            error: None,
+            hardware: None,
+            hardware_task: None,
+            refresh_task: None,
+            refresh_again: false,
+            watch_task: None,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub fn engine(&self) -> &EngineState {
+        &self.engine
+    }
+
+    pub fn is_starting_engine(&self) -> bool {
+        self.engine_process.is_some() && matches!(self.engine, EngineState::Offline(_))
+    }
+
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn is_pending(&self, model: &str) -> bool {
+        self.pending_actions.contains_key(model)
+    }
+
+    pub fn download_progress(&self, model: &str) -> Option<DownloadProgress> {
+        self.downloads.get(model).copied()
+    }
+
+    pub fn state_of(&self, model: &str) -> Option<ModelState> {
+        self.engine
+            .entries()
+            .iter()
+            .find(|entry| entry.id == model)
+            .map(ModelState::of)
+    }
+
+    /// Memory of this computer, unless the server runs on another one.
+    pub fn hardware(&self) -> Option<&Hardware> {
+        self.hardware.as_ref().filter(|_| self.is_local())
+    }
+
+    #[cfg(test)]
+    pub fn set_hardware(&mut self, hardware: Option<Hardware>) {
+        self.hardware = hardware;
+    }
+
+    pub fn is_local(&self) -> bool {
+        is_local_url(&self.api_url)
+    }
+
+    pub fn detect_hardware(&mut self, cx: &mut Context<Self>) {
+        let known_gpu = self.hardware.as_ref().map(|hardware| hardware.gpu.clone());
+        self.hardware_task = Some(cx.spawn(async move |this, cx| {
+            let hardware = cx
+                .background_spawn(async move {
+                    let gpu = match known_gpu {
+                        Some(gpu) => gpu,
+                        None => detect_nvidia_gpu().await,
+                    };
+                    let system = System::new_with_specifics(
+                        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+                    );
+                    Hardware {
+                        total_memory: system.total_memory(),
+                        used_memory: system.used_memory(),
+                        gpu,
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.hardware = Some(hardware);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Refreshes after the user asked for it, looking up the API key again.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.api_key_state = ApiKeyState::new(self.api_url.clone(), API_KEY_ENV_VAR.clone());
+        // Completion is awaited through `refresh`, which joins this load.
+        let _load = self.api_key_state.load_if_needed(
+            self.api_url.clone(),
+            |this: &mut Self| &mut this.api_key_state,
+            self.credentials_provider.clone(),
+            cx,
+        );
+        self.refresh(cx);
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_task.is_some() {
+            self.refresh_again = true;
+            return;
+        }
+        let load_key = self.api_key_state.load_cached(
+            self.api_url.clone(),
+            |this: &mut Self| &mut this.api_key_state,
+            self.credentials_provider.clone(),
+            cx,
+        );
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            load_key.await.log_err();
+            let Ok(connection) = this.update(cx, |this, cx| this.connection(cx)) else {
+                return;
+            };
+            let entries = get_models(
+                connection.http_client.as_ref(),
+                &connection.api_url,
+                connection.api_key.as_deref(),
+                &connection.headers,
+            )
+            .await;
+            this.update(cx, |this, cx| {
+                this.refresh_task = None;
+                if this.api_url == connection.api_url {
+                    this.apply_entries(entries, cx);
+                }
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn connection(&self, cx: &App) -> Connection {
+        Connection {
+            http_client: cx.http_client(),
+            api_url: self.api_url.clone(),
+            api_key: self.api_key_state.key(&self.api_url),
+            headers: LlamaCppLanguageModelProvider::settings(cx)
+                .custom_headers
+                .clone(),
+        }
+    }
+
+    fn apply_entries(&mut self, entries: Result<Vec<ModelEntry>>, cx: &mut Context<Self>) {
+        self.check_engine_process();
+        let engine = match entries {
+            Ok(entries) => EngineState::from_entries(entries),
+            Err(error) => EngineState::Offline(format!("{error:#}").into()),
+        };
+        if self.engine != engine {
+            self.engine = engine;
+            if !matches!(self.engine, EngineState::Offline(_)) {
+                let provider = LanguageModelRegistry::read_global(cx).provider(&PROVIDER_ID);
+                // Deferred because the provider's notification reaches this store.
+                cx.defer(move |cx| {
+                    if let Some(provider) = provider {
+                        provider.refresh_models(cx);
+                    }
+                });
+            }
+            if self.hardware.is_some() {
+                self.detect_hardware(cx);
+            }
+        }
+        let engine = &self.engine;
+        self.downloads.retain(|model, _| {
+            engine
+                .entries()
+                .iter()
+                .any(|entry| entry.id == *model && ModelState::of(entry) == ModelState::Downloading)
+        });
+        if self.needs_watching() && self.watch_task.is_none() {
+            self.watch(cx);
+        }
+        cx.notify();
+    }
+
+    fn check_engine_process(&mut self) {
+        let Some(process) = &mut self.engine_process else {
+            return;
+        };
+        match process.try_status() {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                self.engine_process = None;
+                self.error = Some(
+                    format!(
+                        "llama-server stopped ({status}). Run it in a terminal to see what went wrong."
+                    )
+                    .into(),
+                );
+            }
+            Err(error) => {
+                self.engine_process = None;
+                self.error = Some(format!("Lost track of llama-server: {error}").into());
+            }
+        }
+    }
+
+    fn needs_watching(&self) -> bool {
+        self.is_starting_engine()
+            || self.engine.entries().iter().any(|entry| {
+                matches!(
+                    ModelState::of(entry),
+                    ModelState::Loading | ModelState::Downloading
+                )
+            })
+    }
+
+    /// Follows the server while a model downloads or loads, or the server starts.
+    /// The event stream carries the download progress; polling covers servers
+    /// without that stream.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        self.watch_task = Some(cx.spawn(async move |this, cx| {
+            let mut events = None;
+            let mut timer = cx.background_executor().timer(WATCH_INTERVAL).fuse();
+            loop {
+                if events.is_none() {
+                    let Ok(connection) = this.update(cx, |this, cx| {
+                        (!this.is_starting_engine()).then(|| this.connection(cx))
+                    }) else {
+                        return;
+                    };
+                    if let Some(connection) = connection {
+                        events = stream_model_events(
+                            connection.http_client.as_ref(),
+                            &connection.api_url,
+                            connection.api_key.as_deref(),
+                            &connection.headers,
+                        )
+                        .await
+                        .log_err();
+                    }
+                }
+                let event = {
+                    let mut next_event = std::pin::pin!(
+                        async {
+                            match &mut events {
+                                Some(events) => events.next().await,
+                                None => future::pending().await,
+                            }
+                        }
+                        .fuse()
+                    );
+                    futures::select_biased! {
+                        event = next_event => Some(event),
+                        _ = timer => None,
+                    }
+                };
+                let stream_ended = matches!(event, Some(None));
+                if event.is_none() || stream_ended {
+                    if stream_ended {
+                        // Wait out the interval so a server that keeps closing
+                        // the stream isn't asked for it in a tight loop.
+                        events = None;
+                        (&mut timer).await;
+                    }
+                    timer = cx.background_executor().timer(WATCH_INTERVAL).fuse();
+                }
+                let keep_watching = this.update(cx, |this, cx| {
+                    match event.flatten() {
+                        Some(event) => {
+                            if let Some(event) = event.log_err() {
+                                this.handle_event(event, cx);
+                            }
+                        }
+                        None => this.refresh(cx),
+                    }
+                    let keep_watching = this.needs_watching();
+                    if !keep_watching {
+                        this.watch_task = None;
+                    }
+                    keep_watching
+                });
+                if !keep_watching.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn handle_event(&mut self, event: ModelEvent, cx: &mut Context<Self>) {
+        if let Some(progress) = event.download_progress() {
+            self.downloads.insert(event.model, progress);
+            cx.notify();
+            return;
+        }
+        if event.is_download_failure() {
+            self.error = Some(format!("The download of {} stopped.", event.model).into());
+            cx.notify();
+            self.refresh(cx);
+        } else if event.changes_model_state() {
+            self.refresh(cx);
+        }
+    }
+
+    pub fn run(&mut self, action: ModelAction, model: String, cx: &mut Context<Self>) {
+        if self.is_pending(&model) {
+            return;
+        }
+        self.error = None;
+        let connection = self.connection(cx);
+        let task = cx.spawn({
+            let model = model.clone();
+            async move |this, cx| {
+                let result = run_model_action(
+                    connection.http_client.as_ref(),
+                    &connection.api_url,
+                    connection.api_key.as_deref(),
+                    action,
+                    &model,
+                    &connection.headers,
+                )
+                .await;
+                this.update(cx, |this, cx| {
+                    if let Err(error) = result {
+                        let verb = match action {
+                            ModelAction::Download => "download",
+                            ModelAction::Load => "start",
+                            ModelAction::Unload => "stop",
+                            ModelAction::Remove => "remove",
+                        };
+                        this.error = Some(format!("Couldn't {verb} {model}: {error:#}").into());
+                    }
+                    this.refresh(cx);
+                    this.pending_actions.remove(&model);
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.pending_actions.insert(model, task);
+        cx.notify();
+    }
+
+    /// Starts `llama-server` without a model, so that it can download and switch
+    /// models. It only listens on this computer and stops when Zed quits.
+    pub fn start_engine(&mut self, cx: &mut Context<Self>) {
+        if self.engine_process.is_some() {
+            return;
+        }
+        match self.spawn_engine() {
+            Ok(process) => {
+                self.engine_process = Some(process);
+                self.error = None;
+                if self.watch_task.is_none() {
+                    self.watch(cx);
+                }
+            }
+            Err(error) => self.error = Some(format!("{error:#}").into()),
+        }
+        cx.notify();
+    }
+
+    fn spawn_engine(&self) -> Result<util::command::Child> {
+        let url = Url::parse(&self.api_url).context("The llama.cpp API URL is invalid")?;
+        let port = url
+            .port_or_known_default()
+            .context("The llama.cpp API URL has no port")?;
+        let mut command = new_command("llama-server");
+        command
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .stdin(util::command::Stdio::null())
+            .stdout(util::command::Stdio::null())
+            .stderr(util::command::Stdio::null())
+            .kill_on_drop(true);
+        if let Some(api_key) = self.api_key_state.key(&self.api_url) {
+            command.env("LLAMA_API_KEY", &*api_key);
+        }
+        command.spawn().map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                anyhow::anyhow!(
+                    "Couldn't find llama-server. Install llama.cpp and make sure its folder is on your PATH."
+                )
+            } else {
+                anyhow::Error::from(error).context("Couldn't start llama-server")
+            }
+        })
+    }
+}
+
+fn is_local_url(url: &str) -> bool {
+    match Url::parse(url).ok().as_ref().and_then(Url::host) {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Gpu {
+    pub name: SharedString,
+    /// Absent when the GPU shares the computer's memory.
+    pub memory: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hardware {
+    pub total_memory: u64,
+    pub used_memory: u64,
+    pub gpu: Option<Gpu>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    Fits,
+    Tight,
+    TooBig,
+}
+
+impl Hardware {
+    /// Estimates whether a model of this size runs well: in GPU memory, or in
+    /// half of the memory when that is shared or the GPU's memory is unknown.
+    pub fn fit(&self, model_size: u64) -> Fit {
+        let needed = model_size
+            .saturating_add(model_size / 10)
+            .saturating_add(GIB);
+        let comfortable = self
+            .gpu
+            .as_ref()
+            .and_then(|gpu| gpu.memory)
+            .unwrap_or(self.total_memory / 2);
+        let limit = comfortable.max(self.total_memory / 100 * 85);
+        if needed <= comfortable {
+            Fit::Fits
+        } else if needed <= limit {
+            Fit::Tight
+        } else {
+            Fit::TooBig
+        }
+    }
+}
+
+async fn detect_nvidia_gpu() -> Option<Gpu> {
+    let output = new_command("nvidia-smi")
+        .args([
+            "--query-gpu=memory.total,name",
+            "--format=csv,noheader,nounits",
+        ])
+        .kill_on_drop(true)
+        .output()
+        .await
+        // Computers without an NVIDIA GPU don't have this tool.
+        .ok()?;
+    parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_nvidia_smi(output: &str) -> Option<Gpu> {
+    let mut gpus = output.lines().filter_map(|line| {
+        let (memory, name) = line.split_once(',')?;
+        let memory = memory
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|mebibytes| mebibytes.saturating_mul(1024 * 1024));
+        Some((SharedString::from(name.trim().to_string()), memory))
+    });
+    let (name, mut memory) = gpus.next()?;
+    for (_, other_memory) in gpus {
+        memory = memory
+            .zip(other_memory)
+            .map(|(memory, other)| memory.saturating_add(other));
+    }
+    Some(Gpu { name, memory })
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub(crate) struct HubModel {
+    pub id: String,
+    #[serde(default)]
+    pub gguf: Option<HubModelFacts>,
+    #[serde(default)]
+    pub downloads: Option<u64>,
+    /// `false`, or how access is granted.
+    #[serde(default)]
+    gated: Option<serde_json::Value>,
+    #[serde(default)]
+    pipeline_tag: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub(crate) struct HubModelFacts {
+    /// The number of parameters.
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub architecture: Option<String>,
+    #[serde(default)]
+    pub context_length: Option<u64>,
+}
+
+impl HubModel {
+    pub fn is_gated(&self) -> bool {
+        self.gated
+            .as_ref()
+            .is_some_and(|gated| !gated.is_null() && *gated != serde_json::Value::Bool(false))
+    }
+
+    fn can_chat(&self) -> bool {
+        self.pipeline_tag.as_deref().is_none_or(|tag| {
+            matches!(
+                tag,
+                "text-generation"
+                    | "image-text-to-text"
+                    | "audio-text-to-text"
+                    | "video-text-to-text"
+                    | "any-to-any"
+            )
+        })
+    }
+
+    /// The approximate size at Q4_K_M, about 0.61 bytes per parameter.
+    pub fn estimated_size(&self) -> Option<u64> {
+        let parameters = self.gguf.as_ref()?.total?;
+        Some(parameters / 100 * 61)
+    }
+}
+
+/// One quantization of a model, possibly split over several files.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModelVersion {
+    pub tag: String,
+    pub size: u64,
+}
+
+async fn get_json<T: for<'a> Deserialize<'a>>(client: &dyn HttpClient, url: &Url) -> Result<T> {
+    let mut response = client
+        .get(url.as_str(), AsyncBody::default(), true)
+        .await
+        .context("Couldn't reach Hugging Face")?;
+    let mut body = String::new();
+    response.body_mut().read_to_string(&mut body).await?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Hugging Face answered with {}",
+        response.status()
+    );
+    serde_json::from_str(&body).context("Couldn't read the answer from Hugging Face")
+}
+
+pub(crate) async fn search_hub(client: &dyn HttpClient, query: &str) -> Result<Vec<HubModel>> {
+    let mut url = Url::parse(HUGGING_FACE_URL)?.join("api/models")?;
+    url.query_pairs_mut()
+        .append_pair("filter", "gguf")
+        .append_pair("sort", "trendingScore")
+        .append_pair("limit", HUB_RESULT_LIMIT)
+        .append_pair("expand[]", "gguf")
+        .append_pair("expand[]", "downloads")
+        .append_pair("expand[]", "gated")
+        .append_pair("expand[]", "pipeline_tag");
+    if !query.is_empty() {
+        url.query_pairs_mut().append_pair("search", query);
+    }
+    let mut models = get_json::<Vec<HubModel>>(client, &url).await?;
+    models.retain(HubModel::can_chat);
+    Ok(models)
+}
+
+pub(crate) async fn fetch_versions(
+    client: &dyn HttpClient,
+    repository: &str,
+) -> Result<Vec<ModelVersion>> {
+    let mut url = Url::parse(HUGGING_FACE_URL)?
+        .join(&format!("api/models/{repository}/tree/main"))
+        .context("The model has an invalid name")?;
+    url.query_pairs_mut().append_pair("recursive", "true");
+    Ok(versions_from_files(
+        &get_json::<Vec<HubFile>>(client, &url).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct HubFile {
+    path: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// Groups a repository's files the way llama.cpp resolves `user/repo:TAG`: the
+/// tag is the last part of the file name, and add-on files are not models.
+fn versions_from_files(files: &[HubFile]) -> Vec<ModelVersion> {
+    let mut versions = Vec::<(String, ModelVersion)>::new();
+    for file in files {
+        let Some(stem) = file.path.strip_suffix(".gguf") else {
+            continue;
+        };
+        let name = stem.rsplit('/').next().unwrap_or(stem);
+        if ["imatrix", "mmproj", "mtp-", "dflash-", "eagle3-", "dspark-"]
+            .iter()
+            .any(|add_on| name.contains(add_on))
+        {
+            continue;
+        }
+        let model = strip_shard_suffix(stem);
+        let Some((_, tag)) = model.rsplit_once(['-', '.']) else {
+            continue;
+        };
+        if tag.is_empty()
+            || !tag
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            continue;
+        }
+        let tag = tag.to_ascii_uppercase();
+        match versions.iter_mut().find(|(_, version)| version.tag == tag) {
+            Some((existing_model, version)) if existing_model == model => {
+                version.size = version.size.saturating_add(file.size);
+            }
+            // llama.cpp picks the first model with a tag, so others can't be chosen.
+            Some(_) => {}
+            None => versions.push((
+                model.to_string(),
+                ModelVersion {
+                    tag,
+                    size: file.size,
+                },
+            )),
+        }
+    }
+    let mut versions = versions
+        .into_iter()
+        .map(|(_, version)| version)
+        .collect::<Vec<_>>();
+    versions.sort_by_key(|version| version.size);
+    versions
+}
+
+/// Removes the `-00001-of-00003` that marks one file of a split model.
+fn strip_shard_suffix(stem: &str) -> &str {
+    let is_number = |part: &str| part.len() == 5 && part.bytes().all(|byte| byte.is_ascii_digit());
+    stem.rsplit_once("-of-")
+        .filter(|(_, count)| is_number(count))
+        .and_then(|(rest, _)| rest.rsplit_once('-'))
+        .filter(|(_, index)| is_number(index))
+        .map_or(stem, |(model, _)| model)
+}
+
+/// Picks Q4_K_M when it runs here, else the closest version that does.
+pub(crate) fn default_version<'a>(
+    versions: &'a [ModelVersion],
+    hardware: Option<&Hardware>,
+) -> Option<&'a ModelVersion> {
+    let runnable = versions
+        .iter()
+        .filter(|version| hardware.is_none_or(|hardware| hardware.fit(version.size) != Fit::TooBig))
+        .collect::<Vec<_>>();
+    runnable
+        .iter()
+        .find(|version| version.tag == "Q4_K_M")
+        .or_else(|| {
+            runnable
+                .iter()
+                .find(|version| version.tag.starts_with("Q4"))
+        })
+        .or_else(|| {
+            runnable
+                .iter()
+                .min_by_key(|version| quantization_bits(&version.tag).abs_diff(4))
+        })
+        .copied()
+        .or_else(|| versions.first())
+}
+
+fn quantization_bits(tag: &str) -> u32 {
+    tag.chars()
+        .find_map(|character| character.to_digit(10))
+        .unwrap_or(16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, size: u64) -> HubFile {
+        HubFile {
+            path: path.into(),
+            size,
+        }
+    }
+
+    fn version(tag: &str, size: u64) -> ModelVersion {
+        ModelVersion {
+            tag: tag.into(),
+            size,
+        }
+    }
+
+    #[test]
+    fn versions_follow_llama_cpp_tags() {
+        let versions = versions_from_files(&[
+            file("README.md", 1),
+            file("mmproj-F16.gguf", 2),
+            file("imatrix_unsloth.gguf", 2),
+            file("Model-8B-Q4_K_M.gguf", 40),
+            file("Model-8B-UD-Q4_K_XL.gguf", 50),
+            file("other/Different-Q4_K_M.gguf", 999),
+            file("BF16/Model-8B-BF16-00001-of-00002.gguf", 100),
+            file("BF16/Model-8B-BF16-00002-of-00002.gguf", 60),
+            file("model.q2_k.gguf", 20),
+            file("plain.gguf", 5),
+        ]);
+        assert_eq!(
+            versions,
+            [
+                version("Q2_K", 20),
+                version("Q4_K_M", 40),
+                version("Q4_K_XL", 50),
+                version("BF16", 160),
+            ]
+        );
+    }
+
+    #[test]
+    fn fit_depends_on_gpu_and_shared_memory() {
+        let shared = Hardware {
+            total_memory: 128 * GIB,
+            used_memory: 0,
+            gpu: Some(Gpu {
+                name: "Shared".into(),
+                memory: None,
+            }),
+        };
+        assert_eq!(shared.fit(49 * GIB), Fit::Fits);
+        assert_eq!(shared.fit(80 * GIB), Fit::Tight);
+        assert_eq!(shared.fit(120 * GIB), Fit::TooBig);
+
+        let separate = Hardware {
+            total_memory: 64 * GIB,
+            used_memory: 0,
+            gpu: Some(Gpu {
+                name: "Separate".into(),
+                memory: Some(16 * GIB),
+            }),
+        };
+        assert_eq!(separate.fit(10 * GIB), Fit::Fits);
+        assert_eq!(separate.fit(20 * GIB), Fit::Tight);
+        assert_eq!(separate.fit(60 * GIB), Fit::TooBig);
+    }
+
+    #[test]
+    fn default_version_prefers_q4_that_fits() {
+        let versions = [
+            version("Q2_K", 20 * GIB),
+            version("Q4_K_S", 38 * GIB),
+            version("Q4_K_M", 40 * GIB),
+            version("Q8_0", 80 * GIB),
+        ];
+        let hardware = |total_memory| Hardware {
+            total_memory,
+            used_memory: 0,
+            gpu: None,
+        };
+        let tag_for = |hardware: Option<&Hardware>| {
+            default_version(&versions, hardware).map(|version| version.tag.as_str())
+        };
+        assert_eq!(tag_for(None), Some("Q4_K_M"));
+        assert_eq!(tag_for(Some(&hardware(128 * GIB))), Some("Q4_K_M"));
+        assert_eq!(tag_for(Some(&hardware(32 * GIB))), Some("Q2_K"));
+        assert_eq!(tag_for(Some(&hardware(4 * GIB))), Some("Q2_K"));
+        assert_eq!(default_version(&[], None), None);
+    }
+
+    #[test]
+    fn nvidia_memory_may_be_shared_or_split() {
+        assert_eq!(
+            parse_nvidia_smi("16376, NVIDIA GeForce RTX 4080 SUPER\n"),
+            Some(Gpu {
+                name: "NVIDIA GeForce RTX 4080 SUPER".into(),
+                memory: Some(16376 * 1024 * 1024),
+            })
+        );
+        assert_eq!(
+            parse_nvidia_smi("[N/A], NVIDIA N1X\n"),
+            Some(Gpu {
+                name: "NVIDIA N1X".into(),
+                memory: None,
+            })
+        );
+        assert_eq!(
+            parse_nvidia_smi("1024, A\n1024, B\n").and_then(|gpu| gpu.memory),
+            Some(2 * GIB)
+        );
+        assert_eq!(parse_nvidia_smi("no devices were found"), None);
+    }
+
+    #[test]
+    fn only_loopback_servers_are_local() {
+        for url in [
+            "http://localhost:8080",
+            "http://127.0.0.1:18080",
+            "http://[::1]:8080",
+        ] {
+            assert!(is_local_url(url), "{url}");
+        }
+        for url in ["http://192.168.1.20:8080", "https://example.test", "nope"] {
+            assert!(!is_local_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn hub_models_tolerate_missing_fields() {
+        let models: Vec<HubModel> = serde_json::from_value(serde_json::json!([
+            { "id": "a/b" },
+            { "id": "c/d", "gated": "manual", "pipeline_tag": "text-to-image" },
+            { "id": "e/f", "gated": false, "gguf": { "total": 1000, "architecture": "qwen" } }
+        ]))
+        .expect("hub models");
+        assert!(!models[0].is_gated() && models[0].can_chat());
+        assert_eq!(models[0].estimated_size(), None);
+        assert!(models[1].is_gated() && !models[1].can_chat());
+        assert!(!models[2].is_gated());
+        assert_eq!(models[2].estimated_size(), Some(610));
+    }
+}

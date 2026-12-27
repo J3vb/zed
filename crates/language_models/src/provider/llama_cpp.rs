@@ -35,11 +35,11 @@ use language_model::chat_completion::ChatCompletionEventMapper;
 const LLAMA_CPP_DOWNLOAD_URL: &str = "https://llama.app";
 const LLAMA_CPP_MODELS_URL: &str = "https://huggingface.co/models?library=gguf&sort=trending";
 
-const PROVIDER_ID: LanguageModelProviderId = LanguageModelProviderId::new("llama.cpp");
+pub const PROVIDER_ID: LanguageModelProviderId = LanguageModelProviderId::new("llama.cpp");
 const PROVIDER_NAME: LanguageModelProviderName = LanguageModelProviderName::new("llama.cpp");
 
 const API_KEY_ENV_VAR_NAME: &str = "LLAMACPP_API_KEY";
-static API_KEY_ENV_VAR: LazyLock<EnvVar> = env_var!(API_KEY_ENV_VAR_NAME);
+pub static API_KEY_ENV_VAR: LazyLock<EnvVar> = env_var!(API_KEY_ENV_VAR_NAME);
 
 /// How long to wait before reconnecting to `/models/sse` after the stream ends.
 const MODEL_EVENT_RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
@@ -180,6 +180,12 @@ impl State {
                 .iter()
                 .filter(|entry| entry.is_loading())
                 .map(|entry| entry.id.clone())
+                .collect();
+
+            // A model without its files can't be chatted with yet.
+            let entries: Vec<ModelEntry> = entries
+                .into_iter()
+                .filter(ModelEntry::is_downloaded)
                 .collect();
 
             let models: Vec<llama_cpp::Model> = if is_router {
@@ -549,11 +555,11 @@ impl LlamaCppLanguageModelProvider {
         this
     }
 
-    fn settings(cx: &App) -> &LlamaCppSettings {
+    pub fn settings(cx: &App) -> &LlamaCppSettings {
         &AllLanguageModelSettings::get_global(cx).llama_cpp
     }
 
-    fn api_url(cx: &App) -> SharedString {
+    pub fn api_url(cx: &App) -> SharedString {
         let api_url = &Self::settings(cx).api_url;
         if api_url.is_empty() {
             LLAMA_CPP_API_URL.into()
@@ -1519,6 +1525,7 @@ mod tests {
             meta: Some(llama_cpp::ModelMeta { n_ctx, n_ctx_train }),
             architecture: None,
             status: None,
+            can_remove: false,
         }
     }
 
@@ -1589,7 +1596,9 @@ mod tests {
             }),
             status: Some(llama_cpp::ModelStatus {
                 value: "unloaded".to_string(),
+                failed: false,
             }),
+            can_remove: false,
         };
         let model = model_from_entry(&router_entry, None);
         assert!(model.supports_images);

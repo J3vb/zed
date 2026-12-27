@@ -233,16 +233,7 @@ impl RenderOnce for RegistryCard {
             .size(LabelSize::Small)
             .truncate();
         div().w_full().child(
-            v_flex()
-                .p_3()
-                .mt_4()
-                .w_full()
-                .min_h(rems_from_px(86_f32))
-                .gap_2()
-                .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
-                .border_1()
-                .border_color(cx.theme().colors().border_variant)
-                .rounded_md()
+            card_frame(cx)
                 .child(h_flex().justify_between().child(title).child(self.action))
                 .child(
                     h_flex()
@@ -253,6 +244,19 @@ impl RenderOnce for RegistryCard {
                 ),
         )
     }
+}
+
+pub(crate) fn card_frame(cx: &App) -> Div {
+    v_flex()
+        .p_3()
+        .mt_4()
+        .w_full()
+        .min_h(rems_from_px(86_f32))
+        .gap_2()
+        .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .rounded_md()
 }
 
 pub(crate) fn link_button(

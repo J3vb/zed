@@ -45,6 +45,7 @@ collections.workspace = true
 command_palette_hooks.workspace = true
 component.workspace = true
 context_server.workspace = true
+credentials_provider.workspace = true
 db.workspace = true
 editor.workspace = true
 extension.workspace = true
@@ -66,6 +67,8 @@ jsonschema.workspace = true
 language.workspace = true
 language_model.workspace = true
 language_model_selector.workspace = true
+language_models.workspace = true
+llama_cpp.workspace = true
 log.workspace = true
 lru.workspace = true
 lsp.workspace = true
@@ -93,6 +96,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient.workspace = true
 settings.workspace = true
+sysinfo.workspace = true
 task.workspace = true
 telemetry.workspace = true
 terminal.workspace = true
@@ -112,6 +116,7 @@ watch.workspace = true
 workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
+zed_credentials_provider.workspace = true
 image.workspace = true
 
 [dev-dependencies]
@@ -120,6 +125,7 @@ agent = { workspace = true, features = ["test-support"] }
 agent_servers = { workspace = true, features = ["test-support"] }
 buffer_diff = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
+credentials_provider = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
