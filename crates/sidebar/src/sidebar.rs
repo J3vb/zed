@@ -8436,7 +8436,11 @@ impl Render for Sidebar {
                             )
                         }
                     }),
-                SidebarView::Archive(archive_view) => this.child(archive_view.clone()),
+                SidebarView::Archive(archive_view) => this
+                    .when(self.menu_enabled(cx), |this| {
+                        this.child(self.render_sidebar_header(no_open_projects, window, cx))
+                    })
+                    .child(archive_view.clone()),
             })
             .map(|this| {
                 let show_acp = self.should_render_acp_import_onboarding(cx);
