@@ -1,0 +1,75 @@
+name: dev_tests
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+permissions:
+  contents: read
+concurrency:
+  group: dev_tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  find_crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      packages: ${{ steps.find.outputs.packages }}
+    steps:
+    - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    # main is a clean copy of Zed, so everything that differs from it is ours.
+    - id: find
+      run: |
+        set -euo pipefail
+        base="$(git merge-base origin/main HEAD)"
+        cargo metadata --format-version=1 --no-deps |
+          jq -r --arg root "$PWD/" '.packages[] | "\(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml"))\t\(.name)"' |
+          sort > "$RUNNER_TEMP/packages"
+        git diff --name-only "$base" HEAD |
+          { grep -oP '^(crates|tooling)/[^/]+(?=/)' || true; } |
+          sort -u > "$RUNNER_TEMP/changed"
+        packages="$(join -t "$(printf '\t')" -o 2.2 "$RUNNER_TEMP/changed" "$RUNNER_TEMP/packages" | sed 's/^/-p /' | paste -sd ' ')"
+        echo "Testing: ${packages:-nothing}" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "packages=$packages" >> "$GITHUB_OUTPUT"
+    - if: steps.find.outputs.packages != ''
+      run: cargo fmt --all -- --check
+  test_windows:
+    needs: find_crates
+    if: needs.find_crates.outputs.packages != ''
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+    - run: git config --global core.longpaths true
+    - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      with:
+        persist-credentials: false
+    - name: Make compiler warnings fail the build
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Path ../.cargo -Force
+        Copy-Item .cargo/ci-config.toml ../.cargo/config.toml
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        cache-on-failure: true
+    - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+      with:
+        tool: nextest
+    - name: Test our crates
+      shell: pwsh
+      env:
+        PACKAGES: ${{ needs.find_crates.outputs.packages }}
+      run: |
+        $packages = $env:PACKAGES -split ' '
+        cargo nextest run @packages --no-fail-fast --no-tests=warn
+    - name: Show disk space
+      if: always()
+      shell: pwsh
+      run: Get-PSDrive -PSProvider FileSystem
