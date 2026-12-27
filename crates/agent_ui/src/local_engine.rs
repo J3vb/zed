@@ -81,6 +81,8 @@ impl EngineConfig {
         }
         fs.create_dir(&engine_dir()).await?;
         fs.atomic_write(presets_path(), self.presets()).await?;
+        // Reset the log file on each start so it never grows without bound.
+        fs.atomic_write(log_path(), String::new()).await?;
         if let Some(program) = &self.program {
             return Ok(program.clone());
         }
@@ -162,6 +164,20 @@ fn presets_path() -> PathBuf {
 
 pub(crate) fn log_path() -> PathBuf {
     engine_dir().join("llama-server.log")
+}
+
+/// Reads at most the last 16 KiB of the server log so a large log never spikes memory.
+pub(crate) fn read_log_tail(path: &Path) -> Option<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    const MAX_TAIL_BYTES: u64 = 16 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(MAX_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The last thing the server wrote, to tell why it stopped.

@@ -172,7 +172,15 @@ impl LocalModelStore {
                 }
                 let api_url = LlamaCppLanguageModelProvider::api_url(cx);
                 if this.api_url != api_url {
-                    this.api_url = api_url;
+                    this.api_url = api_url.clone();
+                    this.watch_task = None;
+                    let credentials_provider = this.credentials_provider.clone();
+                    this.api_key_state.handle_url_change(
+                        api_url,
+                        |this| &mut this.api_key_state,
+                        credentials_provider,
+                        cx,
+                    );
                     let runs_engine = this.owns_engine();
                     if runs_engine && this.is_local() {
                         this.restart_engine(cx);
@@ -330,7 +338,8 @@ impl LocalModelStore {
 
     pub fn is_starting_engine(&self) -> bool {
         self.engine_task.is_some()
-            || self.engine_process.is_some() && matches!(self.engine, EngineState::Offline(_))
+            || self.engine_process.is_some()
+                && matches!(self.engine, EngineState::Offline(_) | EngineState::Connecting)
     }
 
     /// Whether Zed runs the server, instead of another program or computer.
@@ -574,10 +583,12 @@ impl LocalModelStore {
         self.engine_process = None;
         self.running_config = None;
         self.models_to_load.clear();
-        let fs = <dyn Fs>::global(cx);
         self.set_error(format!("llama-server stopped ({status})."), cx);
         cx.spawn(async move |this, cx| {
-            let Some(log) = fs.load(&log_path()).await.log_err() else {
+            let log = cx
+                .background_spawn(async move { crate::local_engine::read_log_tail(&log_path()) })
+                .await;
+            let Some(log) = log else {
                 return;
             };
             if let Some(line) = last_log_line(&log) {
@@ -748,7 +759,7 @@ impl LocalModelStore {
 
     /// Runs `llama-server` as set up on the Server tab. It stops when Zed quits.
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
-        if !self.owns_engine() {
+        if self.is_local() && !self.owns_engine() {
             self.launch_engine(None, cx);
         }
     }
