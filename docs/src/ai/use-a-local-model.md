@@ -56,6 +56,29 @@ Zed automatically discovers the served models with their context length and tool
 }
 ```
 
+### Run llama.cpp from Zed {#llama-cpp-run}
+
+Zed can also install and start the server for you. Run {#action zed::LocalAgents} to download the official llama.cpp release from GitHub if `llama-server` isn't installed yet, or open the **Server** tab to choose an existing `llama-server` program and a folder with GGUF models, set the API key and port, and allow other computers on your network to use the server. The server stops when you close Zed. The API key is stored in your system keychain, not in the settings file.
+
+The context size and thinking level are set per model, on the **Models** tab. The other choices end up in your settings:
+
+```json [settings]
+{
+  "language_models": {
+    "llama.cpp": {
+      "api_url": "http://localhost:8080",
+      "server": {
+        "path": "/path/to/llama-server",
+        "models_dir": "/path/to/models",
+        "start_with_zed": true,
+        "allow_network": false,
+        "sleep_after_minutes": 15
+      }
+    }
+  }
+}
+```
+
 ### llama.cpp Context Length {#llama-cpp-context}
 
 Zed uses the context length the server reports (`/props`). Override it for all models with `context_window`, or per model with `max_tokens` in `available_models`:

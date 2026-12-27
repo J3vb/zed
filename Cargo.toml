@@ -120,6 +120,7 @@ members = [
     "crates/language_selector",
     "crates/language_tools",
     "crates/languages",
+    "crates/left_menu",
     "crates/line_ending_selector",
     "crates/livekit_api",
     "crates/livekit_client",
@@ -179,6 +180,8 @@ members = [
     "crates/schema_generator",
     "crates/screen_capture",
     "crates/search",
+    "crates/second_brain",
+    "crates/second_brain_ui",
     "crates/session",
     "crates/settings",
     "crates/settings_content",
@@ -383,6 +386,7 @@ language_onboarding = { path = "crates/language_onboarding" }
 language_selector = { path = "crates/language_selector" }
 language_tools = { path = "crates/language_tools" }
 languages = { path = "crates/languages" }
+left_menu = { path = "crates/left_menu" }
 line_ending_selector = { path = "crates/line_ending_selector" }
 livekit_api = { path = "crates/livekit_api" }
 livekit_client = { path = "crates/livekit_client" }
@@ -440,6 +444,8 @@ rpc = { path = "crates/rpc" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
 screen_capture = { path = "crates/screen_capture" }
+second_brain = { path = "crates/second_brain" }
+second_brain_ui = { path = "crates/second_brain_ui" }
 search = { path = "crates/search" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }

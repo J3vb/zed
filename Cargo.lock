@@ -471,6 +471,7 @@ dependencies = [
  "ai_onboarding",
  "anyhow",
  "async-channel 2.5.0",
+ "async_zip",
  "audio",
  "base64 0.22.1",
  "buffer_diff",
@@ -482,6 +483,7 @@ dependencies = [
  "command_palette_hooks",
  "component",
  "context_server",
+ "credentials_provider",
  "ctor",
  "db",
  "editor",
@@ -495,6 +497,7 @@ dependencies = [
  "fuzzy_nucleo",
  "git",
  "git_ui_core",
+ "github_releases",
  "gpui",
  "gpui_http_client",
  "heapless",
@@ -507,6 +510,8 @@ dependencies = [
  "language",
  "language_model",
  "language_model_selector",
+ "language_models",
+ "llama_cpp",
  "log",
  "lru 0.16.4",
  "lsp",
@@ -536,7 +541,9 @@ dependencies = [
  "serde_json",
  "serde_json_lenient",
  "settings",
+ "sha2 0.10.9",
  "shlex 2.0.1",
+ "sysinfo 0.39.6",
  "task",
  "telemetry",
  "tempfile",
@@ -548,6 +555,7 @@ dependencies = [
  "time",
  "time_format",
  "ui",
+ "ui_input",
  "unicode-script",
  "unicode-segmentation",
  "url",
@@ -555,8 +563,10 @@ dependencies = [
  "uuid",
  "vim",
  "watch",
+ "which",
  "workspace",
  "zed_actions",
+ "zed_credentials_provider",
 ]
 
 [[package]]
@@ -10129,6 +10139,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
+name = "left_menu"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "agent-client-protocol",
+ "agent_ui",
+ "editor",
+ "fs",
+ "gpui",
+ "itertools 0.14.0",
+ "language_model",
+ "menu",
+ "project",
+ "recent_projects",
+ "remote",
+ "second_brain_ui",
+ "serde_json",
+ "settings",
+ "settings_ui",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "libbz2-rs-sys"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16811,6 +16847,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "second_brain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "dunce",
+ "hex",
+ "log",
+ "notify",
+ "parking_lot",
+ "rand 0.9.4",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "smol",
+ "sqlez",
+ "sysinfo 0.39.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "url",
+ "util",
+ "uuid",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
+name = "second_brain_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "context_server",
+ "db",
+ "editor",
+ "extension",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "markdown",
+ "paths",
+ "project",
+ "second_brain",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "time",
+ "time_format",
+ "ui",
+ "url",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "secrecy"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17379,6 +17478,7 @@ dependencies = [
  "itertools 0.14.0",
  "language",
  "language_model",
+ "left_menu",
  "log",
  "menu",
  "notifications",
@@ -23300,6 +23400,7 @@ dependencies = [
  "language_selector",
  "language_tools",
  "languages",
+ "left_menu",
  "line_ending_selector",
  "log",
  "lsp_command_selector",

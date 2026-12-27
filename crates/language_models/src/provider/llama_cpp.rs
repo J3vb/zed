@@ -3,23 +3,26 @@ use collections::{HashMap, HashSet};
 use credentials_provider::CredentialsProvider;
 use fs::Fs;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
-use gpui::{App, AsyncApp, Context, Entity, Task, TaskExt};
+use gpui::{App, AsyncApp, Context, Entity, Global, Task, TaskExt, WeakEntity};
 use http_client::{CustomHeaders, HttpClient};
 use language_model::{
     ApiKeyState, AuthenticateError, EnvVar, IconOrSvg, InlineDescription, LanguageModel,
     LanguageModelClient, LanguageModelCompletionError, LanguageModelCompletionStream,
-    LanguageModelId, LanguageModelName, LanguageModelProvider, LanguageModelProviderId,
-    LanguageModelProviderName, LanguageModelProviderState, LanguageModelRequest,
-    LanguageModelToolChoice, LanguageModelToolChoiceSupport, LanguageModelToolResultContent,
-    MessageContent, ModelRateLimiters, PromptCompactionStrategy, ProviderSettingsView, RateLimiter,
-    Role, SubPageProviderSettings, env_var, unavailable_error,
+    LanguageModelEffortLevel, LanguageModelId, LanguageModelName, LanguageModelProvider,
+    LanguageModelProviderId, LanguageModelProviderName, LanguageModelProviderState,
+    LanguageModelRequest, LanguageModelToolChoice, LanguageModelToolChoiceSupport,
+    LanguageModelToolResultContent, MessageContent, ModelRateLimiters, PromptCompactionStrategy,
+    ProviderSettingsView, RateLimiter, Role, SubPageProviderSettings, env_var, unavailable_error,
 };
 use llama_cpp::{
     LLAMA_CPP_API_URL, ModelEntry, Props, get_models, get_props, stream_chat_completion,
     stream_model_events,
 };
 pub use settings::LlamaCppAvailableModel as AvailableModel;
-use settings::{Settings, SettingsStore, update_settings_file};
+use settings::{
+    LlamaCppModelSettingsContent, LlamaCppServerSettingsContent, Settings, SettingsStore,
+    update_settings_file,
+};
 use std::sync::LazyLock;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
@@ -35,11 +38,11 @@ use language_model::chat_completion::ChatCompletionEventMapper;
 const LLAMA_CPP_DOWNLOAD_URL: &str = "https://llama.app";
 const LLAMA_CPP_MODELS_URL: &str = "https://huggingface.co/models?library=gguf&sort=trending";
 
-const PROVIDER_ID: LanguageModelProviderId = LanguageModelProviderId::new("llama.cpp");
+pub const PROVIDER_ID: LanguageModelProviderId = LanguageModelProviderId::new("llama.cpp");
 const PROVIDER_NAME: LanguageModelProviderName = LanguageModelProviderName::new("llama.cpp");
 
 const API_KEY_ENV_VAR_NAME: &str = "LLAMACPP_API_KEY";
-static API_KEY_ENV_VAR: LazyLock<EnvVar> = env_var!(API_KEY_ENV_VAR_NAME);
+pub static API_KEY_ENV_VAR: LazyLock<EnvVar> = env_var!(API_KEY_ENV_VAR_NAME);
 
 /// How long to wait before reconnecting to `/models/sse` after the stream ends.
 const MODEL_EVENT_RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
@@ -56,7 +59,37 @@ pub struct LlamaCppSettings {
     pub available_models: Vec<AvailableModel>,
     pub context_window: Option<u64>,
     pub custom_headers: CustomHeaders,
+    pub server: LlamaCppServerSettings,
 }
+
+/// How Zed runs a llama.cpp server on this computer.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct LlamaCppServerSettings {
+    pub path: Option<String>,
+    pub models_dir: Option<String>,
+    pub start_with_zed: bool,
+    pub allow_network: bool,
+    pub sleep_after_minutes: u64,
+    pub models: HashMap<String, LlamaCppModelSettingsContent>,
+}
+
+impl From<LlamaCppServerSettingsContent> for LlamaCppServerSettings {
+    fn from(content: LlamaCppServerSettingsContent) -> Self {
+        let filled = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        Self {
+            path: filled(content.path),
+            models_dir: filled(content.models_dir),
+            start_with_zed: content.start_with_zed.unwrap_or_default(),
+            allow_network: content.allow_network.unwrap_or_default(),
+            sleep_after_minutes: content.sleep_after_minutes.unwrap_or_default(),
+            models: content.models.unwrap_or_default(),
+        }
+    }
+}
+
+struct GlobalState(WeakEntity<State>);
+
+impl Global for GlobalState {}
 
 pub struct LlamaCppLanguageModelProvider {
     http_client: Arc<dyn HttpClient>,
@@ -180,6 +213,12 @@ impl State {
                 .iter()
                 .filter(|entry| entry.is_loading())
                 .map(|entry| entry.id.clone())
+                .collect();
+
+            // A model without its files can't be chatted with yet.
+            let entries: Vec<ModelEntry> = entries
+                .into_iter()
+                .filter(ModelEntry::is_downloaded)
                 .collect();
 
             let models: Vec<llama_cpp::Model> = if is_router {
@@ -373,11 +412,12 @@ impl State {
 /// updates them in a shared map, which each request reads when it is bound, so
 /// a request uses the model's real values as soon as it has loaded. Image
 /// support is available from `/v1/models` hints, so it is not tracked here.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LiveCapabilities {
     max_tokens: u64,
     supports_tools: bool,
     supports_thinking: bool,
+    reasoning_efforts: Vec<String>,
 }
 
 impl LiveCapabilities {
@@ -386,7 +426,48 @@ impl LiveCapabilities {
             max_tokens: model.max_tokens,
             supports_tools: model.supports_tools,
             supports_thinking: model.supports_thinking,
+            reasoning_efforts: model.reasoning_efforts.clone(),
         }
+    }
+
+    /// The effort to preselect. llama.cpp doesn't report the template's own
+    /// default, so requests always send this value to match what the UI shows.
+    fn default_reasoning_effort(&self) -> Option<&String> {
+        ["medium", "high"]
+            .iter()
+            .find_map(|preferred| {
+                self.reasoning_efforts
+                    .iter()
+                    .find(|effort| effort.as_str() == *preferred)
+            })
+            .or_else(|| self.reasoning_efforts.get(self.reasoning_efforts.len() / 2))
+    }
+
+    fn effort_levels(&self) -> Arc<[LanguageModelEffortLevel]> {
+        if !self.supports_thinking {
+            return Arc::default();
+        }
+        let default_effort = self.default_reasoning_effort();
+        self.reasoning_efforts
+            .iter()
+            .map(|effort| LanguageModelEffortLevel {
+                name: effort_display_name(effort),
+                value: effort.clone().into(),
+                is_default: Some(effort) == default_effort,
+                supports_disabling_thinking: None,
+            })
+            .collect()
+    }
+}
+
+fn effort_display_name(effort: &str) -> SharedString {
+    if effort == "xhigh" {
+        return "Extra High".into();
+    }
+    let mut characters = effort.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()).into(),
+        None => SharedString::default(),
     }
 }
 
@@ -460,14 +541,16 @@ fn model_from_entry(entry: &ModelEntry, props: Option<&Props>) -> llama_cpp::Mod
     let supports_images = props.is_some_and(Props::supports_images) || entry.supports_images_hint();
     let supports_thinking = props.is_some_and(Props::supports_thinking);
 
-    llama_cpp::Model::new(
+    let mut model = llama_cpp::Model::new(
         &entry.id,
         Some(&display_name_for(&entry.id)),
         Some(max_tokens),
         supports_tools,
         supports_images,
         supports_thinking,
-    )
+    );
+    model.reasoning_efforts = props.map(Props::reasoning_efforts).unwrap_or_default();
+    model
 }
 
 /// Friendly display name from a model id, which is often a `.gguf` file path.
@@ -543,22 +626,34 @@ impl LlamaCppLanguageModelProvider {
                 }
             }),
         };
+        cx.set_global(GlobalState(this.state.downgrade()));
         // Discover eagerly so a running server is picked up without opening settings.
         this.state
             .update(cx, |state, cx| state.restart_fetch_models_task(cx));
         this
     }
 
-    fn settings(cx: &App) -> &LlamaCppSettings {
+    pub fn settings(cx: &App) -> &LlamaCppSettings {
         &AllLanguageModelSettings::get_global(cx).llama_cpp
     }
 
-    fn api_url(cx: &App) -> SharedString {
+    pub fn api_url(cx: &App) -> SharedString {
         let api_url = &Self::settings(cx).api_url;
         if api_url.is_empty() {
             LLAMA_CPP_API_URL.into()
         } else {
             SharedString::new(api_url.as_str())
+        }
+    }
+
+    /// Stores the API key for the current URL in the system keychain.
+    pub fn set_api_key(api_key: String, cx: &mut App) -> Task<Result<()>> {
+        match cx
+            .try_global::<GlobalState>()
+            .and_then(|state| state.0.upgrade())
+        {
+            Some(state) => state.update(cx, |state, cx| state.set_api_key(Some(api_key), cx)),
+            None => Task::ready(Err(anyhow::anyhow!("llama.cpp isn't available"))),
         }
     }
 
@@ -578,7 +673,7 @@ impl LlamaCppLanguageModelProvider {
     fn capabilities(&self, model: &llama_cpp::Model) -> LiveCapabilities {
         read_recover(&self.capability_cells)
             .get(&model.name)
-            .copied()
+            .cloned()
             .unwrap_or_else(|| LiveCapabilities::of(model))
     }
 
@@ -605,6 +700,7 @@ impl LlamaCppLanguageModelProvider {
             },
             supports_images: model.supports_images,
             supports_thinking: capabilities.supports_thinking,
+            supported_effort_levels: capabilities.effort_levels(),
             ..LanguageModel::new(
                 LanguageModelId::from(model.name.clone()),
                 name,
@@ -927,6 +1023,19 @@ fn build_llama_cpp_request(
         })
     };
 
+    // The template rejects an effort when thinking is off, and rejects efforts it
+    // doesn't know, such as one still selected from another model.
+    let reasoning_effort = if supports_thinking && request.thinking_allowed {
+        request
+            .thinking_effort
+            .as_ref()
+            .filter(|effort| capabilities.reasoning_efforts.contains(effort))
+            .or_else(|| capabilities.default_reasoning_effort())
+            .cloned()
+    } else {
+        None
+    };
+
     Ok(llama_cpp::ChatCompletionRequest {
         model: model_name.to_string(),
         messages,
@@ -946,6 +1055,7 @@ fn build_llama_cpp_request(
         stream_options: Some(llama_cpp::StreamOptions {
             include_usage: true,
         }),
+        reasoning_effort,
         // The first request can load a router model before we know its thinking capabilities.
         chat_template_kwargs: Some(llama_cpp::ChatTemplateKwargs {
             enable_thinking: request.thinking_allowed,
@@ -1035,6 +1145,7 @@ fn merge_settings_into_models(
                     supports_tools: setting_model.supports_tools.unwrap_or(false),
                     supports_images: setting_model.supports_images.unwrap_or(false),
                     supports_thinking: setting_model.supports_thinking.unwrap_or(false),
+                    reasoning_efforts: Vec::new(),
                 },
             );
         }
@@ -1519,6 +1630,7 @@ mod tests {
             meta: Some(llama_cpp::ModelMeta { n_ctx, n_ctx_train }),
             architecture: None,
             status: None,
+            can_remove: false,
         }
     }
 
@@ -1589,7 +1701,9 @@ mod tests {
             }),
             status: Some(llama_cpp::ModelStatus {
                 value: "unloaded".to_string(),
+                failed: false,
             }),
+            can_remove: false,
         };
         let model = model_from_entry(&router_entry, None);
         assert!(model.supports_images);
@@ -1673,6 +1787,7 @@ mod tests {
                 max_tokens: 8192,
                 supports_tools: false,
                 supports_thinking: true,
+                reasoning_efforts: Vec::new(),
             },
             LanguageModelRequest {
                 max_output_tokens: Some(1024),
@@ -1718,6 +1833,7 @@ mod tests {
                 max_tokens: 8192,
                 supports_tools: false,
                 supports_thinking: false,
+                reasoning_efforts: Vec::new(),
             },
             LanguageModelRequest {
                 messages: vec![language_model::LanguageModelRequestMessage {
@@ -1769,6 +1885,7 @@ mod tests {
                     max_tokens: 8192,
                     supports_tools: false,
                     supports_thinking,
+                    reasoning_efforts: Vec::new(),
                 },
                 LanguageModelRequest {
                     thinking_allowed,
@@ -1795,6 +1912,81 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_efforts_come_from_the_chat_template() {
+        let props: Props = serde_json::from_value(serde_json::json!({
+            "chat_template_caps": {
+                "reasoning_effort_levels": ["off", "low", "high", "xhigh"]
+            }
+        }))
+        .unwrap();
+        let mut model = model_from_entry(&entry("m", None, None), Some(&props));
+        assert!(model.supports_thinking);
+
+        let levels = LiveCapabilities::of(&model).effort_levels();
+        let levels = levels
+            .iter()
+            .map(|level| (level.name.as_ref(), level.value.as_ref(), level.is_default))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            levels,
+            [
+                ("Low", "low", false),
+                ("High", "high", true),
+                ("Extra High", "xhigh", false),
+            ]
+        );
+
+        model.supports_thinking = false;
+        assert!(LiveCapabilities::of(&model).effort_levels().is_empty());
+
+        let older_server = model_from_entry(&entry("m", None, None), Some(&Props::default()));
+        assert!(
+            LiveCapabilities::of(&older_server)
+                .effort_levels()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn request_sends_only_accepted_reasoning_efforts() {
+        let reasoning_effort = |efforts: &[&str], thinking_allowed, selected: Option<&str>| {
+            let request = build_llama_cpp_request(
+                "test-model",
+                false,
+                LiveCapabilities {
+                    max_tokens: 8192,
+                    supports_tools: false,
+                    supports_thinking: true,
+                    reasoning_efforts: efforts.iter().map(ToString::to_string).collect(),
+                },
+                LanguageModelRequest {
+                    thinking_allowed,
+                    thinking_effort: selected.map(ToString::to_string),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("reasoning_effort")
+                .cloned()
+        };
+        let efforts = ["low", "high", "xhigh"];
+
+        assert_eq!(
+            reasoning_effort(&efforts, true, Some("xhigh")),
+            Some("xhigh".into())
+        );
+        assert_eq!(reasoning_effort(&efforts, true, None), Some("high".into()));
+        assert_eq!(
+            reasoning_effort(&efforts, true, Some("max")),
+            Some("high".into())
+        );
+        assert_eq!(reasoning_effort(&efforts, false, Some("low")), None);
+        assert_eq!(reasoning_effort(&[], true, Some("low")), None);
+    }
+
+    #[test]
     fn request_preserves_thinking_for_assistant_tool_calls_when_supported() {
         let request = build_llama_cpp_request(
             "test-model",
@@ -1803,6 +1995,7 @@ mod tests {
                 max_tokens: 8192,
                 supports_tools: true,
                 supports_thinking: true,
+                reasoning_efforts: Vec::new(),
             },
             LanguageModelRequest {
                 messages: vec![language_model::LanguageModelRequestMessage {
@@ -1902,6 +2095,7 @@ mod tests {
                 max_tokens: 262_144,
                 supports_tools: false,
                 supports_thinking: true,
+                reasoning_efforts: Vec::new(),
             }
         );
         let refreshed = cx.update(|cx| provider.provided_models(cx)).remove(0);

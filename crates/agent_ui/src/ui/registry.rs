@@ -54,8 +54,9 @@ impl RegistryFilter {
 pub(crate) struct RegistryPage {
     pub title: &'static str,
     pub learn_more_url: fn(&App) -> String,
-    pub query_editor: Entity<Editor>,
-    pub filters: Div,
+    pub tabs: Option<AnyElement>,
+    /// The search field and the filters next to it.
+    pub search: Option<(Entity<Editor>, Div)>,
     pub content: AnyElement,
 }
 
@@ -81,17 +82,22 @@ impl RenderOnce for RegistryPage {
                     .w_full()
                     .gap_1p5()
                     .justify_between()
-                    .child(Headline::new(self.title).size(HeadlineSize::Large))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(Headline::new(self.title).size(HeadlineSize::Large))
+                            .children(self.tabs),
+                    )
                     .child(learn_more),
             )
-            .child(
+            .children(self.search.map(|(query_editor, filters)| {
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .gap_2()
-                    .child(search_input(&self.query_editor, cx))
-                    .child(self.filters),
-            );
+                    .child(search_input(&query_editor, cx))
+                    .child(filters)
+            }));
         v_flex()
             .size_full()
             .bg(cx.theme().colors().editor_background)
@@ -233,16 +239,7 @@ impl RenderOnce for RegistryCard {
             .size(LabelSize::Small)
             .truncate();
         div().w_full().child(
-            v_flex()
-                .p_3()
-                .mt_4()
-                .w_full()
-                .min_h(rems_from_px(86_f32))
-                .gap_2()
-                .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
-                .border_1()
-                .border_color(cx.theme().colors().border_variant)
-                .rounded_md()
+            card_frame(cx)
                 .child(h_flex().justify_between().child(title).child(self.action))
                 .child(
                     h_flex()
@@ -253,6 +250,20 @@ impl RenderOnce for RegistryCard {
                 ),
         )
     }
+}
+
+pub(crate) fn card_frame(cx: &App) -> Div {
+    v_flex()
+        .flex_none()
+        .p_3()
+        .mt_4()
+        .w_full()
+        .min_h(rems_from_px(86_f32))
+        .gap_2()
+        .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+        .rounded_md()
 }
 
 pub(crate) fn link_button(

@@ -11,6 +11,11 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+mod local_agents_ui;
+mod local_engine;
+mod local_engine_install;
+mod local_models;
+mod local_server_ui;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
@@ -67,9 +72,11 @@ use workspace::Workspace;
 use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
+    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, CreateThreadOptions, TerminalId,
+    ThreadTitleRegenerationResult,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
+pub use crate::local_agents_ui::LocalAgentsPage;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
@@ -680,6 +687,9 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
+    if !is_eval {
+        local_models::init(cx);
+    }
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(
@@ -709,6 +719,14 @@ pub fn init(
                         cx,
                     );
                 }
+            },
+        );
+        workspace.register_action(
+            |workspace: &mut Workspace,
+             _: &zed_actions::LocalAgents,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                LocalAgentsPage::open_in_workspace(workspace, window, cx);
             },
         );
     })

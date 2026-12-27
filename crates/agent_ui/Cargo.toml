@@ -45,6 +45,7 @@ collections.workspace = true
 command_palette_hooks.workspace = true
 component.workspace = true
 context_server.workspace = true
+credentials_provider.workspace = true
 db.workspace = true
 editor.workspace = true
 extension.workspace = true
@@ -56,6 +57,7 @@ futures.workspace = true
 fuzzy.workspace = true
 fuzzy_nucleo.workspace = true
 git.workspace = true
+github_releases.workspace = true
 gpui.workspace = true
 html_to_markdown.workspace = true
 http_client.workspace = true
@@ -66,6 +68,8 @@ jsonschema.workspace = true
 language.workspace = true
 language_model.workspace = true
 language_model_selector.workspace = true
+language_models.workspace = true
+llama_cpp.workspace = true
 log.workspace = true
 lru.workspace = true
 lsp.workspace = true
@@ -93,6 +97,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient.workspace = true
 settings.workspace = true
+sysinfo.workspace = true
 task.workspace = true
 telemetry.workspace = true
 terminal.workspace = true
@@ -103,23 +108,28 @@ theme_settings.workspace = true
 time.workspace = true
 time_format.workspace = true
 ui.workspace = true
+ui_input.workspace = true
 unicode-script.workspace = true
 unicode-segmentation.workspace = true
 url.workspace = true
 util.workspace = true
 uuid.workspace = true
 watch.workspace = true
+which.workspace = true
 workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
+zed_credentials_provider.workspace = true
 image.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
 agent = { workspace = true, features = ["test-support"] }
 agent_servers = { workspace = true, features = ["test-support"] }
+async_zip.workspace = true
 buffer_diff = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
+credentials_provider = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
@@ -136,6 +146,7 @@ remote_connection = { workspace = true, features = ["test-support"] }
 
 search = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+sha2.workspace = true
 shlex.workspace = true
 tempfile.workspace = true
 vim.workspace = true

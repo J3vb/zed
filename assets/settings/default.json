@@ -2746,6 +2746,15 @@
     },
     "llama.cpp": {
       "api_url": "http://localhost:8080",
+      // How Zed runs a llama.cpp server on this computer.
+      "server": {
+        // Whether to start the server when Zed starts.
+        "start_with_zed": false,
+        // Whether other computers on the network can use the server. Needs an API key.
+        "allow_network": false,
+        // After how many idle minutes a model leaves memory. Zero keeps it in memory.
+        "sleep_after_minutes": 15,
+      },
     },
     "openai": {
       "api_url": "https://api.openai.com/v1",
