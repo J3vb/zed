@@ -125,6 +125,24 @@ async fn install_build(
         .collect::<Result<Vec<_>>>()?;
 
     fs.create_dir(engine_dir).await?;
+    // Sweep any stale staging or backup directories left behind by cancelled Windows installs.
+    if let Ok(mut entries) = fs.read_dir(engine_dir).await {
+        let sweep = RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: true,
+        };
+        while let Some(Ok(entry)) = entries.next().await {
+            if entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("program-new-") || name.starts_with("program-old-")
+                })
+            {
+                fs.remove_dir(&entry, sweep).await.log_err();
+            }
+        }
+    }
     progress.file_count.store(downloads.len() as u64, Relaxed);
     let counting_client: Arc<dyn HttpClient> = Arc::new(CountingClient {
         http_client,
@@ -180,9 +198,28 @@ async fn install_build(
         }
     }
     let program_dir = engine_dir.join(PROGRAM_DIR);
-    fs.remove_dir(&program_dir, remove).await?;
-    fs.rename(&program, &program_dir, RenameOptions::default())
-        .await?;
+    let backup_dir = engine_dir.join(format!("program-old-{}", uuid::Uuid::new_v4().simple()));
+    let moved_existing = if fs.is_dir(&program_dir).await {
+        fs.rename(&program_dir, &backup_dir, RenameOptions::default())
+            .await?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = fs
+        .rename(&program, &program_dir, RenameOptions::default())
+        .await
+    {
+        if moved_existing {
+            fs.rename(&backup_dir, &program_dir, RenameOptions::default())
+                .await
+                .log_err();
+        }
+        return Err(error);
+    }
+    if moved_existing {
+        fs.remove_dir(&backup_dir, remove).await.log_err();
+    }
     fs.remove_dir(staging.path(), remove).await
 }
 
