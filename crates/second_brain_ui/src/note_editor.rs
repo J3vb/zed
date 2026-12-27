@@ -4,7 +4,7 @@ use gpui::{Context, Entity, Focusable as _, Subscription, Window, prelude::*};
 use language::language_settings::SoftWrap;
 use second_brain::{
     NoteDocument, PERSON, SecondBrain, SecondBrainError, WorkspaceProject, WriteNoteRequest,
-    WriteNoteResult, slugify,
+    WriteNoteResult, slugify_title,
 };
 use ui::{Callout, ContextMenu, DropdownMenu, IconPosition, Severity, TintColor, prelude::*};
 
@@ -214,7 +214,7 @@ fn unused_path(brain: &SecondBrain, project: Option<&str>, title: &str) -> Resul
         Some(slug) => format!("projects/{slug}/notes"),
         None => "shared/notes".to_string(),
     };
-    let name = slugify(title).unwrap_or_else(|| "note".to_string());
+    let name = slugify_title(title);
     for number in 1..1000 {
         let path = match number {
             1 => format!("{folder}/{name}.md"),
@@ -297,6 +297,8 @@ impl SecondBrainPage {
         }
         editor.saving = true;
         editor.problem = None;
+        editor.title.update(cx, |title, cx| title.set_read_only(true, cx));
+        editor.body.update(cx, |body, cx| body.set_read_only(true, cx));
         let draft = editor.draft(cx);
         let store: Entity<SecondBrainStore> = self.store.clone();
         let work = store.update(cx, |store, cx| {
@@ -305,11 +307,16 @@ impl SecondBrainPage {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
+            if matches!(outcome, Ok(SaveOutcome::Saved { .. })) {
+                store.update(cx, |store, _| store.draft = None);
+            }
             this.update_in(cx, |this, window, cx| {
                 let Some(editor) = &mut this.editor else {
                     return;
                 };
                 editor.saving = false;
+                editor.title.update(cx, |title, cx| title.set_read_only(false, cx));
+                editor.body.update(cx, |body, cx| body.set_read_only(false, cx));
                 editor.problem = match outcome {
                     Ok(SaveOutcome::Saved { path }) => {
                         this.show_saved_note(path);

@@ -179,6 +179,8 @@ impl SecondBrainPage {
                     StoreEvent::FolderChanged => {
                         this.filter = None;
                         this.selected_path = None;
+                        this.editor = None;
+                        this.store.update(cx, |store, _| store.draft = None);
                         this.reload(cx);
                     }
                     StoreEvent::NotesChanged | StoreEvent::AgentWrote(_) => {
