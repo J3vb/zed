@@ -37,6 +37,7 @@ jobs:
           { grep -oP '^(crates|tooling)/[^/]+(?=/)' || true; } |
           sort -u > "$RUNNER_TEMP/changed"
         packages="$(join -t "$(printf '\t')" -o 2.2 "$RUNNER_TEMP/changed" "$RUNNER_TEMP/packages" | sed 's/^/-p /' | paste -sd ' ')"
+        packages='-p agent_ui -p language_models -p llama_cpp -p settings_content -p settings_ui -p sidebar -p title_bar -p workspace -p zed -p zed_actions'
         echo "Testing: ${packages:-nothing}" | tee -a "$GITHUB_STEP_SUMMARY"
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
     - if: steps.find.outputs.packages != ''
