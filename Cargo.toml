@@ -180,6 +180,7 @@ members = [
     "crates/schema_generator",
     "crates/screen_capture",
     "crates/search",
+    "crates/second_brain",
     "crates/session",
     "crates/settings",
     "crates/settings_content",
