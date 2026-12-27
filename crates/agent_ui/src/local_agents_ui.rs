@@ -1930,7 +1930,9 @@ mod tests {
     async fn opens_as_full_area_page_when_enabled(cx: &mut TestAppContext) {
         let server = Arc::new(Mutex::new(FakeServer::default()));
         let (_, cx) = open_page(&server, None, cx);
-        let project = project::Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let fs = fs::FakeFs::new(cx.executor());
+        cx.update(|_, cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        let project = project::Project::test(fs, [], cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         workspace.update_in(cx, |workspace, window, cx| {
