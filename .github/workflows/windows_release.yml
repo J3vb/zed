@@ -1,0 +1,80 @@
+name: Build personal Windows release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-personal-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-2022
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - name: Enable Git long paths
+        shell: pwsh
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Check runner architecture and free disk space
+        shell: pwsh
+        run: |
+          Write-Host "OS Architecture: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{N='UsedGB';E={[math]::Round($_.Used/1GB,1)}},@{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}} | Format-Table -AutoSize
+
+      - name: Ensure Rust target is installed
+        shell: pwsh
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not $iscc -and -not (Test-Path $defaultPath)) {
+            Write-Host "Installing Inno Setup 6..."
+            if (Get-Command "choco" -ErrorAction SilentlyContinue) {
+              choco install innosetup --no-progress -y
+            } else {
+              winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+            }
+          }
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: windows-personal-release-${{ matrix.arch }}
+          cache-on-failure: true
+
+      - name: Build and package Zed Personal (${{ matrix.arch }})
+        shell: pwsh
+        run: ./script/personal-windows-release.ps1 -Architecture ${{ matrix.arch }}
+
+      - name: Upload downloadable release artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Zed-Personal-windows-${{ matrix.arch }}
+          path: |
+            target/personal-windows/${{ matrix.arch }}/Zed-Personal-Setup-${{ matrix.arch }}.exe
+            target/personal-windows/${{ matrix.arch }}/Zed-Personal-portable-${{ matrix.arch }}.zip
+            target/personal-windows/${{ matrix.arch }}/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
