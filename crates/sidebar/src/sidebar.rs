@@ -1,3 +1,4 @@
+mod left_menu_rows;
 mod thread_switcher;
 
 use acp_thread::ThreadStatus;
@@ -7659,6 +7660,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let has_query = self.has_filter_query(cx);
+        let show_menu = self.menu_enabled(cx);
         let SidebarWindowControls {
             traffic_lights,
             left: left_window_controls,
@@ -7703,7 +7705,8 @@ impl Sidebar {
             })
             .when(!right_window_controls, |this| this.pr_1p5())
             .gap_1()
-            .when(!no_open_projects, |this| {
+            .when(show_menu, |this| this.child(self.render_menu_controls(cx)))
+            .when(!no_open_projects && !show_menu, |this| {
                 this.border_b_1()
                     .border_color(cx.theme().colors().border)
                     .when(traffic_lights, |this| {
@@ -8402,6 +8405,7 @@ impl Render for Sidebar {
             .map(|this| match &self.view {
                 SidebarView::ThreadList => this
                     .child(self.render_sidebar_header(no_open_projects, window, cx))
+                    .children(self.render_menu_top(!no_open_projects, cx))
                     .map(|this| {
                         if no_open_projects {
                             this.child(self.render_empty_state(cx))
@@ -8449,7 +8453,10 @@ impl Render for Sidebar {
                     this.child(self.render_cross_channel_import_onboarding(verbose, cx))
                 })
             })
-            .child(self.render_sidebar_bottom_bar(cx))
+            .map(|this| match self.render_menu_bottom(cx) {
+                Some(menu) => this.child(menu),
+                None => this.child(self.render_sidebar_bottom_bar(cx)),
+            })
     }
 }
 

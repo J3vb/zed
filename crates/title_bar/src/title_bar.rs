@@ -334,7 +334,9 @@ impl Render for TitleBar {
                         || title_bar_settings.show_project_items;
                     title_bar
                         .when_some(
-                            self.application_menu.clone().filter(|_| !show_menus),
+                            self.application_menu
+                                .clone()
+                                .filter(|_| !show_menus && !self.left_menu_visible(cx)),
                             |title_bar, menu| {
                                 // Hide the project/branch items to make room when the
                                 // menu bar is expanded -- except in accessible mode,
@@ -943,6 +945,22 @@ impl TitleBar {
             .anchor(gpui::Anchor::TopLeft)
     }
 
+    /// The left menu has a page with the commands of the application menu.
+    fn left_menu_visible(&self, cx: &App) -> bool {
+        let full_area_enabled = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).full_area_enabled());
+        full_area_enabled
+            && self
+                .multi_workspace
+                .as_ref()
+                .and_then(|multi_workspace| multi_workspace.upgrade())
+                .is_some_and(|multi_workspace| {
+                    multi_workspace.read(cx).sidebar_render_state(cx).open
+                })
+    }
+
     fn render_worktree_and_branch(
         &self,
         repository: Entity<project::git_store::Repository>,
@@ -991,6 +1009,7 @@ impl TitleBar {
         let settings = TitleBarSettings::get_global(cx);
         let effective_repository = Some(repository);
 
+        let in_linked_worktree = linked_worktree_name.is_some();
         let worktree_label: SharedString = linked_worktree_name.unwrap_or_else(|| "main".into());
 
         let (creation_in_progress, is_switch) = self
@@ -1013,7 +1032,9 @@ impl TitleBar {
             worktree_label.clone()
         };
 
-        let worktree_button = settings.show_worktree_name.then(|| {
+        // Without a linked worktree the label would only repeat "main" next to the branch.
+        let show_worktree = settings.show_worktree_name && (in_linked_worktree || is_creating);
+        let worktree_button = show_worktree.then(|| {
             let project = self.project.clone();
             let workspace_handle = workspace.downgrade();
             PopoverMenu::new("worktree-picker-menu")
