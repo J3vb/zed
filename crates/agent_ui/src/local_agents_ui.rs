@@ -14,11 +14,15 @@ use ui::{
 };
 use workspace::item::{Item, ItemEvent};
 
+use crate::local_engine::ProgramSource;
 use crate::local_models::{
     EngineState, Fit, Hardware, HubModel, LocalModelStore, ModelState, ModelVersion,
     default_version, fetch_versions, search_hub, update_llama_cpp_settings,
 };
-use crate::local_server_ui::{LocalServerSettings, choices, hint, row as settings_row};
+use crate::local_server_ui::{
+    INSTALL_HINT, LocalServerSettings, choices, hint, install_button, install_status,
+    row as settings_row,
+};
 use crate::ui::registry::{self, RegistryAction, RegistryPage};
 
 const TITLE: &str = "Local Agents";
@@ -99,6 +103,7 @@ impl LocalAgentsPage {
     pub fn refresh(cx: &mut App) {
         LocalModelStore::global(cx).update(cx, |store, cx| {
             store.detect_hardware(cx);
+            store.detect_program(cx);
             store.retry(cx);
         });
     }
@@ -894,27 +899,46 @@ impl LocalAgentsPage {
             );
         }
         let hardware = store.hardware()?;
-        let gpu = hardware.gpu.as_ref().map(|gpu| match gpu.memory {
-            Some(memory) => format!("{} · {} GPU memory", gpu.name, format_memory(memory)),
-            None => gpu.name.to_string(),
-        });
-        Some(
-            line.children(gpu.map(|gpu| Label::new(gpu).size(LabelSize::Small)))
-                .child(div().w_40().child(ProgressBar::new(
-                    "local-agents-memory",
-                    hardware.used_memory as f32,
-                    hardware.total_memory.max(1) as f32,
+        let meter = |id: &'static str, used: u64, total: u64, kind: &str| {
+            h_flex()
+                .gap_2()
+                .child(div().w_32().child(ProgressBar::new(
+                    id,
+                    used as f32,
+                    total.max(1) as f32,
                     cx,
                 )))
                 .child(
                     Label::new(format!(
-                        "{} of {} memory in use",
-                        format_memory(hardware.used_memory),
-                        format_memory(hardware.total_memory)
+                        "{} of {} {kind} in use",
+                        format_memory(used),
+                        format_memory(total)
                     ))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
-                ),
+                )
+        };
+        let gpu = hardware.gpu.as_ref();
+        let gpu_memory = gpu.and_then(|gpu| Some((gpu.used_memory, gpu.memory?)));
+        // Without its own memory, a GPU uses the computer's.
+        let kind = if gpu_memory.is_some() {
+            "RAM"
+        } else {
+            "memory"
+        };
+        Some(
+            line.flex_wrap()
+                .children(gpu.map(|gpu| Label::new(gpu.name.clone()).size(LabelSize::Small)))
+                .children(
+                    gpu_memory
+                        .map(|(used, total)| meter("local-agents-gpu", used, total, "GPU memory")),
+                )
+                .child(meter(
+                    "local-agents-memory",
+                    hardware.used_memory,
+                    hardware.total_memory,
+                    kind,
+                )),
         )
     }
 
@@ -934,6 +958,32 @@ impl LocalAgentsPage {
                     .severity(Severity::Info)
                     .child(Label::new("Starting llama.cpp…")),
             ),
+            EngineState::Offline(_) if store.is_local() && store.install_progress().is_some() => {
+                let (details, _) = install_status(store.install_progress()?);
+                Some(
+                    Banner::new()
+                        .severity(Severity::Info)
+                        .child(Label::new(format!("Installing llama.cpp: {details}"))),
+                )
+            }
+            EngineState::Offline(_)
+                if store.is_local() && store.program() == Some(ProgramSource::Missing) =>
+            {
+                Some(
+                    Banner::new()
+                        .severity(Severity::Warning)
+                        .child(
+                            v_flex()
+                                .child(Label::new("llama.cpp isn't installed yet."))
+                                .child(
+                                    Label::new(INSTALL_HINT)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .action_slot(install_button(&self.store)),
+                )
+            }
             EngineState::Offline(error) => {
                 let is_local = store.is_local();
                 Some(
@@ -1591,6 +1641,32 @@ mod tests {
             })
             .detach();
         });
+    }
+
+    #[gpui::test]
+    async fn offers_to_install_llama_cpp(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            offline: true,
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        assert!(!tree(cx).contains("install-local-engine"));
+        page.update(cx, |page, cx| {
+            page.store.update(cx, |store, cx| {
+                store.set_program(ProgramSource::Missing);
+                cx.notify();
+            })
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("install-local-engine"), "{shown}");
+        assert!(!shown.contains("start-local-engine"), "{shown}");
+        page.update(cx, |page, cx| {
+            page.tab = Tab::Server;
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("install-local-engine"), "{shown}");
+        assert!(!shown.contains("start-local-server"), "{shown}");
     }
 
     #[gpui::test]

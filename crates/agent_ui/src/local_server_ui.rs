@@ -1,13 +1,14 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
 use gpui::{ClipboardItem, Entity, PathPromptOptions, TaskExt as _};
 use language_models::provider::llama_cpp::LlamaCppLanguageModelProvider;
 use settings::{LlamaCppServerSettingsContent, SettingsStore};
-use ui::{Banner, Indicator, Switch, SwitchColor, TintColor, ToggleState, prelude::*};
+use ui::{Banner, Indicator, ProgressBar, Switch, SwitchColor, TintColor, ToggleState, prelude::*};
 use ui_input::InputField;
 use url::Url;
 
-use crate::local_engine::{is_program_path, port_of};
+use crate::local_engine::{ProgramSource, is_program_path, port_of};
+use crate::local_engine_install::InstallProgress;
 use crate::local_models::{EngineState, LocalModelStore, ModelState, update_llama_cpp_settings};
 
 const DEFAULT_PORT: u16 = 8080;
@@ -226,7 +227,11 @@ impl LocalServerSettings {
             EngineState::Router(_) | EngineState::SingleModel(_)
         );
         let owns_engine = store.owns_engine();
-        let (color, title, details) = if store.is_starting_engine() {
+        let install = store.install_progress().map(install_status);
+        let is_missing = store.is_local() && store.program() == Some(ProgramSource::Missing);
+        let (color, title, details) = if let Some((details, _)) = &install {
+            (Color::Warning, "Installing llama.cpp", details.clone())
+        } else if store.is_starting_engine() {
             (Color::Warning, "Starting…", "One moment.".to_string())
         } else if is_online && (owns_engine || !store.is_local()) {
             let title = if owns_engine { "Running" } else { "Connected" };
@@ -248,6 +253,11 @@ impl LocalServerSettings {
                 EngineState::Offline(error) if !store.is_local() => {
                     (Color::Error, "Not connected", error.to_string())
                 }
+                EngineState::Offline(_) if is_missing => (
+                    Color::Muted,
+                    "llama.cpp isn't installed yet",
+                    INSTALL_HINT.to_string(),
+                ),
                 EngineState::Offline(_) => {
                     (Color::Muted, "Stopped", "No model in memory.".to_string())
                 }
@@ -255,7 +265,9 @@ impl LocalServerSettings {
             }
         };
         let needs_restart = store.needs_restart(cx);
-        let can_start = store.is_local() && !owns_engine && !is_online;
+        let can_start = store.is_local() && !owns_engine && !is_online && install.is_none();
+        let install_button = (can_start && is_missing).then(|| install_button(&self.store));
+        let can_start = can_start && !is_missing;
         h_flex()
             .p_3()
             .gap_3()
@@ -288,6 +300,24 @@ impl LocalServerSettings {
                 h_flex()
                     .flex_none()
                     .gap_2()
+                    .when_some(install, |this, (_, fraction)| {
+                        this.when_some(fraction, |this, fraction| {
+                            this.child(div().w_32().child(ProgressBar::new(
+                                "install-local-engine-progress",
+                                fraction,
+                                1.,
+                                cx,
+                            )))
+                        })
+                        .child(
+                            Button::new("cancel-local-engine-install", "Cancel")
+                                .style(ButtonStyle::Outlined)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |store, cx| store.cancel_install(cx))
+                                })),
+                        )
+                    })
+                    .children(install_button)
                     .when(needs_restart, |this| {
                         this.child(
                             Button::new("restart-local-server", "Restart")
@@ -478,7 +508,11 @@ impl LocalServerSettings {
                 self.render_path(
                     "local-server-program",
                     server.path.as_ref(),
-                    "Found on the PATH",
+                    match store.program() {
+                        Some(ProgramSource::InstalledByZed) => "Installed by Zed",
+                        Some(ProgramSource::Missing) => "Not installed",
+                        _ => "Found on the PATH",
+                    },
                     false,
                     |server, path| server.path = Some(path),
                     cx,
@@ -673,6 +707,33 @@ fn copy_button(id: &'static str, text: String) -> Button {
     Button::new(id, "Copy")
         .style(ButtonStyle::Outlined)
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+}
+
+pub(crate) const INSTALL_HINT: &str =
+    "Zed can download the official version from GitHub and start it.";
+
+pub(crate) fn install_button(store: &Entity<LocalModelStore>) -> Button {
+    let store = store.clone();
+    Button::new("install-local-engine", "Install llama.cpp")
+        .style(ButtonStyle::Tinted(TintColor::Accent))
+        .on_click(move |_, _, cx| store.update(cx, |store, cx| store.install_engine(cx)))
+}
+
+/// What to tell about the installation, and how far the current file is.
+pub(crate) fn install_status(progress: &InstallProgress) -> (String, Option<f32>) {
+    let received = progress.received.load(Relaxed);
+    let total = progress.total.load(Relaxed);
+    let megabytes = |bytes: u64| bytes / 1_000_000;
+    if total == 0 {
+        ("Looking up the latest version…".into(), None)
+    } else if received >= total {
+        ("Unpacking…".into(), Some(1.))
+    } else {
+        (
+            format!("{} of {} MB", megabytes(received), megabytes(total)),
+            Some(received as f32 / total as f32),
+        )
+    }
 }
 
 pub(crate) fn hint(text: impl Into<SharedString>) -> Label {
