@@ -456,6 +456,7 @@ impl LocalAgentsPage {
             });
 
         registry::card_frame(cx)
+            .id(SharedString::from(format!("local-model-card-{repository}")))
             .child(
                 h_flex()
                     .gap_2()
