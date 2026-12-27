@@ -129,6 +129,9 @@ impl AgentWrites {
     /// Newest first.
     pub fn list(&self) -> Result<Vec<AgentWrite>, SecondBrainError> {
         let mut entries = self.load()?;
+        for entry in &mut entries {
+            entry.restore = None;
+        }
         entries.reverse();
         Ok(entries)
     }
