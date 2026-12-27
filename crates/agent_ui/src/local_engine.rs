@@ -10,7 +10,10 @@ use collections::BTreeMap;
 use fs::Fs;
 use language_models::provider::llama_cpp::LlamaCppServerSettings;
 use url::Url;
-use util::command::{Child, Stdio, new_command};
+use util::{
+    command::{Stdio, new_std_command},
+    process::Child,
+};
 
 use crate::local_engine_install::installed_program;
 
@@ -126,24 +129,24 @@ impl EngineConfig {
 
     /// Starts the server without a model, so that it can download and switch models.
     pub fn spawn(&self, program: &Path) -> Result<Child> {
-        let mut command = new_command(program);
-        command
-            .args(self.arguments())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+        let mut command = new_std_command(program);
+        command.args(self.arguments());
         if let Some(api_key) = &self.api_key {
             // Unlike an argument, this doesn't show up in the list of processes.
             command.env("LLAMA_API_KEY", &**api_key);
         }
-        command.spawn().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
+        Child::spawn(command, Stdio::null(), Stdio::null(), Stdio::null()).map_err(|error| {
+            let not_found = error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::NotFound)
+            });
+            if not_found {
                 anyhow::anyhow!(
                     "Couldn't find llama-server. Install llama.cpp or choose the program on the Server tab."
                 )
             } else {
-                anyhow::Error::from(error).context("Couldn't start llama-server")
+                error.context("Couldn't start llama-server")
             }
         })
     }

@@ -301,21 +301,7 @@ impl LocalServerSettings {
                     .flex_none()
                     .gap_2()
                     .when_some(install, |this, (_, fraction)| {
-                        this.when_some(fraction, |this, fraction| {
-                            this.child(div().w_32().child(ProgressBar::new(
-                                "install-local-engine-progress",
-                                fraction,
-                                1.,
-                                cx,
-                            )))
-                        })
-                        .child(
-                            Button::new("cancel-local-engine-install", "Cancel")
-                                .style(ButtonStyle::Outlined)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |store, cx| store.cancel_install(cx))
-                                })),
-                        )
+                        this.child(install_controls(&self.store, fraction, cx))
                     })
                     .children(install_button)
                     .when(needs_restart, |this| {
@@ -719,18 +705,52 @@ pub(crate) fn install_button(store: &Entity<LocalModelStore>) -> Button {
         .on_click(move |_, _, cx| store.update(cx, |store, cx| store.install_engine(cx)))
 }
 
+pub(crate) fn install_controls(
+    store: &Entity<LocalModelStore>,
+    fraction: Option<f32>,
+    cx: &App,
+) -> Div {
+    let store = store.clone();
+    h_flex()
+        .gap_2()
+        .when_some(fraction, |this, fraction| {
+            this.child(div().w_32().child(ProgressBar::new(
+                "install-local-engine-progress",
+                fraction,
+                1.,
+                cx,
+            )))
+        })
+        .child(
+            Button::new("cancel-local-engine-install", "Cancel")
+                .style(ButtonStyle::Outlined)
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.cancel_install(cx))),
+        )
+}
+
 /// What to tell about the installation, and how far the current file is.
 pub(crate) fn install_status(progress: &InstallProgress) -> (String, Option<f32>) {
     let received = progress.received.load(Relaxed);
     let total = progress.total.load(Relaxed);
+    let file_index = progress.file_index.load(Relaxed);
+    let file_count = progress.file_count.load(Relaxed);
     let megabytes = |bytes: u64| bytes / 1_000_000;
-    if total == 0 {
+    let step = if file_count > 1 && file_index > 0 {
+        format!(" ({file_index} of {file_count})")
+    } else {
+        String::new()
+    };
+    if file_count == 0 && total == 0 && received == 0 {
         ("Looking up the latest version…".into(), None)
+    } else if total == 0 && received == 0 {
+        (format!("Starting download{step}…"), None)
+    } else if total == 0 {
+        (format!("{} MB downloaded{step}", megabytes(received)), None)
     } else if received >= total {
-        ("Unpacking…".into(), Some(1.))
+        (format!("Verifying and unpacking{step}…"), Some(1.))
     } else {
         (
-            format!("{} of {} MB", megabytes(received), megabytes(total)),
+            format!("{} of {} MB{step}", megabytes(received), megabytes(total)),
             Some(received as f32 / total as f32),
         )
     }
@@ -821,5 +841,39 @@ mod tests {
     fn generated_keys_are_long_and_differ() {
         assert_eq!(generate_key().len(), 64);
         assert_ne!(generate_key(), generate_key());
+    }
+
+    #[test]
+    fn install_status_describes_every_step() {
+        let progress = InstallProgress::default();
+        assert_eq!(
+            install_status(&progress),
+            ("Looking up the latest version…".into(), None)
+        );
+
+        progress.file_count.store(2, Relaxed);
+        progress.file_index.store(1, Relaxed);
+        assert_eq!(
+            install_status(&progress),
+            ("Starting download (1 of 2)…".into(), None)
+        );
+
+        progress.received.store(25_000_000, Relaxed);
+        assert_eq!(
+            install_status(&progress),
+            ("25 MB downloaded (1 of 2)".into(), None)
+        );
+
+        progress.total.store(100_000_000, Relaxed);
+        assert_eq!(
+            install_status(&progress),
+            ("25 of 100 MB (1 of 2)".into(), Some(0.25))
+        );
+
+        progress.received.store(100_000_000, Relaxed);
+        assert_eq!(
+            install_status(&progress),
+            ("Verifying and unpacking (1 of 2)…".into(), Some(1.))
+        );
     }
 }

@@ -95,7 +95,7 @@ pub(crate) struct LocalModelStore {
     api_key_state: ApiKeyState,
     api_url: SharedString,
     engine: EngineState,
-    engine_process: Option<util::command::Child>,
+    engine_process: Option<util::process::Child>,
     /// What the running `engine_process` was started with.
     running_config: Option<EngineConfig>,
     /// Starting or restarting, until the process exists.
@@ -447,6 +447,9 @@ impl LocalModelStore {
 
     /// Refreshes after the user asked for it, looking up the API key again.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.program == Some(ProgramSource::Missing) {
+            self.detect_program(cx);
+        }
         self.api_key_state = ApiKeyState::new(self.api_url.clone(), API_KEY_ENV_VAR.clone());
         // Completion is awaited through `refresh`, which joins this load.
         let _load = self.api_key_state.load_if_needed(
@@ -775,7 +778,7 @@ impl LocalModelStore {
         self.launch_engine(stopping, cx);
     }
 
-    fn take_engine_process(&mut self) -> Option<util::command::Child> {
+    fn take_engine_process(&mut self) -> Option<util::process::Child> {
         self.running_config = None;
         let mut process = self.engine_process.take()?;
         process.kill().log_err();
@@ -784,7 +787,7 @@ impl LocalModelStore {
         Some(process)
     }
 
-    fn launch_engine(&mut self, stopping: Option<util::command::Child>, cx: &mut Context<Self>) {
+    fn launch_engine(&mut self, stopping: Option<util::process::Child>, cx: &mut Context<Self>) {
         self.error = None;
         let load_key = self.api_key_state.load_cached(
             self.api_url.clone(),
@@ -922,18 +925,21 @@ pub(crate) enum Fit {
 }
 
 impl Hardware {
-    /// Estimates whether a model of this size runs well: in GPU memory, or in
-    /// half of the memory when that is shared or the GPU's memory is unknown.
+    /// Estimates whether a model of this size runs well: in GPU memory with
+    /// headroom for the system, or in half of the memory when that is shared
+    /// or the GPU's memory is unknown.
     pub fn fit(&self, model_size: u64) -> Fit {
         let needed = model_size
             .saturating_add(model_size / 10)
             .saturating_add(GIB);
-        let comfortable = self
-            .gpu
-            .as_ref()
-            .and_then(|gpu| gpu.memory)
-            .unwrap_or(self.total_memory / 2);
-        let limit = comfortable.max(self.total_memory / 100 * 85);
+        let (comfortable, limit) = match self.gpu.as_ref().and_then(|gpu| gpu.memory) {
+            Some(gpu_memory) => {
+                let comfortable = gpu_memory / 100 * 85;
+                let limit = comfortable.saturating_add(self.total_memory / 100 * 75);
+                (comfortable, limit)
+            }
+            None => (self.total_memory / 2, self.total_memory / 100 * 85),
+        };
         if needed <= comfortable {
             Fit::Fits
         } else if needed <= limit {
@@ -955,6 +961,9 @@ async fn detect_nvidia_gpu() -> Option<Gpu> {
         .await
         // Computers without an NVIDIA GPU don't have this tool.
         .ok()?;
+    if !output.status.success() {
+        return None;
+    }
     parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -962,12 +971,23 @@ fn parse_nvidia_smi(output: &str) -> Option<Gpu> {
     let mut gpus = output.lines().filter_map(|line| {
         let mut fields = line.splitn(3, ',').map(str::trim);
         let mut bytes = || {
-            let mebibytes = fields.next()?.parse::<u64>().ok();
-            Some(mebibytes.map(|mebibytes| mebibytes.saturating_mul(1024 * 1024)))
+            let field = fields.next()?;
+            if let Ok(mebibytes) = field.parse::<u64>() {
+                Some(Some(mebibytes.saturating_mul(1024 * 1024)))
+            } else if field.starts_with('[') && field.ends_with(']') {
+                // Unified-memory GPUs report `[N/A]` or `[Not Supported]`.
+                Some(None)
+            } else {
+                None
+            }
         };
         let (memory, used_memory) = (bytes()?, bytes()?);
-        let name = SharedString::from(fields.next()?.to_string());
-        Some((name, memory, used_memory.unwrap_or(0)))
+        let name = fields.next().filter(|name| !name.is_empty())?;
+        Some((
+            SharedString::from(name.to_string()),
+            memory,
+            used_memory.unwrap_or(0),
+        ))
     });
     let (name, mut memory, mut used_memory) = gpus.next()?;
     for (_, other_memory, other_used_memory) in gpus {
@@ -1255,8 +1275,32 @@ mod tests {
             }),
         };
         assert_eq!(separate.fit(10 * GIB), Fit::Fits);
+        assert_eq!(separate.fit(14 * GIB), Fit::Tight);
         assert_eq!(separate.fit(20 * GIB), Fit::Tight);
+        assert_eq!(separate.fit(42 * GIB), Fit::Tight);
         assert_eq!(separate.fit(60 * GIB), Fit::TooBig);
+
+        let more_vram_than_ram = Hardware {
+            total_memory: 16 * GIB,
+            used_memory: 0,
+            gpu: Some(Gpu {
+                name: "Big GPU".into(),
+                memory: Some(24 * GIB),
+                used_memory: 0,
+            }),
+        };
+        assert_eq!(more_vram_than_ram.fit(17 * GIB), Fit::Fits);
+        assert_eq!(more_vram_than_ram.fit(24 * GIB), Fit::Tight);
+        assert_eq!(more_vram_than_ram.fit(32 * GIB), Fit::TooBig);
+
+        let cpu_only = Hardware {
+            total_memory: 32 * GIB,
+            used_memory: 0,
+            gpu: None,
+        };
+        assert_eq!(cpu_only.fit(10 * GIB), Fit::Fits);
+        assert_eq!(cpu_only.fit(20 * GIB), Fit::Tight);
+        assert_eq!(cpu_only.fit(28 * GIB), Fit::TooBig);
     }
 
     #[test]
@@ -1305,6 +1349,7 @@ mod tests {
             Some(2 * GIB)
         );
         assert_eq!(parse_nvidia_smi("no devices were found"), None);
+        assert_eq!(parse_nvidia_smi("Error, failed, driver not found"), None);
     }
 
     #[test]
