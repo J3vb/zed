@@ -51,3 +51,9 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter = 'package(zed) and test(test_draft_made_in_a_window_that_is_still_restoring_is_kept_without_another_save)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+
+# These wait at most 5 seconds for PowerShell to start, which is too short on a
+# 4-core runner while other tests use every core. So run each of them alone.
+[[profile.default.overrides]]
+filter = 'package(util) and test(terminates_grandchildren)'
+threads-required = "num-test-threads"
