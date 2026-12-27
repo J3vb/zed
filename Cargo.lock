@@ -16811,6 +16811,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "second_brain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "dunce",
+ "hex",
+ "log",
+ "notify",
+ "parking_lot",
+ "rand 0.9.4",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "sqlez",
+ "sysinfo 0.39.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "url",
+ "util",
+ "uuid",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
 name = "secrecy"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
