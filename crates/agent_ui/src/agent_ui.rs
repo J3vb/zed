@@ -12,7 +12,9 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 mod local_agents_ui;
+mod local_engine;
 mod local_models;
+mod local_server_ui;
 mod mention_set;
 mod message_editor;
 mod mode_selector;
@@ -683,6 +685,9 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
+    if !is_eval {
+        local_models::init(cx);
+    }
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(

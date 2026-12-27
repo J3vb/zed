@@ -54,8 +54,9 @@ impl RegistryFilter {
 pub(crate) struct RegistryPage {
     pub title: &'static str,
     pub learn_more_url: fn(&App) -> String,
-    pub query_editor: Entity<Editor>,
-    pub filters: Div,
+    pub tabs: Option<AnyElement>,
+    /// The search field and the filters next to it.
+    pub search: Option<(Entity<Editor>, Div)>,
     pub content: AnyElement,
 }
 
@@ -81,17 +82,22 @@ impl RenderOnce for RegistryPage {
                     .w_full()
                     .gap_1p5()
                     .justify_between()
-                    .child(Headline::new(self.title).size(HeadlineSize::Large))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(Headline::new(self.title).size(HeadlineSize::Large))
+                            .children(self.tabs),
+                    )
                     .child(learn_more),
             )
-            .child(
+            .children(self.search.map(|(query_editor, filters)| {
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .gap_2()
-                    .child(search_input(&self.query_editor, cx))
-                    .child(self.filters),
-            );
+                    .child(search_input(&query_editor, cx))
+                    .child(filters)
+            }));
         v_flex()
             .size_full()
             .bg(cx.theme().colors().editor_background)

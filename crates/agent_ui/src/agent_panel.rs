@@ -39,7 +39,7 @@ use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
 use crate::agent_connection_store::AgentConnectionStore;
 use crate::completion_provider::{AgentContextSelection, AgentContextSource};
-use crate::local_models::{LocalModelStore, ModelState};
+use crate::local_models::{LocalModelStore, ModelState, thinking_choice};
 use crate::system_notifications::NotificationTag;
 use crate::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, compose_terminal_thread_title,
@@ -2088,6 +2088,7 @@ impl AgentPanel {
             Self::apply_model_override_when_ready(
                 &conversation_view,
                 format!("{}/{}", model.provider_id, model.id.0),
+                thinking_choice(model, cx),
                 cx,
             );
         }
@@ -4777,7 +4778,7 @@ impl AgentPanel {
         self.ensure_sibling_host_installed(&conversation_view, window, cx);
 
         if let Some(model) = model_override {
-            Self::apply_model_override_when_ready(&conversation_view, model, cx);
+            Self::apply_model_override_when_ready(&conversation_view, model, None, cx);
         }
 
         AgentThread { conversation_view }
@@ -4786,10 +4787,12 @@ impl AgentPanel {
     fn apply_model_override_when_ready(
         conversation_view: &Entity<ConversationView>,
         model: String,
+        thinking: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(native_thread) = conversation_view.read(cx).as_native_thread(cx) {
             apply_native_model_override(&native_thread, &model, cx);
+            apply_thinking_choice(&native_thread, thinking.as_deref(), cx);
             return;
         }
         // The native thread is constructed asynchronously after the
@@ -4806,6 +4809,7 @@ impl AgentPanel {
                     return;
                 };
                 apply_native_model_override(&native_thread, &model, cx);
+                apply_thinking_choice(&native_thread, thinking.as_deref(), cx);
                 applied.set(true);
             },
         )
@@ -4893,6 +4897,26 @@ pub(crate) fn apply_native_model_override(
     };
     thread.update(cx, |thread, cx| {
         thread.set_model(model, cx);
+    });
+}
+
+/// Applies "off", "on" or a level of the thread's model. Levels that the model
+/// doesn't have are left out, because the server refuses them.
+fn apply_thinking_choice(thread: &Entity<agent::Thread>, choice: Option<&str>, cx: &mut App) {
+    let Some(choice) = choice else {
+        return;
+    };
+    thread.update(cx, |thread, cx| {
+        let level = thread.model().and_then(|model| {
+            model
+                .supported_effort_levels()
+                .into_iter()
+                .find(|level| level.value == choice)
+        });
+        thread.set_thinking_enabled(choice != "off", cx);
+        if choice != "off" {
+            thread.set_thinking_effort(level.map(|level| level.value.to_string()), cx);
+        }
     });
 }
 
@@ -15330,6 +15354,42 @@ mod tests {
                 active_thread_options(&panel, cx).1.as_deref(),
                 Some("acme/Tiny-1B-GGUF:Q4_K_M")
             );
+        }
+
+        for (choice, enabled) in [("on", true), ("off", false)] {
+            cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings
+                            .language_models
+                            .get_or_insert_default()
+                            .llama_cpp
+                            .get_or_insert_default()
+                            .server
+                            .get_or_insert_default()
+                            .models = Some(
+                            [(
+                                "acme/Tiny-1B-GGUF:Q4_K_M".to_string(),
+                                settings::LlamaCppModelSettingsContent {
+                                    context_size: None,
+                                    thinking: Some(choice.into()),
+                                },
+                            )]
+                            .into_iter()
+                            .collect(),
+                        );
+                    })
+                })
+            });
+            panel.update_in(cx, |panel, window, cx| {
+                panel.new_local_agent_thread(&model, window, cx)
+            });
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, cx| {
+                let view = panel.active_conversation_view().expect("a thread");
+                let thread = view.read(cx).as_native_thread(cx).expect("a Zed thread");
+                assert_eq!(thread.read(cx).thinking_enabled(), enabled);
+            });
         }
     }
 

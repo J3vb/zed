@@ -552,6 +552,7 @@ dependencies = [
  "time",
  "time_format",
  "ui",
+ "ui_input",
  "unicode-script",
  "unicode-segmentation",
  "url",

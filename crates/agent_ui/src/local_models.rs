@@ -1,12 +1,13 @@
-use std::{io::ErrorKind, sync::Arc, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use credentials_provider::CredentialsProvider;
+use fs::Fs;
 use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, future};
 use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
 use http_client::{AsyncBody, CustomHeaders, HttpClient};
-use language_model::{ApiKeyState, LanguageModelRegistry};
+use language_model::{ApiKeyState, LanguageModel, LanguageModelRegistry};
 use language_models::provider::llama_cpp::{
     API_KEY_ENV_VAR, LlamaCppLanguageModelProvider, PROVIDER_ID,
 };
@@ -14,11 +15,14 @@ use llama_cpp::{
     DownloadProgress, ModelAction, ModelEntry, ModelEvent, get_models, run_model_action,
     stream_model_events,
 };
+use project::DisableAiSettings;
 use serde::Deserialize;
-use settings::SettingsStore;
+use settings::{LlamaCppSettingsContent, Settings as _, SettingsStore, update_settings_file};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use url::{Host, Url};
 use util::{ResultExt as _, command::new_command};
+
+use crate::local_engine::{EngineConfig, last_log_line, log_path, network_address};
 
 const HUGGING_FACE_URL: &str = "https://huggingface.co";
 const HUB_RESULT_LIMIT: &str = "40";
@@ -88,6 +92,14 @@ pub(crate) struct LocalModelStore {
     api_url: SharedString,
     engine: EngineState,
     engine_process: Option<util::command::Child>,
+    /// What the running `engine_process` was started with.
+    running_config: Option<EngineConfig>,
+    /// Starting or restarting, until the process exists.
+    engine_task: Option<Task<()>>,
+    start_when_offline: bool,
+    /// Models to put back in memory once the server is up again.
+    models_to_load: Vec<String>,
+    network_address: Option<IpAddr>,
     downloads: HashMap<String, DownloadProgress>,
     pending_actions: HashMap<String, Task<()>>,
     error: Option<SharedString>,
@@ -97,6 +109,30 @@ pub(crate) struct LocalModelStore {
     refresh_again: bool,
     watch_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Starts the llama.cpp server along with Zed when the user asked for that.
+pub(crate) fn init(cx: &mut App) {
+    // Deferred so that the language model providers exist.
+    cx.defer(|cx| {
+        if LlamaCppLanguageModelProvider::settings(cx)
+            .server
+            .start_with_zed
+            && !DisableAiSettings::get_global(cx).disable_ai
+        {
+            LocalModelStore::global(cx).update(cx, |store, cx| store.start_engine_when_offline(cx));
+        }
+    });
+}
+
+/// The thinking level that the user picked for new threads with this model.
+pub(crate) fn thinking_choice(model: &LanguageModel, cx: &App) -> Option<String> {
+    LlamaCppLanguageModelProvider::settings(cx)
+        .server
+        .models
+        .get(model.id.0.as_ref())?
+        .thinking
+        .clone()
 }
 
 struct GlobalLocalModelStore(Entity<LocalModelStore>);
@@ -120,6 +156,12 @@ impl LocalModelStore {
                 let api_url = LlamaCppLanguageModelProvider::api_url(cx);
                 if this.api_url != api_url {
                     this.api_url = api_url;
+                    let runs_engine = this.owns_engine();
+                    if runs_engine && this.is_local() {
+                        this.restart_engine(cx);
+                    } else if runs_engine {
+                        this.stop_engine(cx);
+                    }
                     this.engine = EngineState::Connecting;
                     this.downloads.clear();
                     this.error = None;
@@ -158,6 +200,11 @@ impl LocalModelStore {
             api_url,
             engine: EngineState::Connecting,
             engine_process: None,
+            running_config: None,
+            engine_task: None,
+            start_when_offline: false,
+            models_to_load: Vec::new(),
+            network_address: None,
             downloads: HashMap::default(),
             pending_actions: HashMap::default(),
             error: None,
@@ -177,7 +224,53 @@ impl LocalModelStore {
     }
 
     pub fn is_starting_engine(&self) -> bool {
-        self.engine_process.is_some() && matches!(self.engine, EngineState::Offline(_))
+        self.engine_task.is_some()
+            || self.engine_process.is_some() && matches!(self.engine, EngineState::Offline(_))
+    }
+
+    /// Whether Zed runs the server, instead of another program or computer.
+    pub fn owns_engine(&self) -> bool {
+        self.engine_process.is_some() || self.engine_task.is_some()
+    }
+
+    /// Whether the running server doesn't use the current settings yet.
+    pub fn needs_restart(&self, cx: &App) -> bool {
+        self.running_config.is_some() && self.running_config != self.engine_config(cx).ok()
+    }
+
+    pub fn needs_restart_for(&self, model: &str, cx: &App) -> bool {
+        self.running_config.as_ref().is_some_and(|config| {
+            let wanted = LlamaCppLanguageModelProvider::settings(cx)
+                .server
+                .models
+                .get(model)
+                .and_then(|options| options.context_size);
+            config.context_size(model) != wanted
+        })
+    }
+
+    pub fn api_url(&self) -> &SharedString {
+        &self.api_url
+    }
+
+    pub fn api_key(&self) -> Option<Arc<str>> {
+        self.api_key_state.key(&self.api_url)
+    }
+
+    /// The environment variable that holds the API key, which the settings can't change.
+    pub fn api_key_variable(&self) -> Option<&SharedString> {
+        self.api_key_state
+            .is_from_env_var()
+            .then(|| self.api_key_state.env_var_name())
+    }
+
+    pub fn network_address(&self) -> Option<IpAddr> {
+        self.network_address
+    }
+
+    pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
     }
 
     pub fn error(&self) -> Option<&SharedString> {
@@ -222,24 +315,27 @@ impl LocalModelStore {
     pub fn detect_hardware(&mut self, cx: &mut Context<Self>) {
         let known_gpu = self.hardware.as_ref().map(|hardware| hardware.gpu.clone());
         self.hardware_task = Some(cx.spawn(async move |this, cx| {
-            let hardware = cx
+            let (hardware, network_address) = cx
                 .background_spawn(async move {
                     let gpu = match known_gpu {
                         Some(gpu) => gpu,
                         None => detect_nvidia_gpu().await,
                     };
+                    let network_address = network_address();
                     let system = System::new_with_specifics(
                         RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
                     );
-                    Hardware {
+                    let hardware = Hardware {
                         total_memory: system.total_memory(),
                         used_memory: system.used_memory(),
                         gpu,
-                    }
+                    };
+                    (hardware, network_address)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.hardware = Some(hardware);
+                this.network_address = network_address;
                 cx.notify();
             })
             .ok();
@@ -307,7 +403,7 @@ impl LocalModelStore {
     }
 
     fn apply_entries(&mut self, entries: Result<Vec<ModelEntry>>, cx: &mut Context<Self>) {
-        self.check_engine_process();
+        self.check_engine_process(cx);
         let engine = match entries {
             Ok(entries) => EngineState::from_entries(entries),
             Err(error) => EngineState::Offline(format!("{error:#}").into()),
@@ -327,6 +423,20 @@ impl LocalModelStore {
                 self.detect_hardware(cx);
             }
         }
+        match &self.engine {
+            EngineState::Offline(_) if std::mem::take(&mut self.start_when_offline) => {
+                self.start_engine(cx)
+            }
+            EngineState::Offline(_) | EngineState::Connecting => {}
+            EngineState::SingleModel(_) | EngineState::Router(_) => {
+                self.start_when_offline = false;
+                for model in std::mem::take(&mut self.models_to_load) {
+                    if self.state_of(&model) == Some(ModelState::Unloaded) {
+                        self.run(ModelAction::Load, model, cx);
+                    }
+                }
+            }
+        }
         let engine = &self.engine;
         self.downloads.retain(|model, _| {
             engine
@@ -340,26 +450,36 @@ impl LocalModelStore {
         cx.notify();
     }
 
-    fn check_engine_process(&mut self) {
+    fn check_engine_process(&mut self, cx: &mut Context<Self>) {
         let Some(process) = &mut self.engine_process else {
             return;
         };
-        match process.try_status() {
-            Ok(None) => {}
-            Ok(Some(status)) => {
-                self.engine_process = None;
-                self.error = Some(
-                    format!(
-                        "llama-server stopped ({status}). Run it in a terminal to see what went wrong."
-                    )
-                    .into(),
-                );
+        let status = match process.try_status() {
+            Ok(None) => return,
+            Ok(Some(status)) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        self.engine_process = None;
+        self.running_config = None;
+        self.models_to_load.clear();
+        let fs = <dyn Fs>::global(cx);
+        self.set_error(format!("llama-server stopped ({status})."), cx);
+        cx.spawn(async move |this, cx| {
+            let Some(log) = fs.load(&log_path()).await.log_err() else {
+                return;
+            };
+            if let Some(line) = last_log_line(&log) {
+                let error = format!("llama-server stopped ({status}): {line}");
+                this.update(cx, |this, cx| {
+                    // Unless the user already tried again.
+                    if this.error.is_some() {
+                        this.set_error(error, cx)
+                    }
+                })
+                .ok();
             }
-            Err(error) => {
-                self.engine_process = None;
-                self.error = Some(format!("Lost track of llama-server: {error}").into());
-            }
-        }
+        })
+        .detach();
     }
 
     fn needs_watching(&self) -> bool {
@@ -498,50 +618,173 @@ impl LocalModelStore {
         cx.notify();
     }
 
-    /// Starts `llama-server` without a model, so that it can download and switch
-    /// models. It only listens on this computer and stops when Zed quits.
+    fn engine_config(&self, cx: &App) -> Result<EngineConfig> {
+        EngineConfig::new(
+            &LlamaCppLanguageModelProvider::settings(cx).server,
+            &self.api_url,
+            self.api_key(),
+        )
+    }
+
+    /// Starts the server unless one already answers.
+    pub fn start_engine_when_offline(&mut self, cx: &mut Context<Self>) {
+        if self.is_local() {
+            self.start_when_offline = true;
+            self.refresh(cx);
+        }
+    }
+
+    /// Runs `llama-server` as set up on the Server tab. It stops when Zed quits.
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
-        if self.engine_process.is_some() {
+        if !self.owns_engine() {
+            self.launch_engine(None, cx);
+        }
+    }
+
+    pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
+        self.engine_task = None;
+        self.models_to_load.clear();
+        let Some(mut process) = self.take_engine_process() else {
+            cx.notify();
             return;
-        }
-        match self.spawn_engine() {
-            Ok(process) => {
-                self.engine_process = Some(process);
-                self.error = None;
-                if self.watch_task.is_none() {
-                    self.watch(cx);
-                }
-            }
-            Err(error) => self.error = Some(format!("{error:#}").into()),
-        }
+        };
+        cx.spawn(async move |this, cx| {
+            process.status().await.log_err();
+            this.update(cx, |this, cx| this.refresh(cx)).ok();
+        })
+        .detach();
         cx.notify();
     }
 
-    fn spawn_engine(&self) -> Result<util::command::Child> {
-        let url = Url::parse(&self.api_url).context("The llama.cpp API URL is invalid")?;
-        let port = url
-            .port_or_known_default()
-            .context("The llama.cpp API URL has no port")?;
-        let mut command = new_command("llama-server");
-        command
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .stdin(util::command::Stdio::null())
-            .stdout(util::command::Stdio::null())
-            .stderr(util::command::Stdio::null())
-            .kill_on_drop(true);
-        if let Some(api_key) = self.api_key_state.key(&self.api_url) {
-            command.env("LLAMA_API_KEY", &*api_key);
+    /// Restarts the server with the current settings and the same models in memory.
+    pub fn restart_engine(&mut self, cx: &mut Context<Self>) {
+        let loaded = self
+            .engine
+            .entries()
+            .iter()
+            .filter(|entry| ModelState::of(entry) == ModelState::Loaded)
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        if !loaded.is_empty() {
+            self.models_to_load = loaded;
         }
-        command.spawn().map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                anyhow::anyhow!(
-                    "Couldn't find llama-server. Install llama.cpp and make sure its folder is on your PATH."
-                )
-            } else {
-                anyhow::Error::from(error).context("Couldn't start llama-server")
+        let stopping = self.take_engine_process();
+        self.launch_engine(stopping, cx);
+    }
+
+    fn take_engine_process(&mut self) -> Option<util::command::Child> {
+        self.running_config = None;
+        let mut process = self.engine_process.take()?;
+        process.kill().log_err();
+        self.engine = EngineState::Offline("The server is stopped.".into());
+        self.downloads.clear();
+        Some(process)
+    }
+
+    fn launch_engine(&mut self, stopping: Option<util::command::Child>, cx: &mut Context<Self>) {
+        self.error = None;
+        let load_key = self.api_key_state.load_cached(
+            self.api_url.clone(),
+            |this: &mut Self| &mut this.api_key_state,
+            self.credentials_provider.clone(),
+            cx,
+        );
+        let fs = <dyn Fs>::global(cx);
+        self.engine_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(mut process) = stopping {
+                // The port is taken until the old server is gone.
+                process.status().await.log_err();
             }
+            load_key.await.log_err();
+            let result = async {
+                let config = this.read_with(cx, |this, cx| this.engine_config(cx))??;
+                config.prepare(fs.as_ref()).await?;
+                anyhow::Ok(config)
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                this.engine_task = None;
+                match result.and_then(|config| Ok((config.spawn()?, config))) {
+                    Ok((process, config)) => {
+                        this.engine_process = Some(process);
+                        this.running_config = Some(config);
+                        if this.watch_task.is_none() {
+                            this.watch(cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.models_to_load.clear();
+                        this.error = Some(format!("{error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Stores the key in the system keychain, for the provider and this store.
+    pub fn set_api_key(&mut self, api_key: String, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let stored = LlamaCppLanguageModelProvider::set_api_key(api_key, cx);
+        cx.spawn(async move |this, cx| {
+            stored.await?;
+            this.update(cx, |this, cx| {
+                this.retry(cx);
+                if this.owns_engine() {
+                    // The running server only accepts the previous key.
+                    this.restart_engine(cx);
+                }
+            })
         })
     }
+
+    /// Points Zed at another server. The key is stored under the new address
+    /// before the address changes, so it can't end up under the old one.
+    pub fn connect_to(
+        &mut self,
+        api_url: String,
+        api_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if api_url == self.api_url.as_ref() {
+            return match api_key {
+                Some(api_key) => self.set_api_key(api_key, cx),
+                None => {
+                    self.retry(cx);
+                    Task::ready(Ok(()))
+                }
+            };
+        }
+        let credentials_provider = self.credentials_provider.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(api_key) = api_key {
+                credentials_provider
+                    .write_credentials(&api_url, "Bearer", api_key.as_bytes(), cx)
+                    .await
+                    .context("Couldn't store the API key")?;
+            }
+            cx.update(|cx| {
+                update_llama_cpp_settings(cx, |settings| settings.api_url = Some(api_url))
+            });
+            Ok(())
+        })
+    }
+}
+
+pub(crate) fn update_llama_cpp_settings(
+    cx: &App,
+    update: impl FnOnce(&mut LlamaCppSettingsContent) + Send + 'static,
+) {
+    update_settings_file(<dyn Fs>::global(cx), cx, move |settings, _| {
+        update(
+            settings
+                .language_models
+                .get_or_insert_default()
+                .llama_cpp
+                .get_or_insert_default(),
+        )
+    });
 }
 
 fn is_local_url(url: &str) -> bool {

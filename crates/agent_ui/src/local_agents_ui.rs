@@ -3,7 +3,10 @@ use std::time::Duration;
 use collections::{HashMap, HashSet};
 use editor::Editor;
 use gpui::{ClickEvent, Entity, EventEmitter, Focusable, PromptLevel, ScrollHandle, Task};
+use language_model::{LanguageModel, LanguageModelRegistry};
+use language_models::provider::llama_cpp::{LlamaCppLanguageModelProvider, PROVIDER_ID};
 use llama_cpp::{ModelAction, ModelEntry};
+use settings::{LlamaCppModelSettingsContent, SettingsStore};
 use ui::{
     Banner, ContextMenu, ContextMenuEntry, DropdownMenu, DropdownStyle, ProgressBar, TintColor,
     ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
@@ -13,8 +16,9 @@ use workspace::item::{Item, ItemEvent};
 
 use crate::local_models::{
     EngineState, Fit, Hardware, HubModel, LocalModelStore, ModelState, ModelVersion,
-    default_version, fetch_versions, search_hub,
+    default_version, fetch_versions, search_hub, update_llama_cpp_settings,
 };
+use crate::local_server_ui::{LocalServerSettings, choices, hint, row as settings_row};
 use crate::ui::registry::{self, RegistryAction, RegistryPage};
 
 const TITLE: &str = "Local Agents";
@@ -23,6 +27,22 @@ const LLAMA_CPP_DOCS_URL: &str =
 const DEFAULT_TAG: &str = "Q4_K_M";
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const BYTES_PER_GB: f64 = 1_000_000_000.;
+const CONTEXT_CHOICES: [(u64, &str); 6] = [
+    (32_768, "32K"),
+    (65_536, "64K"),
+    (131_072, "128K"),
+    (262_144, "256K"),
+    (524_288, "512K"),
+    (1_048_576, "1M"),
+];
+/// Offered while the largest context of a model is unknown.
+const USUAL_MAX_CONTEXT: u64 = 262_144;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Models,
+    Server,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalFilter {
@@ -53,6 +73,11 @@ struct Row {
 
 pub struct LocalAgentsPage {
     store: Entity<LocalModelStore>,
+    tab: Tab,
+    server_settings: Entity<LocalServerSettings>,
+    server_scroll_handle: ScrollHandle,
+    /// Models whose settings are shown.
+    open_settings: HashSet<String>,
     query_editor: Entity<Editor>,
     filter: LocalFilter,
     hub: HubState,
@@ -93,9 +118,14 @@ impl LocalAgentsPage {
                 }
             }),
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
         ];
         let mut this = Self {
             store,
+            tab: Tab::Models,
+            server_settings: cx.new(|cx| LocalServerSettings::new(window, cx)),
+            server_scroll_handle: ScrollHandle::new(),
+            open_settings: HashSet::default(),
             query_editor,
             filter: LocalFilter::All,
             hub: HubState::Loading,
@@ -404,6 +434,10 @@ impl LocalAgentsPage {
                     .child(Label::new(describe(row)).size(LabelSize::Small).truncate())
                     .child(links),
             )
+            .when_some(
+                entry.filter(|entry| self.open_settings.contains(&entry.id)),
+                |this, entry| this.child(self.render_model_settings(row, entry, cx)),
+            )
             .when(from_hub, |this| {
                 let label = match &tag {
                     Some(tag) => format!("Version: {tag}"),
@@ -440,6 +474,114 @@ impl LocalAgentsPage {
                 })
             })
             .into_any_element()
+    }
+
+    fn render_model_settings(&self, row: &Row, entry: &ModelEntry, cx: &mut Context<Self>) -> Div {
+        let store = self.store.read(cx);
+        let runs_here = store.is_local();
+        let needs_restart = store.needs_restart_for(&entry.id, cx);
+        let options = LlamaCppLanguageModelProvider::settings(cx)
+            .server
+            .models
+            .get(&entry.id)
+            .cloned()
+            .unwrap_or_default();
+        let model = SharedString::from(entry.id.clone());
+        let language_model = local_language_model(&entry.id, cx);
+
+        let context_size = runs_here.then(|| {
+            let largest = max_context(row, entry).unwrap_or(USUAL_MAX_CONTEXT);
+            let chosen = options.context_size;
+            let auto = ("Auto".into(), chosen.is_none(), (model.clone(), None));
+            let known = CONTEXT_CHOICES
+                .iter()
+                .any(|(size, _)| chosen == Some(*size));
+            let custom = chosen.filter(|_| !known).map(|size| {
+                let label = format_count(size).into();
+                (label, true, (model.clone(), Some(size)))
+            });
+            let sizes = CONTEXT_CHOICES
+                .into_iter()
+                .filter(|(size, _)| *size <= largest || chosen == Some(*size))
+                .map(|(size, label)| {
+                    let selected = chosen == Some(size);
+                    (label.into(), selected, (model.clone(), Some(size)))
+                });
+            settings_row(
+                "Context size",
+                "How much the model can read at once. More uses more memory.",
+                choices(
+                    "context-size",
+                    std::iter::once(auto).chain(custom).chain(sizes),
+                    cx,
+                    |_: &mut Self, (model, size), _, cx| {
+                        update_model_options(model, cx, move |options| options.context_size = size)
+                    },
+                ),
+                cx,
+            )
+        });
+
+        let thinking = language_model.filter(LanguageModel::supports_thinking).map(
+            |language_model| {
+                let chosen = options.thinking.as_deref();
+                let levels = language_model.supported_effort_levels();
+                let mut levels_shown = vec![
+                    (SharedString::from("Default"), None),
+                    ("Off".into(), Some(SharedString::from("off"))),
+                ];
+                if levels.is_empty() {
+                    levels_shown.push(("On".into(), Some("on".into())));
+                }
+                levels_shown.extend(
+                    levels
+                        .into_iter()
+                        .filter(|level| level.value != "off")
+                        .map(|level| (level.name, Some(level.value))),
+                );
+                settings_row(
+                    "Thinking",
+                    "Used for new chats from the Local Agents menu. You can change it per chat.",
+                    choices(
+                        "thinking",
+                        levels_shown.into_iter().map(|(label, level)| {
+                            let selected = chosen == level.as_deref();
+                            (label, selected, (model.clone(), level))
+                        }),
+                        cx,
+                        |_: &mut Self, (model, level), _, cx| {
+                            update_model_options(model, cx, move |options| {
+                                options.thinking = level.map(|level| level.to_string())
+                            })
+                        },
+                    ),
+                    cx,
+                )
+            },
+        );
+        let is_empty = context_size.is_none() && thinking.is_none();
+        v_flex()
+            .children(context_size)
+            .children(thinking)
+            .when(is_empty, |this| {
+                this.child(hint("Start the model once to see its settings."))
+            })
+            .when(needs_restart, |this| {
+                this.child(
+                    h_flex()
+                        .pt_2()
+                        .gap_3()
+                        .justify_end()
+                        .child(hint("llama.cpp restarts to use this."))
+                        .child(
+                            Button::new("apply-model-settings", "Apply and Restart")
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |store, cx| store.restart_engine(cx))
+                                })),
+                        ),
+                )
+            })
     }
 
     fn render_versions(&self, row: &Row, selected: Option<&str>, cx: &mut Context<Self>) -> Div {
@@ -556,6 +698,27 @@ impl LocalAgentsPage {
             );
         };
 
+        let shows_settings = self.open_settings.contains(&entry.id);
+        let actions = actions.when(entry.is_downloaded(), |this| {
+            let model = entry.id.clone();
+            this.child(
+                Button::new(format!("settings-local-model-{model}"), "Settings")
+                    .style(ButtonStyle::OutlinedGhost)
+                    .toggle_state(shows_settings)
+                    .start_icon(
+                        Icon::new(IconName::Settings)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.open_settings.remove(&model) {
+                            this.open_settings.insert(model.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
+
         if !is_router {
             return actions.child(
                 Label::new("In memory")
@@ -578,14 +741,29 @@ impl LocalAgentsPage {
                 .disabled(is_pending)
                 .on_click(on_click)
         };
+        // llama.cpp doesn't remove a model that has its own options.
+        let has_options = store.is_local()
+            && is_hub_repository(&repository)
+            && LlamaCppLanguageModelProvider::settings(cx)
+                .server
+                .models
+                .get(&model)
+                .is_some_and(|options| options.context_size.is_some());
         let remove = |enabled: bool| {
-            entry.can_remove.then(|| {
+            let blocked = if !entry.can_remove {
+                Some("Set the context size to Auto first")
+            } else if !enabled {
+                Some("Stop the model first")
+            } else {
+                None
+            };
+            (entry.can_remove || has_options).then(|| {
                 let model = model.clone();
                 RegistryAction::Remove
                     .button(format!("remove-local-model-{model}"))
-                    .disabled(is_pending || !enabled)
-                    .when(!enabled, |button| {
-                        button.tooltip(Tooltip::text("Stop the model first"))
+                    .disabled(is_pending || blocked.is_some())
+                    .when_some(blocked, |button, reason| {
+                        button.tooltip(Tooltip::text(reason))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.confirm_remove(model.clone(), window, cx)
@@ -748,7 +926,7 @@ impl LocalAgentsPage {
                 Banner::new()
                     .severity(Severity::Info)
                     .child(Label::new(
-                        "This llama.cpp server runs one fixed model. Start llama-server without a model to download and switch models here.",
+                        "This llama.cpp server runs one fixed model. To download and switch models here, stop it and start llama.cpp on the Server tab.",
                     )),
             ),
             EngineState::Offline(_) if store.is_starting_engine() => Some(
@@ -834,6 +1012,39 @@ impl LocalAgentsPage {
             cx.listener(|this, _, _, cx| this.search(Duration::ZERO, cx)),
         ))
     }
+}
+
+fn local_language_model(model: &str, cx: &App) -> Option<LanguageModel> {
+    LanguageModelRegistry::read_global(cx)
+        .provider(&PROVIDER_ID)?
+        .provided_models(cx)
+        .into_iter()
+        .find(|provided| provided.id.0.as_ref() == model)
+}
+
+/// The largest context the model was made for.
+fn max_context(row: &Row, entry: &ModelEntry) -> Option<u64> {
+    entry
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.n_ctx_train)
+        .or_else(|| row.hub_model.as_ref()?.gguf.as_ref()?.context_length)
+}
+
+fn update_model_options(
+    model: SharedString,
+    cx: &App,
+    update: impl FnOnce(&mut LlamaCppModelSettingsContent) + Send + 'static,
+) {
+    update_llama_cpp_settings(cx, move |settings| {
+        let models = settings
+            .server
+            .get_or_insert_default()
+            .models
+            .get_or_insert_default();
+        update(models.entry(model.to_string()).or_default());
+        models.retain(|_, options| *options != LlamaCppModelSettingsContent::default());
+    });
 }
 
 /// The part of a `user/repo:TAG` before the tag. Names of other models, such as
@@ -943,6 +1154,42 @@ fn fit_label(fit: Fit) -> Label {
 
 impl Render for LocalAgentsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = choices(
+            "local-agents-tab",
+            [(Tab::Models, "Models"), (Tab::Server, "Server")]
+                .map(|(tab, label)| (label.into(), self.tab == tab, tab)),
+            cx,
+            |this: &mut Self, tab, _, cx| {
+                this.tab = tab;
+                cx.notify();
+            },
+        )
+        .into_any_element();
+        if self.tab == Tab::Server {
+            let content = div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    v_flex()
+                        .id("local-server-settings")
+                        .size_full()
+                        .px_4()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.server_scroll_handle)
+                        .children(self.render_error(cx).map(|error| div().pt_4().child(error)))
+                        .child(self.server_settings.clone()),
+                )
+                .vertical_scrollbar_for(&self.server_scroll_handle, window, cx)
+                .into_any_element();
+            return RegistryPage {
+                title: TITLE,
+                learn_more_url: |_| LLAMA_CPP_DOCS_URL.to_string(),
+                tabs: Some(tabs),
+                search: None,
+                content,
+            };
+        }
         let rows = self.rows(cx);
         let cards = rows
             .iter()
@@ -974,8 +1221,8 @@ impl Render for LocalAgentsPage {
         RegistryPage {
             title: TITLE,
             learn_more_url: |_| LLAMA_CPP_DOCS_URL.to_string(),
-            query_editor: self.query_editor.clone(),
-            filters: self.render_filters(window, cx),
+            tabs: Some(tabs),
+            search: Some((self.query_editor.clone(), self.render_filters(window, cx))),
             content,
         }
     }
@@ -1013,9 +1260,10 @@ impl Item for LocalAgentsPage {
 mod tests {
     use super::*;
     use credentials_provider::test_support::FakeCredentialsProvider;
+    use fs::Fs as _;
     use gpui::{TestAppContext, VisualTestContext};
     use http_client::{AsyncBody, FakeHttpClient, Method, Response};
-    use language_model::LanguageModelRegistry;
+    use language_models::provider::llama_cpp::LlamaCppServerSettings;
     use parking_lot::Mutex;
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -1304,6 +1552,134 @@ mod tests {
                 EngineState::Router(_)
             ));
         });
+    }
+
+    fn user_server_settings(cx: &mut VisualTestContext) -> LlamaCppServerSettings {
+        cx.run_until_parked();
+        cx.update(|_, cx| LlamaCppLanguageModelProvider::settings(cx).server.clone())
+    }
+
+    async fn stored_key(url: &str, cx: &mut VisualTestContext) -> Option<String> {
+        let credentials = cx.update(|_, cx| zed_credentials_provider::global(cx));
+        let url = url.to_string();
+        let stored = cx
+            .spawn(async move |cx| credentials.read_credentials(&url, &cx).await)
+            .await
+            .expect("credentials");
+        stored.map(|(_, key)| String::from_utf8(key).expect("text"))
+    }
+
+    /// Lets writes to the settings file reach the settings.
+    async fn use_settings_file(cx: &mut TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.create_dir(paths::config_dir()).await.expect("folder");
+        fs.insert_file(paths::settings_file(), b"{}".to_vec()).await;
+        cx.update(|cx| {
+            <dyn fs::Fs>::set_global(fs.clone(), cx);
+            let (mut changes, watcher) = settings::watch_config_file(
+                cx.background_executor(),
+                fs,
+                paths::settings_file().clone(),
+            );
+            cx.spawn(async move |cx| {
+                let _watcher = watcher;
+                while let Some(content) = futures::StreamExt::next(&mut changes).await {
+                    cx.update_global(|store: &mut SettingsStore, cx| {
+                        store.set_user_settings(&content, cx).result().ok();
+                    });
+                }
+            })
+            .detach();
+        });
+    }
+
+    #[gpui::test]
+    async fn letting_other_computers_in_makes_a_key_first(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            offline: true,
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        use_settings_file(cx).await;
+        let _provider = cx.update(|_, cx| {
+            LlamaCppLanguageModelProvider::new(
+                cx.http_client(),
+                zed_credentials_provider::global(cx),
+                cx,
+            )
+        });
+        page.update(cx, |page, cx| {
+            page.tab = Tab::Server;
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("start-local-server"), "{shown}");
+        assert!(!user_server_settings(cx).allow_network);
+
+        let settings = page.read_with(cx, |page, _| page.server_settings.clone());
+        settings.update(cx, |settings, cx| settings.set_allow_network(true, cx));
+        assert!(user_server_settings(cx).allow_network);
+        let key = stored_key("http://localhost:8080", cx).await.expect("key");
+        assert_eq!(key.len(), 64);
+        assert!(tree(cx).contains("copy-local-server-key"));
+
+        // A new port keeps the key.
+        settings.update(cx, |settings, cx| settings.use_this_computer(18080, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |page, cx| page.store.read(cx).api_url().clone()),
+            "http://localhost:18080"
+        );
+        assert_eq!(stored_key("http://localhost:18080", cx).await, Some(key));
+    }
+
+    #[gpui::test]
+    async fn connecting_to_another_computer_keeps_keys_apart(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer::default()));
+        let (page, cx) = open_page(&server, None, cx);
+        use_settings_file(cx).await;
+        page.update(cx, |page, cx| {
+            page.store.update(cx, |store, cx| {
+                store.connect_to("http://laptop:18080".into(), Some("other".into()), cx)
+            })
+        })
+        .await
+        .expect("connected");
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            let store = page.store.read(cx);
+            assert_eq!(store.api_url(), "http://laptop:18080");
+            assert_eq!(store.api_key().as_deref(), Some("other"));
+            assert!(!store.is_local());
+        });
+        assert_eq!(stored_key("http://localhost:8080", cx).await, None);
+    }
+
+    #[gpui::test]
+    async fn stores_options_per_model(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            models: vec![(MODEL.into(), "unloaded")],
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        use_settings_file(cx).await;
+        page.update(cx, |page, cx| {
+            page.open_settings.insert(MODEL.into());
+            cx.notify();
+        });
+        assert!(tree(cx).contains("context-size-256K"));
+
+        for (size, stored) in [(Some(262_144), 1), (None, 0)] {
+            cx.update(|_, cx| {
+                update_model_options(MODEL.into(), cx, move |options| options.context_size = size)
+            });
+            let models = user_server_settings(cx).models;
+            assert_eq!(models.len(), stored);
+            assert_eq!(
+                models.get(MODEL).and_then(|options| options.context_size),
+                size
+            );
+        }
     }
 
     #[test]

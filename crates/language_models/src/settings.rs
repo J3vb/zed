@@ -126,6 +126,7 @@ impl settings::Settings for AllLanguageModelSettings {
                 available_models: llama_cpp.available_models.unwrap_or_default(),
                 context_window: llama_cpp.context_window,
                 custom_headers: custom_headers_from("llama.cpp", llama_cpp.custom_headers, &[]),
+                server: llama_cpp.server.unwrap_or_default().into(),
             },
             lmstudio: LmStudioSettings {
                 api_url: lmstudio.api_url.unwrap(),

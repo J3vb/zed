@@ -340,6 +340,41 @@ pub struct LlamaCppSettingsContent {
     /// Overrides the context length reported for every llama.cpp model.
     pub context_window: Option<u64>,
     pub custom_headers: Option<HashMap<String, String>>,
+    /// How Zed runs a llama.cpp server on this computer.
+    pub server: Option<LlamaCppServerSettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema, MergeFrom)]
+pub struct LlamaCppServerSettingsContent {
+    /// The `llama-server` program. Without it, Zed looks for `llama-server` on the PATH.
+    pub path: Option<String>,
+    /// A folder with GGUF files to offer next to the models that llama.cpp downloaded.
+    pub models_dir: Option<String>,
+    /// Whether to start the server when Zed starts.
+    ///
+    /// Default: false
+    pub start_with_zed: Option<bool>,
+    /// Whether other computers on the network can use the server. Needs an API key.
+    ///
+    /// Default: false
+    pub allow_network: Option<bool>,
+    /// After how many idle minutes a model leaves memory. Zero keeps it in memory.
+    ///
+    /// Default: 15
+    pub sleep_after_minutes: Option<u64>,
+    /// Options per model, keyed by the model id that the server reports.
+    pub models: Option<HashMap<String, LlamaCppModelSettingsContent>>,
+}
+
+#[with_fallible_options]
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema, MergeFrom)]
+pub struct LlamaCppModelSettingsContent {
+    /// The context size in tokens. Without it, llama.cpp picks one that fits in memory.
+    pub context_size: Option<u64>,
+    /// How much the model thinks in threads started from the Local Agents menu:
+    /// "off", "on", or one of the model's own levels.
+    pub thinking: Option<String>,
 }
 
 #[with_fallible_options]

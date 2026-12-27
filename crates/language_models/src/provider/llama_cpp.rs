@@ -3,7 +3,7 @@ use collections::{HashMap, HashSet};
 use credentials_provider::CredentialsProvider;
 use fs::Fs;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
-use gpui::{App, AsyncApp, Context, Entity, Task, TaskExt};
+use gpui::{App, AsyncApp, Context, Entity, Global, Task, TaskExt, WeakEntity};
 use http_client::{CustomHeaders, HttpClient};
 use language_model::{
     ApiKeyState, AuthenticateError, EnvVar, IconOrSvg, InlineDescription, LanguageModel,
@@ -19,7 +19,10 @@ use llama_cpp::{
     stream_model_events,
 };
 pub use settings::LlamaCppAvailableModel as AvailableModel;
-use settings::{Settings, SettingsStore, update_settings_file};
+use settings::{
+    LlamaCppModelSettingsContent, LlamaCppServerSettingsContent, Settings, SettingsStore,
+    update_settings_file,
+};
 use std::sync::LazyLock;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
@@ -56,7 +59,37 @@ pub struct LlamaCppSettings {
     pub available_models: Vec<AvailableModel>,
     pub context_window: Option<u64>,
     pub custom_headers: CustomHeaders,
+    pub server: LlamaCppServerSettings,
 }
+
+/// How Zed runs a llama.cpp server on this computer.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct LlamaCppServerSettings {
+    pub path: Option<String>,
+    pub models_dir: Option<String>,
+    pub start_with_zed: bool,
+    pub allow_network: bool,
+    pub sleep_after_minutes: u64,
+    pub models: HashMap<String, LlamaCppModelSettingsContent>,
+}
+
+impl From<LlamaCppServerSettingsContent> for LlamaCppServerSettings {
+    fn from(content: LlamaCppServerSettingsContent) -> Self {
+        let filled = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        Self {
+            path: filled(content.path),
+            models_dir: filled(content.models_dir),
+            start_with_zed: content.start_with_zed.unwrap_or_default(),
+            allow_network: content.allow_network.unwrap_or_default(),
+            sleep_after_minutes: content.sleep_after_minutes.unwrap_or_default(),
+            models: content.models.unwrap_or_default(),
+        }
+    }
+}
+
+struct GlobalState(WeakEntity<State>);
+
+impl Global for GlobalState {}
 
 pub struct LlamaCppLanguageModelProvider {
     http_client: Arc<dyn HttpClient>,
@@ -549,6 +582,7 @@ impl LlamaCppLanguageModelProvider {
                 }
             }),
         };
+        cx.set_global(GlobalState(this.state.downgrade()));
         // Discover eagerly so a running server is picked up without opening settings.
         this.state
             .update(cx, |state, cx| state.restart_fetch_models_task(cx));
@@ -565,6 +599,17 @@ impl LlamaCppLanguageModelProvider {
             LLAMA_CPP_API_URL.into()
         } else {
             SharedString::new(api_url.as_str())
+        }
+    }
+
+    /// Stores the API key for the current URL in the system keychain.
+    pub fn set_api_key(api_key: String, cx: &mut App) -> Task<Result<()>> {
+        match cx
+            .try_global::<GlobalState>()
+            .and_then(|state| state.0.upgrade())
+        {
+            Some(state) => state.update(cx, |state, cx| state.set_api_key(Some(api_key), cx)),
+            None => Task::ready(Err(anyhow::anyhow!("llama.cpp isn't available"))),
         }
     }
 
