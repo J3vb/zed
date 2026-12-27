@@ -46,3 +46,8 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_blocks)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+
+# Runs 30 iterations, which takes 44 to 53 seconds on GitHub's free Windows runners.
+[[profile.default.overrides]]
+filter = 'package(zed) and test(test_draft_made_in_a_window_that_is_still_restoring_is_kept_without_another_save)'
+slow-timeout = { period = "300s", terminate-after = 1 }
