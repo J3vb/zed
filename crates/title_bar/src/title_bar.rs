@@ -333,6 +333,7 @@ impl Render for TitleBar {
                     let mut render_project_items = title_bar_settings.show_branch_name
                         || title_bar_settings.show_project_items;
                     title_bar
+                        .children(self.render_reopen_left_menu(cx))
                         .when_some(
                             self.application_menu
                                 .clone()
@@ -959,6 +960,42 @@ impl TitleBar {
                 .is_some_and(|multi_workspace| {
                     multi_workspace.read(cx).sidebar_render_state(cx).open
                 })
+    }
+
+    /// When a full-area page hides the status bar and the left menu is closed,
+    /// the title bar offers a button to reopen the menu.
+    fn render_reopen_left_menu(&self, cx: &App) -> Option<AnyElement> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        if !workspace.full_area_enabled() || !workspace.has_page() {
+            return None;
+        }
+        let multi_workspace = self.multi_workspace.as_ref()?.upgrade()?;
+        let multi_workspace_ref = multi_workspace.read(cx);
+        let sidebar = multi_workspace_ref.sidebar_render_state(cx);
+        if !multi_workspace_ref.multi_workspace_enabled(cx) || sidebar.open {
+            return None;
+        }
+        let icon = match sidebar.side {
+            settings::SidebarSide::Left => IconName::ThreadsSidebarLeftClosed,
+            settings::SidebarSide::Right => IconName::ThreadsSidebarRightClosed,
+        };
+        let multi_workspace = multi_workspace.downgrade();
+        Some(
+            IconButton::new("reopen-left-menu", icon)
+                .icon_size(IconSize::Small)
+                .tooltip(|_, cx| {
+                    Tooltip::for_action("Open Sidebar", &workspace::ToggleWorkspaceSidebar, cx)
+                })
+                .on_click(move |_, _, cx| {
+                    if let Some(multi_workspace) = multi_workspace.upgrade() {
+                        multi_workspace.update(cx, |multi_workspace, cx| {
+                            multi_workspace.open_sidebar(cx);
+                        });
+                    }
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_worktree_and_branch(
