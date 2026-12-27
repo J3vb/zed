@@ -187,6 +187,7 @@ impl SecondBrainPage {
                     StoreEvent::SyncStatusChanged => {
                         cx.notify();
                     }
+                    StoreEvent::AgentWriteResolved(_) => {}
                 }),
             ],
             store,

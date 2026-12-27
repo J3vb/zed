@@ -41,10 +41,14 @@ fn init_with_state_dir(state_dir: PathBuf, cx: &mut App) {
         cx.subscribe_in(
             &SecondBrainStore::global(cx),
             window,
-            |workspace, _, event, window, cx| {
-                if let StoreEvent::AgentWrote(write) = event {
-                    show_agent_write(workspace, write, window, cx);
+            |workspace, _, event, window, cx| match event {
+                StoreEvent::AgentWrote(write) => show_agent_write(workspace, write, window, cx),
+                StoreEvent::AgentWriteResolved(id) => {
+                    workspace.dismiss_toast(&agent_write_toast_id(id), cx);
                 }
+                StoreEvent::FolderChanged
+                | StoreEvent::NotesChanged
+                | StoreEvent::SyncStatusChanged => {}
             },
         )
         .detach();
@@ -53,6 +57,12 @@ fn init_with_state_dir(state_dir: PathBuf, cx: &mut App) {
 }
 
 struct AgentWriteToast;
+
+fn agent_write_toast_id(write_id: &str) -> NotificationId {
+    NotificationId::composite::<AgentWriteToast>(gpui::ElementId::Name(
+        write_id.to_string().into(),
+    ))
+}
 
 fn show_agent_write(
     workspace: &mut Workspace,
@@ -68,9 +78,7 @@ fn show_agent_write(
         return;
     }
 
-    let id = NotificationId::composite::<AgentWriteToast>(gpui::ElementId::Name(
-        write.id.clone().into(),
-    ));
+    let id = agent_write_toast_id(&write.id);
     let toast = if write.status == AgentWriteStatus::Saved {
         let text = match &write.change {
             second_brain::AgentChange::Add { text } => text.as_str(),

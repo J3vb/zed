@@ -283,6 +283,13 @@ async fn test_agent_writes_are_shown_and_undone(cx: &mut TestAppContext) {
         assert_eq!(page.data.agent_writes[1].status, AgentWriteStatus::Undone);
         assert!(page.data.notes.is_empty());
     });
+    assert_eq!(
+        fixture
+            .workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids().len()),
+        0,
+        "declining and undoing should dismiss the agent write toasts"
+    );
 }
 
 #[gpui::test]

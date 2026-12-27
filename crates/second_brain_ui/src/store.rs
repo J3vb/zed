@@ -27,6 +27,7 @@ pub enum StoreEvent {
     FolderChanged,
     NotesChanged,
     AgentWrote(AgentWrite),
+    AgentWriteResolved(String),
     SyncStatusChanged,
 }
 
@@ -238,35 +239,42 @@ impl SecondBrainStore {
     }
 
     pub fn undo(&mut self, id: String, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.change_agent_write(cx, move |agent_writes| {
-            agent_writes.undo(&id)?;
+        self.change_agent_write(id, cx, |agent_writes, id| {
+            agent_writes.undo(id)?;
             Ok(())
         })
     }
 
     pub fn approve(&mut self, id: String, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.change_agent_write(cx, move |agent_writes| {
-            agent_writes.approve(&id)?;
+        self.change_agent_write(id, cx, |agent_writes, id| {
+            agent_writes.approve(id)?;
             Ok(())
         })
     }
 
     pub fn decline(&mut self, id: String, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.change_agent_write(cx, move |agent_writes| {
-            agent_writes.decline(&id)?;
+        self.change_agent_write(id, cx, |agent_writes, id| {
+            agent_writes.decline(id)?;
             Ok(())
         })
     }
 
     fn change_agent_write(
         &mut self,
+        id: String,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&AgentWrites) -> Result<()> + Send + 'static,
+        change: impl FnOnce(&AgentWrites, &str) -> Result<()> + Send + 'static,
     ) -> Task<Result<()>> {
-        let work = self.run(cx, move |opened| change(&opened.agent_writes));
+        let resolved_id = id.clone();
+        let work = self.run(cx, move |opened| change(&opened.agent_writes, &id));
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            this.update(cx, |_, cx| cx.emit(StoreEvent::NotesChanged))?;
+            this.update(cx, |_, cx| {
+                if result.is_ok() {
+                    cx.emit(StoreEvent::AgentWriteResolved(resolved_id));
+                }
+                cx.emit(StoreEvent::NotesChanged);
+            })?;
             result
         })
     }
