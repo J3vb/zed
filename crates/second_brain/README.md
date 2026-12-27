@@ -100,6 +100,20 @@ Alle hoofdmethoden hangen aan [`SecondBrain`](src/second_brain.rs) (veilig te de
 | `server.endpoint_url()` / `server.port()` / `server.shutdown()` | Leest het lokale endpoint voor registratie/configuratie uit en sluit netjes af. |
 | `McpHandler::new(Arc<SecondBrain>)` | Pure JSON-RPC 2.0 MCP-dispatcher zonder HTTP-laag (handig voor directe tests of latere transports). |
 
+### 8. Git-synchronisatie & status voor het scherm
+
+Alle Git-opdrachten lopen serieel (altijd één `git`-opdracht tegelijk) via [`GitSyncCoordinator`](src/sync.rs), gebruiken de bestaande Git-aanmelding op de pc zonder tokens op te slaan of te loggen, synchroniseren uitsluitend `notes/` en `_meta/` (laten `settings/` ongemoeid), scannen elk gewijzigd bestand vóór commit op geheimen (waarbij alleen verdachte notities worden tegengehouden) en bewaren bij conflicten beide versies zonder merge-tekens.
+
+| Functie / Type | Doel voor het scherm |
+| --- | --- |
+| `GitSyncConfig::default()` | Standaardinstellingen: ophalen bij start (`initial_fetch: true`), elke 3 minuten periodiek ophalen, debounced committen (5s) en pushen (10s) na elke wijziging. |
+| `start_git_sync(Arc<SecondBrain>, GitSyncConfig, Option<SyncStatusCallback>) -> Result<GitSyncCoordinator, _>` | Start de seriële achtergrond-sync en koppelt schrijfacties van `SecondBrain` automatisch aan debounced commit+push. |
+| `sync.status() -> SyncStatus` | Actuele momentopname van de status voor de UI (`state`, `last_synced_at`, `pending_changes`, `conflict_files`, `blocked_notes`, `last_error`). |
+| `SyncState` | Exacte status voor de UI-badge: `UpToDate` (bijgewerkt), `Syncing` (bezig), `Offline { pending_changes }`, `Conflict { conflict_files }`, of `BlockedSecret { blocked_notes }`. |
+| `sync.sync_now() -> Result<SyncStatus, _>` | Knop **"Nu synchroniseren"**: voert direct een volledige geserialiseerde sync-cyclus uit en geeft de nieuwe `SyncStatus` terug. |
+| `sync.notify_local_change()` | Optioneel aanroepen vanuit `NoteWatcher` als bestanden buiten `SecondBrain` om (bijv. in een editor) zijn gewijzigd. |
+| `sync.shutdown()` | Stopt de sync-thread netjes bij afsluiten. |
+
 ### Beschikbare MCP-tools
 
 De server biedt exact de 6 tools uit het ontwerp aan (bereikbaar op `POST http://127.0.0.1:<port>/mcp` met header `Authorization: Bearer <token>` en loopback `Origin`-controle):
