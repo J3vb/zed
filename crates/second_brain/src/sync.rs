@@ -596,13 +596,19 @@ impl SyncEngine {
 
             let mut findings = scan_filename(&relative_path);
             if let Ok(bytes) = fs::read(&absolute_path) {
-                if let Ok(text) = std::str::from_utf8(&bytes) {
-                    findings.extend(scan_text(
+                match std::str::from_utf8(&bytes) {
+                    Ok(text) => findings.extend(scan_text(
                         text,
                         ScanOptions {
                             allow_inline_override: true,
                         },
-                    ));
+                    )),
+                    Err(_) => findings.push(SecretFinding {
+                        rule: "non_utf8_unscannable".to_string(),
+                        description: "Non-UTF-8 file cannot be scanned for secrets".to_string(),
+                        line: 0,
+                        column: 0,
+                    }),
                 }
             } else {
                 continue;
