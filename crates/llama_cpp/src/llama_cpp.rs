@@ -396,7 +396,8 @@ pub struct ModelEventData {
     /// Present on `download_failed` when the user paused or cancelled the download.
     #[serde(default)]
     pub stopped: bool,
-    /// A `download_progress` event keys its data by file URL.
+    /// The documented place for the files of a `download_progress` event,
+    /// although llama.cpp nests them under `progress`.
     #[serde(flatten)]
     pub files: HashMap<String, Value>,
 }
@@ -421,6 +422,9 @@ pub struct LoadProgress {
     pub current: String,
     #[serde(default)]
     pub value: f32,
+    /// A `download_progress` event reports its files by URL here instead.
+    #[serde(flatten)]
+    pub files: HashMap<String, Value>,
 }
 
 impl LoadProgress {
@@ -468,9 +472,12 @@ impl ModelEvent {
         if self.event != "download_progress" {
             return None;
         }
-        let files = &self.data.as_ref()?.files;
-        let combined = files
-            .values()
+        let data = self.data.as_ref()?;
+        let combined = data
+            .progress
+            .iter()
+            .flat_map(|progress| progress.files.values())
+            .chain(data.files.values())
             .filter_map(|file| DownloadProgress::deserialize(file).ok())
             .fold(DownloadProgress::default(), |combined, file| {
                 DownloadProgress {
@@ -912,21 +919,23 @@ mod tests {
 
     #[test]
     fn model_event_download_progress_and_failure() {
-        let progress = model_event(serde_json::json!({
-            "model": "m", "event": "download_progress",
-            "data": {
-                "https://example.test/a.gguf": { "done": 10, "total": 100 },
-                "https://example.test/b.gguf": { "done": 5, "total": 20 }
-            }
-        }));
-        assert_eq!(
-            progress.download_progress(),
-            Some(DownloadProgress {
-                done: 15,
-                total: 120
-            })
-        );
-        assert!(!progress.is_download_failure());
+        let files = serde_json::json!({
+            "https://example.test/a.gguf": { "done": 10, "total": 100 },
+            "https://example.test/b.gguf": { "done": 5, "total": 20 }
+        });
+        for data in [serde_json::json!({ "progress": files }), files] {
+            let progress = model_event(serde_json::json!({
+                "model": "m", "event": "download_progress", "data": data
+            }));
+            assert_eq!(
+                progress.download_progress(),
+                Some(DownloadProgress {
+                    done: 15,
+                    total: 120
+                })
+            );
+            assert!(!progress.is_download_failure());
+        }
 
         for (data, failed) in [
             (serde_json::json!({}), true),

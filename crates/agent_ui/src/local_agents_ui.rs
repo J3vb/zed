@@ -920,8 +920,10 @@ fn format_size(bytes: u64) -> String {
     let gigabytes = bytes as f64 / BYTES_PER_GB;
     if gigabytes >= 10. {
         format!("{gigabytes:.0} GB")
-    } else {
+    } else if gigabytes >= 1. {
         format!("{gigabytes:.1} GB")
+    } else {
+        format!("{:.0} MB", gigabytes * 1000.)
     }
 }
 
