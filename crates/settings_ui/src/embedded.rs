@@ -57,6 +57,13 @@ pub(crate) fn open(
                     settings.embedded_in = Some(multi_workspace.downgrade());
                 });
                 remember_settings(window, settings.clone(), cx);
+                let window_id = window.window_handle().window_id();
+                cx.observe_release(&multi_workspace, move |_, cx| {
+                    if let Some(embedded) = cx.try_global_mut::<EmbeddedSettings>() {
+                        embedded.settings_by_window.remove(&window_id);
+                    }
+                })
+                .detach();
                 settings
             });
 
