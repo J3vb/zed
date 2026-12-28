@@ -590,7 +590,9 @@ impl Telemetry {
         // RUST_LOG=telemetry=trace to debug telemetry events
         log::trace!(target: "telemetry", "{:?}", event);
 
-        if !state.settings.metrics {
+        if !state.settings.metrics
+            || option_env!("ZED_APP_DIR_NAME").is_some_and(|name| !name.is_empty())
+        {
             return;
         }
 

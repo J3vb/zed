@@ -23,12 +23,16 @@ use url::{Host, Url};
 use util::{ResultExt as _, command::new_command};
 
 use crate::{
-    local_engine::{EngineConfig, ProgramSource, last_log_line, log_path, network_address},
+    local_engine::{
+        EngineConfig, ProgramSource, generate_api_key, last_log_line, log_path, network_address,
+        nvidia_smi_program,
+    },
     local_engine_install::{InstallProgress, install},
 };
 
 const HUGGING_FACE_URL: &str = "https://huggingface.co";
 const HUB_RESULT_LIMIT: &str = "40";
+const MAX_HUB_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 const INSTALL_PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -96,6 +100,8 @@ pub(crate) struct LocalModelStore {
     api_url: SharedString,
     engine: EngineState,
     engine_process: Option<util::process::Child>,
+    /// Awaits previously killed `llama-server` processes so rapid restarts never leak or race on the port.
+    stop_task: Option<futures::future::Shared<Task<()>>>,
     /// What the running `engine_process` was started with.
     running_config: Option<EngineConfig>,
     /// Starting or restarting, until the process exists.
@@ -225,6 +231,7 @@ impl LocalModelStore {
             api_url,
             engine: EngineState::Connecting,
             engine_process: None,
+            stop_task: None,
             running_config: None,
             engine_task: None,
             program: None,
@@ -712,6 +719,13 @@ impl LocalModelStore {
         if self.is_pending(&model) {
             return;
         }
+        if action == ModelAction::Download && !is_valid_hub_download_id(&model) {
+            self.set_error(
+                format!("Couldn't download {model}: invalid Hugging Face model identifier."),
+                cx,
+            );
+            return;
+        }
         self.error = None;
         let connection = self.connection(cx);
         let task = cx.spawn({
@@ -766,19 +780,19 @@ impl LocalModelStore {
     /// Runs `llama-server` as set up on the Server tab. It stops when Zed quits.
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
         if self.is_local() && !self.owns_engine() {
-            self.launch_engine(None, cx);
+            self.launch_engine(cx);
         }
     }
 
     pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
         self.engine_task = None;
         self.models_to_load.clear();
-        let Some(mut process) = self.take_engine_process() else {
+        let Some(stop_task) = self.stop_running_process(cx) else {
             cx.notify();
             return;
         };
         cx.spawn(async move |this, cx| {
-            process.status().await.log_err();
+            stop_task.await;
             this.update(cx, |this, cx| this.refresh(cx)).ok();
         })
         .detach();
@@ -797,21 +811,35 @@ impl LocalModelStore {
         if !loaded.is_empty() {
             self.models_to_load = loaded;
         }
-        let stopping = self.take_engine_process();
-        self.launch_engine(stopping, cx);
+        self.stop_running_process(cx);
+        self.launch_engine(cx);
     }
 
-    fn take_engine_process(&mut self) -> Option<util::process::Child> {
+    fn stop_running_process(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<futures::future::Shared<Task<()>>> {
         self.running_config = None;
         let mut process = self.engine_process.take()?;
         process.kill().log_err();
         self.engine = EngineState::Offline("The server is stopped.".into());
         self.downloads.clear();
-        Some(process)
+        let previous_stop = self.stop_task.take();
+        let stop_task = cx
+            .background_spawn(async move {
+                if let Some(previous_stop) = previous_stop {
+                    previous_stop.await;
+                }
+                process.status().await.log_err();
+            })
+            .shared();
+        self.stop_task = Some(stop_task.clone());
+        Some(stop_task)
     }
 
-    fn launch_engine(&mut self, stopping: Option<util::process::Child>, cx: &mut Context<Self>) {
+    fn launch_engine(&mut self, cx: &mut Context<Self>) {
         self.error = None;
+        let stop_task = self.stop_task.clone();
         let load_key = self.api_key_state.load_cached(
             self.api_url.clone(),
             |this: &mut Self| &mut this.api_key_state,
@@ -820,11 +848,53 @@ impl LocalModelStore {
         );
         let fs = <dyn Fs>::global(cx);
         self.engine_task = Some(cx.spawn(async move |this, cx| {
-            if let Some(mut process) = stopping {
-                // The port is taken until the old server is gone.
-                process.status().await.log_err();
+            if let Some(stop_task) = stop_task {
+                // The port is taken until any previous server process has exited.
+                stop_task.await;
             }
             load_key.await.log_err();
+            // Always protect Zed-managed local llama-server instances with a random API key
+            // so browser tabs cannot invoke router endpoints (/models, /v1/chat/completions) via CORS.
+            let needs_generated_key = this
+                .read_with(cx, |this, _| {
+                    this.is_local()
+                        && this
+                            .api_key()
+                            .is_none_or(|key| key.trim().is_empty())
+                })
+                .unwrap_or(false);
+            if needs_generated_key {
+                let generated_key = generate_api_key();
+                let store_key = cx.update(|cx| {
+                    LlamaCppLanguageModelProvider::set_api_key(generated_key, cx)
+                });
+                if let Err(error) = store_key.await {
+                    this.update(cx, |this, cx| {
+                        this.engine_task = None;
+                        this.models_to_load.clear();
+                        this.set_error(
+                            format!(
+                                "Couldn't store an API key for llama-server in the keychain: {error:#}"
+                            ),
+                            cx,
+                        );
+                    })
+                    .ok();
+                    return;
+                }
+                if let Ok(reload_key) = this.update(cx, |this, cx| {
+                    this.api_key_state =
+                        ApiKeyState::new(this.api_url.clone(), API_KEY_ENV_VAR.clone());
+                    this.api_key_state.load_if_needed(
+                        this.api_url.clone(),
+                        |this: &mut Self| &mut this.api_key_state,
+                        this.credentials_provider.clone(),
+                        cx,
+                    )
+                }) {
+                    reload_key.await.log_err();
+                }
+            }
             let result = async {
                 let config = this.read_with(cx, |this, cx| this.engine_config(cx))??;
                 let program = config.prepare(fs.as_ref()).await?;
@@ -974,7 +1044,7 @@ impl Hardware {
 }
 
 async fn detect_nvidia_gpu() -> Option<Gpu> {
-    let output = new_command("nvidia-smi")
+    let output = new_command(nvidia_smi_program())
         .args([
             "--query-gpu=memory.total,memory.used,name",
             "--format=csv,noheader,nounits",
@@ -1085,19 +1155,59 @@ pub(crate) struct ModelVersion {
     pub size: u64,
 }
 
+pub(crate) fn is_hub_repository(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(user, repository)| {
+        !user.is_empty()
+            && user.len() <= 64
+            && !repository.is_empty()
+            && repository.len() <= 96
+            && !repository.contains('/')
+            && !repository.ends_with(".gguf")
+            && !user.starts_with('.')
+            && !user.ends_with('.')
+            && !repository.starts_with('.')
+            && !repository.ends_with('.')
+            && !name.contains("..")
+            && name.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.')
+            })
+    })
+}
+
+pub(crate) fn is_valid_hub_download_id(model: &str) -> bool {
+    model.rsplit_once(':').is_some_and(|(repository, tag)| {
+        is_hub_repository(repository)
+            && !tag.is_empty()
+            && tag.len() <= 48
+            && !tag.starts_with('.')
+            && !tag.contains("..")
+            && tag.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+            })
+    })
+}
+
 async fn get_json<T: for<'a> Deserialize<'a>>(client: &dyn HttpClient, url: &Url) -> Result<T> {
     let mut response = client
         .get(url.as_str(), AsyncBody::default(), true)
         .await
         .context("Couldn't reach Hugging Face")?;
-    let mut body = String::new();
-    response.body_mut().read_to_string(&mut body).await?;
+    let mut body_bytes = Vec::new();
+    response
+        .body_mut()
+        .take(MAX_HUB_JSON_BYTES + 1)
+        .read_to_end(&mut body_bytes)
+        .await?;
+    anyhow::ensure!(
+        body_bytes.len() as u64 <= MAX_HUB_JSON_BYTES,
+        "Hugging Face response exceeded maximum allowed size"
+    );
     anyhow::ensure!(
         response.status().is_success(),
         "Hugging Face answered with {}",
         response.status()
     );
-    serde_json::from_str(&body).context("Couldn't read the answer from Hugging Face")
+    serde_json::from_slice(&body_bytes).context("Couldn't read the answer from Hugging Face")
 }
 
 pub(crate) async fn search_hub(client: &dyn HttpClient, query: &str) -> Result<Vec<HubModel>> {
@@ -1122,9 +1232,16 @@ pub(crate) async fn fetch_versions(
     client: &dyn HttpClient,
     repository: &str,
 ) -> Result<Vec<ModelVersion>> {
-    let mut url = Url::parse(HUGGING_FACE_URL)?
-        .join(&format!("api/models/{repository}/tree/main"))
-        .context("The model has an invalid name")?;
+    let Some((user, repo)) = repository
+        .split_once('/')
+        .filter(|_| is_hub_repository(repository))
+    else {
+        anyhow::bail!("The model has an invalid name");
+    };
+    let mut url = Url::parse(HUGGING_FACE_URL)?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Invalid Hugging Face base URL"))?
+        .extend(["api", "models", user, repo, "tree", "main"]);
     url.query_pairs_mut().append_pair("recursive", "true");
     Ok(versions_from_files(
         &get_json::<Vec<HubFile>>(client, &url).await?,
@@ -1402,5 +1519,35 @@ mod tests {
         assert!(models[1].is_gated() && !models[1].can_chat());
         assert!(!models[2].is_gated());
         assert_eq!(models[2].estimated_size(), Some(610));
+    }
+
+    #[test]
+    fn hub_repository_and_download_id_reject_path_traversal() {
+        assert!(is_hub_repository("unsloth/Qwen3.5-2B-GGUF"));
+        assert!(is_valid_hub_download_id("unsloth/Qwen3.5-2B-GGUF:Q4_K_M"));
+
+        for invalid_repo in [
+            "user/..",
+            "user/.",
+            "../repo",
+            "./repo",
+            "user/.hidden",
+            "user/repo.",
+            "user..name/repo",
+            "user/repo/sub",
+            "user/model.gguf",
+        ] {
+            assert!(!is_hub_repository(invalid_repo), "{invalid_repo}");
+        }
+
+        for invalid_id in [
+            "user/..:Q4_K_M",
+            "unsloth/Qwen3.5-2B-GGUF:",
+            "unsloth/Qwen3.5-2B-GGUF:../evil",
+            "unsloth/Qwen3.5-2B-GGUF:Q4/evil",
+            "../local.gguf:Q4_K_M",
+        ] {
+            assert!(!is_valid_hub_download_id(invalid_id), "{invalid_id}");
+        }
     }
 }

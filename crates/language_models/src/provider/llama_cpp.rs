@@ -1161,7 +1161,11 @@ struct ConfigurationView {
 
 impl ConfigurationView {
     pub fn new(state: Entity<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let api_key_editor = cx.new(|cx| InputField::new(window, cx, "sk-...").label("API key"));
+        let api_key_editor = cx.new(|cx| {
+            InputField::new(window, cx, "sk-...")
+                .label("API key")
+                .masked(true)
+        });
 
         let api_url_editor = cx.new(|cx| {
             let input = InputField::new(window, cx, LLAMA_CPP_API_URL).label("API URL");
@@ -1244,8 +1248,14 @@ impl ConfigurationView {
 
     fn save_api_url(&self, cx: &mut Context<Self>) {
         let api_url = self.api_url_editor.read(cx).text(cx).trim().to_string();
+        let is_valid_http_url = http_client::Url::parse(&api_url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+        });
         let current_url = LlamaCppLanguageModelProvider::api_url(cx);
-        if !api_url.is_empty() && &api_url != &current_url {
+        if is_valid_http_url && &api_url != &current_url {
             let fs = <dyn Fs>::global(cx);
             update_settings_file(fs, cx, move |settings, _| {
                 settings

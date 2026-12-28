@@ -391,10 +391,19 @@ impl SecondBrainPage {
                             ),
                     ),
             )
-            .child(MarkdownElement::new(
-                self.body.clone(),
-                MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
-            ))
+            .child(
+                MarkdownElement::new(
+                    self.body.clone(),
+                    MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
+                )
+                .on_url_click(|raw_url, _, cx| {
+                    if let Ok(parsed) = url::Url::parse(raw_url.as_ref())
+                        && matches!(parsed.scheme(), "https" | "http" | "mailto")
+                    {
+                        cx.open_url(raw_url.as_ref());
+                    }
+                }),
+            )
     }
 
     fn render_move_menu(

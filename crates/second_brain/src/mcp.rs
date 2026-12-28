@@ -57,19 +57,47 @@ impl AuthToken {
     }
 
     pub fn load_or_create(path: &Path) -> Result<Self, SecondBrainError> {
-        if path.is_file() {
-            let content = fs::read_to_string(path).map_err(|error| SecondBrainError::Io {
-                path: path.to_path_buf(),
-                source: error,
-            })?;
-            return Self::from_string(content);
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+                    return Err(SecondBrainError::InvalidConfig(format!(
+                        "Refusing to use non-regular or symlink MCP token file: {}",
+                        path.display()
+                    )));
+                }
+                if metadata.len() > 4096 {
+                    return Err(SecondBrainError::InvalidConfig(
+                        "MCP token file exceeds maximum supported size".to_string(),
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    {
+                        log::warn!(
+                            "Failed to tighten permissions on MCP token file {}: {error}",
+                            path.display()
+                        );
+                    }
+                }
+                let content = fs::read_to_string(path).map_err(|error| SecondBrainError::Io {
+                    path: path.to_path_buf(),
+                    source: error,
+                })?;
+                return Self::from_string(content);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(SecondBrainError::Io {
+                    path: path.to_path_buf(),
+                    source: error,
+                });
+            }
         }
 
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| SecondBrainError::Io {
-                path: parent.to_path_buf(),
-                source: error,
-            })?;
+            crate::storage::create_private_dir_all(parent)?;
         }
 
         let token = Self::generate();
@@ -113,19 +141,29 @@ fn open_private_token_file(path: &Path) -> Result<fs::File, SecondBrainError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path).map_err(|error| SecondBrainError::Io {
+    let file = options.open(path).map_err(|error| SecondBrainError::Io {
         path: path.to_path_buf(),
         source: error,
-    })
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| SecondBrainError::Io {
+                path: path.to_path_buf(),
+                source: error,
+            })?;
+    }
+    Ok(file)
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let max_len = left.len().max(right.len());
-    let mut diff = (left.len() ^ right.len()) as u8;
+    let mut diff: usize = left.len() ^ right.len();
     for index in 0..max_len {
         let left_byte = left.get(index).copied().unwrap_or(0);
         let right_byte = right.get(index).copied().unwrap_or(0);
-        diff |= left_byte ^ right_byte;
+        diff |= usize::from(left_byte ^ right_byte);
     }
     diff == 0
 }
@@ -388,7 +426,8 @@ impl McpHandler {
         cwd: Option<&str>,
     ) -> Result<Option<String>, SecondBrainError> {
         if let Some(cwd_str) = cwd.map(str::trim).filter(|value| !value.is_empty()) {
-            let project = self.brain.workspace_project(Path::new(cwd_str))?;
+            let cwd_path = validate_local_cwd_path(cwd_str)?;
+            let project = self.brain.workspace_project(cwd_path)?;
             return Ok(project
                 .filter(|project| project.exists)
                 .map(|project| project.slug));
@@ -596,9 +635,15 @@ impl McpHandler {
                 FactTarget::Project(slug.to_string())
             }
             (None, Some(cwd)) => {
+                let cwd_path = validate_local_cwd_path(cwd.trim())?;
+                if !cwd_path.is_dir() {
+                    return Err(SecondBrainError::InvalidArguments(
+                        "`cwd` must point to an existing local project folder".to_string(),
+                    ));
+                }
                 let project = self
                     .brain
-                    .workspace_project(Path::new(cwd.trim()))?
+                    .workspace_project(cwd_path)?
                     .ok_or(SecondBrainError::ProjectRequiredForWrite)?;
                 if !agent_writes.ask_first() {
                     self.brain.connect_workspace_project(&project)?;
@@ -799,6 +844,13 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
         return;
     }
 
+    if let Some(host) = header_value(&request, "Host")
+        && !is_loopback_host(host)
+    {
+        respond_plain(request, 403, "Forbidden host");
+        return;
+    }
+
     if let Some(origin) = header_value(&request, "Origin")
         && !is_loopback_origin(origin)
     {
@@ -829,6 +881,16 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
             }
         }
         Method::Post => {
+            if let Some(content_length) = header_value(&request, "Content-Length")
+                && content_length
+                    .trim()
+                    .parse::<u64>()
+                    .is_ok_and(|length| length > MAX_REQUEST_BODY_BYTES as u64)
+            {
+                respond_plain(request, 413, "Request body too large");
+                return;
+            }
+
             let mut body_bytes = Vec::new();
             let mut limited_reader = request
                 .as_reader()
@@ -889,12 +951,53 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
     }
 }
 
+fn validate_local_cwd_path(raw_cwd: &str) -> Result<&Path, SecondBrainError> {
+    if raw_cwd.is_empty() || raw_cwd.chars().any(|character| character.is_control()) {
+        return Err(SecondBrainError::InvalidArguments(
+            "Invalid `cwd` path".to_string(),
+        ));
+    }
+    let cwd_path = Path::new(raw_cwd);
+    if crate::project::is_unc_path(cwd_path) {
+        return Err(SecondBrainError::InvalidArguments(
+            "Refusing network UNC `cwd` path".to_string(),
+        ));
+    }
+    Ok(cwd_path)
+}
+
 fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request
         .headers()
         .iter()
         .find(|header| header.field.as_str().as_str().eq_ignore_ascii_case(name))
         .map(|header| header.value.as_str())
+}
+
+fn is_loopback_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("[::1]") {
+        return rest.is_empty()
+            || rest
+                .strip_prefix(':')
+                .is_some_and(|port| port.parse::<u16>().is_ok());
+    }
+    if trimmed == "::1" {
+        return true;
+    }
+    let host_only = match trimmed.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => {
+            if port.parse::<u16>().is_err() {
+                return false;
+            }
+            host
+        }
+        _ => trimmed,
+    };
+    host_only == "127.0.0.1" || host_only.eq_ignore_ascii_case("localhost")
 }
 
 fn is_loopback_origin(origin: &str) -> bool {
@@ -1083,7 +1186,10 @@ fn agent_write_tool_definitions() -> Vec<Value> {
 }
 
 pub fn default_token_path() -> PathBuf {
-    let base_dir = dirs::config_dir().unwrap_or_else(std::env::temp_dir);
+    let base_dir = dirs::config_dir()
+        .or_else(dirs::data_local_dir)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
+        .unwrap_or_else(crate::index::private_fallback_temp_dir);
     base_dir.join("Zed").join("second_brain.token")
 }
 
@@ -1109,5 +1215,28 @@ mod tests {
         assert!(is_loopback_origin("http://[::1]:8080"));
         assert!(!is_loopback_origin("https://evil.example.com"));
         assert!(!is_loopback_origin("http://192.168.1.50:8080"));
+    }
+
+    #[test]
+    fn constant_time_eq_rejects_modulo_256_padded_inputs() {
+        let base = b"0123456789abcdef0123456789abcdef";
+        let mut padded = base.to_vec();
+        padded.extend(std::iter::repeat_n(0u8, 256));
+        assert!(!constant_time_eq(base, &padded));
+        assert!(!constant_time_eq(&padded, base));
+    }
+
+    #[test]
+    fn loopback_host_and_local_cwd_validation_reject_rebinding_and_unc() {
+        assert!(is_loopback_host("127.0.0.1:4312"));
+        assert!(is_loopback_host("localhost:8080"));
+        assert!(is_loopback_host("[::1]:8080"));
+        assert!(!is_loopback_host("evil.example.com:8080"));
+        assert!(!is_loopback_host("127.0.0.1.evil.example:8080"));
+        assert!(!is_loopback_host("192.168.1.20:8080"));
+
+        assert!(validate_local_cwd_path("/tmp/project").is_ok());
+        assert!(validate_local_cwd_path(r"\\attacker.example\share\repo").is_err());
+        assert!(validate_local_cwd_path("//attacker.example/share/repo").is_err());
     }
 }

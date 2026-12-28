@@ -278,16 +278,26 @@ pub(crate) fn render_add_agent_popover(
         .anchor(gpui::Anchor::TopRight)
         .menu(move |window, cx| {
             let settings_window = settings_window.clone();
+            let registry_settings_window = settings_window.clone();
             Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                menu.entry("Install from Registry", None, move |_window, cx| {
+                menu.entry("Install from Registry", None, move |window, cx| {
                     if let Some(original_window) = original_window {
-                        cx.activate(true);
-                        original_window
-                            .update(cx, |_, window, cx| {
-                                window.activate_window();
-                                window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+                        registry_settings_window
+                            .update(cx, |this, cx| {
+                                if this.embedded_in.is_some() {
+                                    this.close(window, cx);
+                                }
                             })
                             .log_err();
+                        window.defer(cx, move |_window, cx| {
+                            cx.activate(true);
+                            original_window
+                                .update(cx, |_, window, cx| {
+                                    window.activate_window();
+                                    window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+                                })
+                                .log_err();
+                        });
                     }
                 })
                 .entry("Add Custom Agent", None, move |window, cx| {

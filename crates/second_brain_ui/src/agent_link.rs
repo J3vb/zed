@@ -30,7 +30,7 @@ impl AgentServer {
         let server = McpHttpServer::start_with_handler(
             handler,
             McpServerConfig {
-                worker_threads: 2,
+                worker_threads: 4,
                 ..McpServerConfig::loopback(0, token.clone())
             },
         )?;
@@ -52,10 +52,41 @@ pub(crate) fn register(store: &Entity<SecondBrainStore>, cx: &mut App) {
     });
 }
 
+fn can_expose_second_brain_to_worktrees(
+    worktree_store: &Entity<WorktreeStore>,
+    cx: &mut App,
+) -> bool {
+    if worktree_store.read(cx).is_via_collab() {
+        return false;
+    }
+    let Some(trusted_worktrees) = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+    else {
+        return true;
+    };
+    let visible_ids: Vec<_> = worktree_store
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).id())
+        .collect();
+    trusted_worktrees.update(cx, |trusted_store, cx| {
+        visible_ids
+            .into_iter()
+            .all(|worktree_id| trusted_store.can_trust(worktree_store, worktree_id, cx))
+    })
+}
+
 impl ContextServerDescriptor for SecondBrainServerDescriptor {
-    fn http_endpoint(&self, cx: &AsyncApp) -> Option<Task<Result<ContextServerHttpEndpoint>>> {
+    fn http_endpoint(
+        &self,
+        worktree_store: Entity<WorktreeStore>,
+        cx: &AsyncApp,
+    ) -> Option<Task<Result<Option<ContextServerHttpEndpoint>>>> {
         let store = self.store.clone();
         Some(cx.spawn(async move |cx| {
+            let allowed = cx.update(|cx| can_expose_second_brain_to_worktrees(&worktree_store, cx));
+            if !allowed {
+                return Ok(None);
+            }
             let server = store.update(cx, |store, cx| store.agent_server(cx))?;
             let server = server.await.map_err(|error| anyhow!("{error:#}"))?;
             let mut headers = HashMap::default();
@@ -63,10 +94,10 @@ impl ContextServerDescriptor for SecondBrainServerDescriptor {
                 "Authorization".to_string(),
                 format!("Bearer {}", server.token.expose()),
             );
-            Ok(ContextServerHttpEndpoint {
+            Ok(Some(ContextServerHttpEndpoint {
                 url: url::Url::parse(&server.server.endpoint_url())?,
                 headers,
-            })
+            }))
         }))
     }
 

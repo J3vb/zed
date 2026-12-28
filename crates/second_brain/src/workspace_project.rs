@@ -98,22 +98,34 @@ impl SecondBrain {
         use serde_yaml::{Mapping, Value};
 
         let _lock = self.lock_manager.acquire(REGISTRY_LOCK)?;
-        let path = self.root_dir.join("_meta").join("projects.yaml");
+        let meta_dir = self.root_dir.join("_meta");
+        if let Ok(meta_metadata) = fs::symlink_metadata(&meta_dir)
+            && meta_metadata.file_type().is_symlink()
+        {
+            return Err(SecondBrainError::PathOutsideNotesDir("_meta".to_string()));
+        }
+        let path = meta_dir.join("projects.yaml");
         let parse_error = |message: String| SecondBrainError::RegistryParse {
             path: path.clone(),
             message,
         };
 
         // Edited as plain YAML, so that fields this version does not know survive.
-        let mut registry = if path.exists() {
-            let content = fs::read_to_string(&path).map_err(|source| SecondBrainError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            serde_yaml::from_str::<Value>(&content)
-                .map_err(|error| parse_error(error.to_string()))?
-        } else {
-            Value::Null
+        let mut registry = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(SecondBrainError::PathOutsideNotesDir(
+                    REGISTRY_LOCK.to_string(),
+                ));
+            }
+            Ok(metadata) if metadata.is_file() => {
+                let content = fs::read_to_string(&path).map_err(|source| SecondBrainError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                serde_yaml::from_str::<Value>(&content)
+                    .map_err(|error| parse_error(error.to_string()))?
+            }
+            _ => Value::Null,
         };
         if registry.is_null() {
             registry = Value::Mapping(Mapping::new());
@@ -147,6 +159,15 @@ impl SecondBrain {
 
         let content =
             serde_yaml::to_string(&registry).map_err(|error| parse_error(error.to_string()))?;
+        let findings = crate::secrets::scan_text(
+            &content,
+            crate::secrets::ScanOptions {
+                allow_inline_override: false,
+            },
+        );
+        if !findings.is_empty() {
+            return Err(SecondBrainError::SecretDetected { findings });
+        }
         atomic_write_file(&path, content.as_bytes())
     }
 }

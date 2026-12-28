@@ -4,7 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
@@ -15,7 +15,8 @@ use crate::SecondBrain;
 use crate::SecondBrainError;
 use crate::secrets::{ScanOptions, SecretFinding, scan_filename, scan_text};
 use crate::storage::{
-    atomic_write_file, parse_markdown_note, render_markdown_note, title_fallback_from_path,
+    atomic_write_file, create_private_dir_all, parse_markdown_note, read_bounded_note_bytes,
+    render_markdown_note, title_fallback_from_path,
 };
 
 const SYNC_ROOTS: &[&str] = &["notes", "_meta"];
@@ -146,6 +147,26 @@ impl GitSyncCoordinator {
                 repo_root.display()
             )));
         }
+        validate_git_ref_component(&config.remote_name, "remote name")?;
+        if let Some(branch) = config.branch_name.as_deref() {
+            let trimmed = branch.trim();
+            if !trimmed.is_empty() {
+                validate_git_ref_component(trimmed, "branch name")?;
+            }
+        }
+
+        let hooks_parent = brain
+            .index_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                crate::index::default_index_path(brain.root_dir())
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(crate::index::private_fallback_temp_dir)
+            });
+        let empty_hooks_dir = hooks_parent.join("empty-git-hooks");
+        create_private_dir_all(&empty_hooks_dir)?;
 
         let status = Arc::new(RwLock::new(SyncStatus::default()));
         let (command_sender, command_receiver) = mpsc::channel::<SyncCommand>();
@@ -169,6 +190,7 @@ impl GitSyncCoordinator {
                 run_sync_loop(
                     worker_brain,
                     config,
+                    empty_hooks_dir,
                     worker_status,
                     on_status,
                     command_receiver,
@@ -242,6 +264,7 @@ impl Drop for GitSyncCoordinator {
 struct SyncEngine {
     brain: Arc<SecondBrain>,
     config: GitSyncConfig,
+    empty_hooks_dir: PathBuf,
     status: Arc<RwLock<SyncStatus>>,
     on_status: Option<SyncStatusCallback>,
 }
@@ -249,6 +272,7 @@ struct SyncEngine {
 fn run_sync_loop(
     brain: Arc<SecondBrain>,
     config: GitSyncConfig,
+    empty_hooks_dir: PathBuf,
     status: Arc<RwLock<SyncStatus>>,
     on_status: Option<SyncStatusCallback>,
     command_receiver: mpsc::Receiver<SyncCommand>,
@@ -257,6 +281,7 @@ fn run_sync_loop(
     let engine = SyncEngine {
         brain,
         config: config.clone(),
+        empty_hooks_dir,
         status,
         on_status,
     };
@@ -414,50 +439,59 @@ impl SyncEngine {
         self.mark_syncing();
         let branch = self.resolve_branch_name();
 
-        // Step 1: Secret-check and commit safe changes in `notes/` and `_meta/` only.
         let commit_report = self.commit_safe_changes();
         let blocked_notes = commit_report.blocked_notes;
         let mut last_error = commit_report.error;
 
-        // Step 2: Fetch from remote using existing PC Git credentials.
         let mut is_offline = false;
-        let fetch_output = self.run_git(&["fetch", &self.config.remote_name]);
-        match fetch_output {
-            Ok(output) if output.status.success() => {}
-            Ok(output) => {
-                is_offline = true;
-                last_error = Some(redact_git_message(&stderr_string(&output)));
-            }
-            Err(error) => {
-                is_offline = true;
-                last_error = Some(redact_git_message(&error.to_string()));
+        if let Err(error) = self.validate_remote_urls(&self.config.remote_name) {
+            is_offline = true;
+            last_error = Some(redact_git_message(&error.to_string()));
+        } else {
+            let fetch_output = self.run_git(&["fetch", "--", &self.config.remote_name]);
+            match fetch_output {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => {
+                    is_offline = true;
+                    last_error = Some(redact_git_message(&stderr_string(&output)));
+                }
+                Err(error) => {
+                    is_offline = true;
+                    last_error = Some(redact_git_message(&error.to_string()));
+                }
             }
         }
 
-        // Step 3: Integrate remote changes losslessly (never touching `settings/`).
         if !is_offline && let Err(error) = self.integrate_remote(&branch, &blocked_notes) {
             last_error = Some(redact_git_message(&error.to_string()));
         }
 
-        // Step 4: Push local commits if ahead of remote (or initial push to empty remote).
         if !is_offline && self.has_head() {
             let needs_push =
                 self.commits_ahead_of_remote(&branch) > 0 || !self.remote_branch_exists(&branch);
             if needs_push {
-                let push_args = ["push", "-u", &self.config.remote_name, &branch];
+                let push_args = [
+                    "push",
+                    "--no-verify",
+                    "-u",
+                    "--",
+                    &self.config.remote_name,
+                    &branch,
+                ];
                 match self.run_git(&push_args) {
                     Ok(output) if output.status.success() => {}
                     Ok(output) => {
                         let message = redact_git_message(&stderr_string(&output));
                         if is_non_fast_forward_error(&message) {
                             // Remote advanced between fetch and push; fetch + integrate once more and retry push.
-                            if let Ok(refetch) = self.run_git(&["fetch", &self.config.remote_name])
+                            if self.validate_remote_urls(&self.config.remote_name).is_ok()
+                                && let Ok(refetch) =
+                                    self.run_git(&["fetch", "--", &self.config.remote_name])
                                 && refetch.status.success()
                                 && self.integrate_remote(&branch, &blocked_notes).is_ok()
                                 && let Ok(retry_push) = self.run_git(&push_args)
                                 && retry_push.status.success()
                             {
-                                // Recovered cleanly on retry.
                             } else {
                                 is_offline = true;
                                 last_error = Some(message);
@@ -475,7 +509,6 @@ impl SyncEngine {
             }
         }
 
-        // Step 5: Keep FTS5 index synchronized with any pulled or conflict-backup notes.
         if let Err(error) = self.brain.sync_index() {
             log::warn!("Failed to sync FTS5 index after git sync: {error}");
         }
@@ -505,10 +538,30 @@ impl SyncEngine {
         final_status
     }
 
+    fn validate_remote_urls(&self, remote_name: &str) -> Result<(), SecondBrainError> {
+        validate_git_ref_component(remote_name, "remote name")?;
+        for config_key in [
+            format!("remote.{remote_name}.url"),
+            format!("remote.{remote_name}.pushurl"),
+        ] {
+            let output = self.run_git(&["config", "--get-all", &config_key])?;
+            if !output.status.success() {
+                continue;
+            }
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    validate_remote_url_safety(trimmed)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_branch_name(&self) -> String {
         if let Some(branch) = self.config.branch_name.as_deref() {
             let trimmed = branch.trim();
-            if !trimmed.is_empty() {
+            if is_valid_git_ref_component(trimmed) {
                 return trimmed.to_string();
             }
         }
@@ -516,7 +569,7 @@ impl SyncEngine {
             && output.status.success()
         {
             let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !name.is_empty() {
+            if is_valid_git_ref_component(&name) {
                 return name;
             }
         }
@@ -559,6 +612,17 @@ impl SyncEngine {
             .unwrap_or(0)
     }
 
+    fn unstage_single_path(&self, relative_path: &str) {
+        let unstage_result = if self.has_head() {
+            self.run_git(&["reset", "HEAD", "--", relative_path])
+        } else {
+            self.run_git(&["rm", "--cached", "--ignore-unmatch", "--", relative_path])
+        };
+        if let Err(error) = unstage_result {
+            log::warn!("Failed to unstage blocked note {relative_path}: {error}");
+        }
+    }
+
     fn commit_safe_changes(&self) -> CommitStepReport {
         let changed_paths = match self.list_changed_sync_paths() {
             Ok(paths) => paths,
@@ -583,23 +647,88 @@ impl SyncEngine {
                 continue;
             }
 
+            match has_symlink_component(self.repo_dir(), &relative_path) {
+                Ok(true) => {
+                    self.unstage_single_path(&relative_path);
+                    blocked_notes.push(BlockedNote {
+                        path: relative_path,
+                        findings: vec![SecretFinding {
+                            rule: "symlink_rejected".to_string(),
+                            description: "Symbolic links inside notes/ or _meta/ are never synced"
+                                .to_string(),
+                            line: 0,
+                            column: 0,
+                        }],
+                    });
+                    continue;
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    self.unstage_single_path(&relative_path);
+                    blocked_notes.push(BlockedNote {
+                        path: relative_path,
+                        findings: vec![SecretFinding {
+                            rule: "unreadable_path".to_string(),
+                            description: "Path metadata could not be verified before commit"
+                                .to_string(),
+                            line: 0,
+                            column: 0,
+                        }],
+                    });
+                    continue;
+                }
+            }
+
             let absolute_path = self.repo_dir().join(&relative_path);
-            if !absolute_path.exists() {
-                // Deleted files are safe to stage and commit.
-                safe_paths.push(relative_path);
+            let metadata = match fs::symlink_metadata(&absolute_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    safe_paths.push(relative_path);
+                    continue;
+                }
+                Err(_) => {
+                    self.unstage_single_path(&relative_path);
+                    blocked_notes.push(BlockedNote {
+                        path: relative_path,
+                        findings: vec![SecretFinding {
+                            rule: "unreadable_file".to_string(),
+                            description: "File metadata could not be read for secret scanning"
+                                .to_string(),
+                            line: 0,
+                            column: 0,
+                        }],
+                    });
+                    continue;
+                }
+            };
+
+            if metadata.file_type().is_symlink() {
+                self.unstage_single_path(&relative_path);
+                blocked_notes.push(BlockedNote {
+                    path: relative_path,
+                    findings: vec![SecretFinding {
+                        rule: "symlink_rejected".to_string(),
+                        description: "Symbolic links inside notes/ or _meta/ are never synced"
+                            .to_string(),
+                        line: 0,
+                        column: 0,
+                    }],
+                });
                 continue;
             }
-            if !absolute_path.is_file() {
+            if !metadata.file_type().is_file() {
                 continue;
             }
 
             let mut findings = scan_filename(&relative_path);
-            if let Ok(bytes) = fs::read(&absolute_path) {
-                match std::str::from_utf8(&bytes) {
+            match read_bounded_note_bytes(&absolute_path) {
+                Ok(bytes) => match std::str::from_utf8(&bytes) {
                     Ok(text) => findings.extend(scan_text(
                         text,
+                        // Disallow inline HTML override markers during automated Git commits
+                        // so externally dropped files cannot self-exempt from secret scanning.
                         ScanOptions {
-                            allow_inline_override: true,
+                            allow_inline_override: false,
                         },
                     )),
                     Err(_) => findings.push(SecretFinding {
@@ -608,21 +737,18 @@ impl SyncEngine {
                         line: 0,
                         column: 0,
                     }),
-                }
-            } else {
-                continue;
+                },
+                Err(_) => findings.push(SecretFinding {
+                    rule: "unreadable_or_oversized".to_string(),
+                    description: "File could not be read within size limits for secret scanning"
+                        .to_string(),
+                    line: 0,
+                    column: 0,
+                }),
             }
 
             if !findings.is_empty() {
-                // Ensure a blocked file is never left staged in the Git index.
-                let unstage_result = if self.has_head() {
-                    self.run_git(&["reset", "HEAD", "--", &relative_path])
-                } else {
-                    self.run_git(&["rm", "--cached", "--ignore-unmatch", "--", &relative_path])
-                };
-                if let Err(error) = unstage_result {
-                    log::warn!("Failed to unstage secret-blocked note {relative_path}: {error}");
-                }
+                self.unstage_single_path(&relative_path);
                 blocked_notes.push(BlockedNote {
                     path: relative_path,
                     findings,
@@ -640,7 +766,6 @@ impl SyncEngine {
             };
         }
 
-        // Stage ONLY the verified safe paths inside `notes/` and `_meta/`.
         let mut add_args: Vec<&str> = Vec::with_capacity(safe_paths.len() + 3);
         add_args.push("add");
         add_args.push("-A");
@@ -658,11 +783,10 @@ impl SyncEngine {
 
         let commit_message = build_commit_message(&safe_paths, &self.config.device_name);
 
-        // Commit ONLY `safe_paths` so any staged changes in `settings/` or blocked files
-        // are guaranteed to remain untouched.
         let commit_result = if self.has_head() {
-            let mut commit_args: Vec<&str> = Vec::with_capacity(safe_paths.len() + 5);
+            let mut commit_args: Vec<&str> = Vec::with_capacity(safe_paths.len() + 6);
             commit_args.push("commit");
+            commit_args.push("--no-verify");
             commit_args.push("--only");
             commit_args.push("-m");
             commit_args.push(&commit_message);
@@ -672,15 +796,14 @@ impl SyncEngine {
             }
             self.run_git(&commit_args)
         } else {
-            // Initial unborn commit: unstage anything outside `safe_paths` first so `settings/` is never included.
-            if let Err(error) = self.unstage_paths_outside_sync_roots() {
-                log::warn!("Failed to unstage paths outside sync roots: {error}");
+            if let Err(error) = self.unstage_cached_paths_not_in(&safe_paths) {
+                return CommitStepReport {
+                    created_commit: false,
+                    blocked_notes,
+                    error: Some(redact_git_message(&error.to_string())),
+                };
             }
-            let mut commit_args: Vec<&str> = Vec::with_capacity(4);
-            commit_args.push("commit");
-            commit_args.push("-m");
-            commit_args.push(&commit_message);
-            self.run_git(&commit_args)
+            self.run_git(&["commit", "--no-verify", "-m", &commit_message])
         };
 
         match commit_result {
@@ -717,27 +840,26 @@ impl SyncEngine {
         }
     }
 
-    fn unstage_paths_outside_sync_roots(&self) -> Result<(), SecondBrainError> {
+    fn unstage_cached_paths_not_in(&self, safe_paths: &[String]) -> Result<(), SecondBrainError> {
+        let safe_set: BTreeSet<&str> = safe_paths.iter().map(String::as_str).collect();
         let output = self.run_git_checked(&["diff", "--cached", "--name-only", "-z"])?;
-        let outside_paths: Vec<String> = output
+        let unexpected_paths: Vec<String> = output
             .stdout
             .split(|&byte| byte == 0)
             .filter(|slice| !slice.is_empty())
             .map(|slice| String::from_utf8_lossy(slice).replace('\\', "/"))
-            .filter(|path| !is_sync_managed_path(path))
+            .filter(|path| !safe_set.contains(path.as_str()))
             .collect();
 
-        if outside_paths.is_empty() {
+        if unexpected_paths.is_empty() {
             return Ok(());
         }
 
         let mut args: Vec<&str> = vec!["rm", "--cached", "--ignore-unmatch", "--"];
-        for path in &outside_paths {
+        for path in &unexpected_paths {
             args.push(path.as_str());
         }
-        if let Err(error) = self.run_git(&args) {
-            log::warn!("Failed to unstage paths outside notes/_meta: {error}");
-        }
+        self.run_git_checked(&args)?;
         Ok(())
     }
 
@@ -752,7 +874,6 @@ impl SyncEngine {
         let remote_ref = self.remote_ref(branch);
 
         if !self.has_head() {
-            // Unborn local repo: adopt remote branch cleanly without touching untracked `settings/`.
             self.run_git_checked(&["checkout", "-B", branch, &remote_ref])?;
             return Ok(());
         }
@@ -763,8 +884,6 @@ impl SyncEngine {
             return Ok(());
         }
 
-        // Check if remote changes overlap any blocked local file; if so, preserve the
-        // local file and avoid clobbering it during merge.
         if !blocked_notes.is_empty() {
             let incoming_files = self.list_diff_paths("HEAD", &remote_ref)?;
             let blocked_set: BTreeSet<&str> = blocked_notes
@@ -779,21 +898,17 @@ impl SyncEngine {
             }
         }
 
-        // Check if remote changes would touch `settings/`; never allow sync to touch `settings/`.
         let incoming_files = self.list_diff_paths("HEAD", &remote_ref)?;
         let has_settings_in_remote = incoming_files
             .iter()
             .any(|path| path == "settings" || path.starts_with("settings/"));
 
         if !has_settings_in_remote {
-            // Attempt fast-forward or clean 3-way merge.
-            let merge_output = self.run_git(&["merge", "--no-edit", &remote_ref])?;
+            let merge_output = self.run_git(&["merge", "--no-verify", "--no-edit", &remote_ref])?;
             if merge_output.status.success() {
                 return Ok(());
             }
 
-            // Merge reported conflicts: resolve every conflicted file losslessly
-            // with zero merge markers and both versions preserved.
             if let Err(error) = self.resolve_merge_conflicts_losslessly() {
                 if let Err(abort_error) = self.run_git(&["merge", "--abort"]) {
                     log::warn!("Failed to abort git merge after conflict error: {abort_error}");
@@ -803,9 +918,13 @@ impl SyncEngine {
             return Ok(());
         }
 
-        // If remote somehow contains commits under `settings/`, merge `--no-commit`
-        // and restore local `settings/` state before completing the commit.
-        let merge_output = self.run_git(&["merge", "--no-commit", "--no-ff", &remote_ref])?;
+        let merge_output = self.run_git(&[
+            "merge",
+            "--no-verify",
+            "--no-commit",
+            "--no-ff",
+            &remote_ref,
+        ])?;
         if !merge_output.status.success() {
             if let Err(error) = self.resolve_merge_conflicts_losslessly() {
                 if let Err(abort_error) = self.run_git(&["merge", "--abort"]) {
@@ -819,7 +938,7 @@ impl SyncEngine {
         if let Err(error) = self.run_git(&["checkout", "HEAD", "--", "settings"]) {
             log::warn!("Failed to preserve local settings during merge: {error}");
         }
-        self.run_git_checked(&["commit", "--no-edit"])?;
+        self.run_git_checked(&["commit", "--no-verify", "--no-edit"])?;
         Ok(())
     }
 
@@ -840,14 +959,21 @@ impl SyncEngine {
         }
 
         for relative_path in &conflicted_paths {
+            if !has_safe_relative_components(relative_path)
+                || has_symlink_component(self.repo_dir(), relative_path)?
+            {
+                return Err(SecondBrainError::Sync(format!(
+                    "Refusing to resolve merge conflict on unsafe or symlinked path: {relative_path}"
+                )));
+            }
+
             let local_bytes = self.git_show_stage(2, relative_path);
             let remote_bytes = self.git_show_stage(3, relative_path);
             let absolute_path = self.repo_dir().join(relative_path);
 
             if !is_sync_managed_path(relative_path) {
-                // Never delete or clobber local files outside `notes/` and `_meta/` (such as `settings/`).
                 if let Some(bytes) = local_bytes {
-                    if !absolute_path.exists() {
+                    if fs::symlink_metadata(&absolute_path).is_err() {
                         atomic_write_file(&absolute_path, &bytes)?;
                     }
                     self.run_git_checked(&["add", "--", relative_path])?;
@@ -861,21 +987,15 @@ impl SyncEngine {
 
             match (local_bytes, remote_bytes) {
                 (Some(local), Some(remote)) => {
-                    // Keep remote version cleanly at the original path (no merge markers).
                     atomic_write_file(&absolute_path, &remote)?;
-
-                    // Save the complete competing local version alongside it as a conflict copy.
                     let conflict_relative = self.write_conflict_copy(relative_path, &local)?;
-
                     self.run_git_checked(&["add", "--", relative_path, &conflict_relative])?;
                 }
                 (Some(local), None) => {
-                    // Remote deleted while local modified: keep local so zero text is lost.
                     atomic_write_file(&absolute_path, &local)?;
                     self.run_git_checked(&["add", "--", relative_path])?;
                 }
                 (None, Some(remote)) => {
-                    // Local deleted while remote modified: keep remote so zero text is lost.
                     atomic_write_file(&absolute_path, &remote)?;
                     self.run_git_checked(&["add", "--", relative_path])?;
                 }
@@ -889,6 +1009,7 @@ impl SyncEngine {
 
         self.run_git_checked(&[
             "commit",
+            "--no-verify",
             "--no-edit",
             "-m",
             &format!(
@@ -1023,12 +1144,47 @@ impl SyncEngine {
     }
 
     fn run_git(&self, args: &[&str]) -> Result<Output, SecondBrainError> {
+        let hooks_config = format!("core.hooksPath={}", self.empty_hooks_dir.display());
         let mut command = util::command::new_command("git");
         command
             .current_dir(self.repo_dir())
+            // Disable local/synced hooks, fsmonitor, symlinks, and dangerous transports (ext::, http://, git://).
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.symlinks=false",
+                "-c",
+                hooks_config.as_str(),
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.https.allow=always",
+                "-c",
+                "protocol.ssh.allow=always",
+                "-c",
+                "protocol.file.allow=always",
+            ])
             .args(args)
-            // Use the PC's existing Git credentials without ever hanging on interactive prompts.
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .env("GIT_PAGER", "cat")
+            .env("GIT_ATTR_NOSYSTEM", "1");
+
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CURL_VERBOSE",
+            "GIT_TRACE",
+            "GIT_TRACE_PACKET",
+            "GIT_TRACE_CURL",
+        ] {
+            command.env_remove(variable);
+        }
 
         smol::block_on(command.output())
             .map_err(|error| SecondBrainError::Sync(format!("Failed to execute git: {error}")))
@@ -1074,9 +1230,161 @@ fn choose_sync_state(
     SyncState::UpToDate
 }
 
+fn is_valid_git_ref_component(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > 128
+        || value.starts_with('-')
+        || value.starts_with('.')
+        || value.starts_with('/')
+        || value.ends_with('/')
+        || value.ends_with('.')
+        || value.ends_with(".lock")
+        || value.contains("..")
+        || value.contains("//")
+        || value.contains("@{")
+    {
+        return false;
+    }
+    !value.chars().any(|character| {
+        character.is_control()
+            || character.is_whitespace()
+            || matches!(character, '\\' | ':' | '?' | '*' | '[' | '~' | '^')
+    })
+}
+
+fn validate_git_ref_component(value: &str, label: &str) -> Result<(), SecondBrainError> {
+    if is_valid_git_ref_component(value) {
+        Ok(())
+    } else {
+        Err(SecondBrainError::Sync(format!(
+            "Invalid Git {label}: {value}"
+        )))
+    }
+}
+
+pub(crate) fn validate_remote_url_safety(raw_url: &str) -> Result<(), SecondBrainError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|character| character.is_control())
+    {
+        return Err(SecondBrainError::Sync(
+            "Invalid Git remote URL configuration".to_string(),
+        ));
+    }
+    if crate::project::is_unc_path(Path::new(trimmed)) {
+        return Err(SecondBrainError::Sync(
+            "Refusing network UNC Git remote path".to_string(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") {
+        return Err(SecondBrainError::Sync(
+            "Refusing unsafe Git ext:: transport URL".to_string(),
+        ));
+    }
+    if lower.starts_with("http://") || lower.starts_with("git://") {
+        return Err(SecondBrainError::Sync(
+            "Refusing unencrypted Git remote URL; use https:// or SSH instead".to_string(),
+        ));
+    }
+    if trimmed.contains("://") {
+        let parsed = url::Url::parse(trimmed).map_err(|_| {
+            SecondBrainError::Sync("Malformed Git remote URL configuration".to_string())
+        })?;
+        match parsed.scheme() {
+            "https" => {
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err(SecondBrainError::Sync(
+                        "Refusing Git remote URL with embedded credentials; use your OS Git credential manager or SSH".to_string(),
+                    ));
+                }
+            }
+            "ssh" => {
+                if parsed.password().is_some() {
+                    return Err(SecondBrainError::Sync(
+                        "Refusing SSH Git remote URL with embedded password".to_string(),
+                    ));
+                }
+            }
+            "file" => {
+                if let Some(host) = parsed.host_str()
+                    && !host.is_empty()
+                    && !host.eq_ignore_ascii_case("localhost")
+                {
+                    return Err(SecondBrainError::Sync(
+                        "Refusing remote SMB file:// Git URL".to_string(),
+                    ));
+                }
+            }
+            other => {
+                return Err(SecondBrainError::Sync(format!(
+                    "Unsupported Git remote URL scheme: {other}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_safe_relative_components(relative_path: &str) -> bool {
+    if relative_path.is_empty()
+        || relative_path.starts_with('/')
+        || relative_path.ends_with('/')
+        || relative_path.contains('\\')
+        || relative_path
+            .chars()
+            .any(|character| character.is_control())
+    {
+        return false;
+    }
+    let components: Vec<Component<'_>> = Path::new(relative_path).components().collect();
+    !components.is_empty()
+        && components.iter().all(|component| match component {
+            Component::Normal(segment) => segment
+                .to_str()
+                .is_some_and(|text| !text.is_empty() && text != "." && text != ".."),
+            _ => false,
+        })
+}
+
+fn has_symlink_component(repo_dir: &Path, relative_path: &str) -> Result<bool, SecondBrainError> {
+    let mut current = repo_dir.to_path_buf();
+    for component in Path::new(relative_path).components() {
+        let Component::Normal(segment) = component else {
+            return Ok(true);
+        };
+        current.push(segment);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Ok(true);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(source) => {
+                return Err(SecondBrainError::Io {
+                    path: current,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn is_sync_managed_path(relative_path: &str) -> bool {
     let normalized = relative_path.replace('\\', "/");
-    if normalized == "settings" || normalized.starts_with("settings/") {
+    if !has_safe_relative_components(&normalized) {
+        return false;
+    }
+    // Never sync dotfiles (such as .gitattributes filter drivers or .gitmodules) inside notes/ or _meta/.
+    if normalized
+        .split('/')
+        .any(|segment| segment.starts_with('.'))
+    {
         return false;
     }
     normalized.starts_with("notes/") || normalized.starts_with("_meta/")
@@ -1196,6 +1504,45 @@ mod tests {
         assert!(!is_sync_managed_path("settings/nested/prefs.toml"));
         assert!(!is_sync_managed_path("README.md"));
         assert!(!is_sync_managed_path(".cache/index.sqlite"));
+        assert!(!is_sync_managed_path("notes/.gitattributes"));
+        assert!(!is_sync_managed_path("_meta/.gitignore"));
+        assert!(!is_sync_managed_path("notes/../settings/local.json"));
+    }
+
+    #[test]
+    fn remote_url_and_ref_validation_block_unsafe_transports_and_embedded_tokens() {
+        assert!(validate_remote_url_safety("https://github.com/example/notes.git").is_ok());
+        assert!(validate_remote_url_safety("git@github.com:example/notes.git").is_ok());
+        assert!(validate_remote_url_safety("ssh://git@github.com/example/notes.git").is_ok());
+        assert!(validate_remote_url_safety("/tmp/local-bare-remote.git").is_ok());
+
+        let embedded_https = [
+            "https://",
+            "fakeurltoken998877",
+            "@github.com/example/notes.git",
+        ]
+        .concat();
+        for unsafe_url in [
+            "-oProxyCommand=evil",
+            "ext::sh -c evil",
+            "http://github.com/example/notes.git",
+            "git://github.com/example/notes.git",
+            r"\\attacker.example\share\notes.git",
+            "//attacker.example/share/notes.git",
+            "file://attacker.example/share/notes.git",
+            embedded_https.as_str(),
+        ] {
+            assert!(
+                validate_remote_url_safety(unsafe_url).is_err(),
+                "expected unsafe git URL to be rejected: {unsafe_url}"
+            );
+        }
+
+        assert!(is_valid_git_ref_component("origin"));
+        assert!(is_valid_git_ref_component("feature/notes-sync"));
+        assert!(!is_valid_git_ref_component("--upload-pack=evil"));
+        assert!(!is_valid_git_ref_component("-u"));
+        assert!(!is_valid_git_ref_component("bad..ref"));
     }
 
     #[test]

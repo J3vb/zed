@@ -46,14 +46,14 @@ struct SecretPattern {
 }
 
 #[cfg(test)]
-const SECRET_PATTERN_COUNT: usize = 13;
+const SECRET_PATTERN_COUNT: usize = 22;
 
 static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
     let definitions: &[(&str, &str, &str, Option<usize>)] = &[
         (
             "private_key_block",
             "Private key block header detected",
-            r"(?-u)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
+            r"(?-u)(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUUA7L]{58}\b)",
             None,
         ),
         (
@@ -75,6 +75,12 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             None,
         ),
         (
+            "google_oauth_token",
+            "Potential Google OAuth access token detected",
+            r"(?-u)\bya29\.[0-9A-Za-z_-]{20,}\b",
+            None,
+        ),
+        (
             "github_token",
             "Potential GitHub token detected",
             r"(?-u)\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b",
@@ -87,6 +93,12 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             None,
         ),
         (
+            "gitlab_token",
+            "Potential GitLab token detected",
+            r"(?-u)\bgl(?:pat|ptt|dt|rt|oas)-[A-Za-z0-9_-]{20,}\b",
+            None,
+        ),
+        (
             "aws_access_key_id",
             "Potential AWS access key ID detected",
             r"(?-u)\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -95,19 +107,43 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
         (
             "slack_token",
             "Potential Slack token detected",
-            r"(?-u)\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+            r"(?-u)\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{10,})\b",
+            None,
+        ),
+        (
+            "webhook_secret_url",
+            "Webhook URL with embedded secret token detected",
+            r"(?-u)https://(?:hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+|(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]{20,})",
             None,
         ),
         (
             "stripe_live_key",
-            "Potential Stripe live key detected",
-            r"(?-u)\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b",
+            "Potential Stripe live or webhook key detected",
+            r"(?-u)\b(?:(?:sk|rk)_live_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z]{24,})\b",
             None,
         ),
         (
             "huggingface_token",
             "Potential Hugging Face token detected",
             r"(?-u)\bhf_[A-Za-z0-9]{20,}\b",
+            None,
+        ),
+        (
+            "package_registry_token",
+            "Potential npm or PyPI registry token detected",
+            r"(?-u)\b(?:npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})\b",
+            None,
+        ),
+        (
+            "cloud_service_token",
+            "Potential SendGrid, DigitalOcean, or Databricks token detected",
+            r"(?-u)\b(?:SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|do[po]_v1_[a-f0-9]{64}|dapi[a-f0-9]{32})\b",
+            None,
+        ),
+        (
+            "bot_token",
+            "Potential Discord or Telegram bot token detected",
+            r"(?-u)\b(?:[0-9]{8,10}:AA[A-Za-z0-9_-]{33}|[MN][A-Za-z0-9_-]{23,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,})\b",
             None,
         ),
         (
@@ -123,9 +159,27 @@ static SECRET_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
             Some(1),
         ),
         (
+            "basic_or_token_auth_header",
+            "Authorization Basic or Token credential detected",
+            r"(?-u:\b)(?i-u:authorization)[ \t]*:[ \t]*(?i-u:basic|token)[ \t]+([A-Za-z0-9._~+/=-]{12,})",
+            Some(1),
+        ),
+        (
             "connection_string_password",
             "Connection string with embedded credentials detected",
             r"(?-u:\b)(?i-u:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?)://[^/ \t\r\n:@]+:([^/ \t\r\n@]+)@[^ \t\r\n]+",
+            Some(1),
+        ),
+        (
+            "url_single_token_credential",
+            "URL with embedded token credential detected",
+            r"(?-u:\b)(?i-u:https?|git)://([A-Za-z0-9._~+/-]{16,})@[^/ \t\r\n@]+",
+            Some(1),
+        ),
+        (
+            "azure_account_key",
+            "Potential Azure storage account key detected",
+            r"(?-u)\bAccountKey=([A-Za-z0-9+/=]{40,})",
             Some(1),
         ),
     ];
@@ -244,13 +298,43 @@ pub fn scan_filename(relative_path: &str) -> Vec<SecretFinding> {
     findings
 }
 
+fn strip_invisible_format_chars(input: &str) -> std::borrow::Cow<'_, str> {
+    let is_invisible = |character: char| {
+        matches!(
+            character,
+            '\u{00ad}'
+                | '\u{200b}'
+                | '\u{200c}'
+                | '\u{200d}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2060}'
+                | '\u{feff}'
+        )
+    };
+    if input.chars().any(is_invisible) {
+        std::borrow::Cow::Owned(
+            input
+                .chars()
+                .filter(|character| !is_invisible(*character))
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    }
+}
+
 pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
     let mut findings = Vec::new();
+    let mut carried_suspicious_context = false;
 
-    for (line_index, line) in text.lines().enumerate() {
+    for (line_index, raw_line) in text.lines().enumerate() {
         let line_number = line_index + 1;
+        let normalized_cow = strip_invisible_format_chars(raw_line);
+        let line = normalized_cow.as_ref();
 
         if line.contains(ALLOW_NONSECRET_MARKER) {
+            carried_suspicious_context = false;
             if options.allow_inline_override {
                 continue;
             }
@@ -311,7 +395,7 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
 
                 if !is_suspicious_key_name(key_match.as_str()) {
                     continue;
-                }
+                };
                 let raw_value = value_match.as_str().trim();
                 if raw_value.len() < 8 || is_placeholder_value(raw_value) {
                     continue;
@@ -331,9 +415,10 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
         }
 
         let lower_line = line.to_ascii_lowercase();
-        let has_suspicious_context = ENTROPY_CONTEXT_KEYWORDS
+        let line_has_keyword = ENTROPY_CONTEXT_KEYWORDS
             .iter()
             .any(|keyword| lower_line.contains(keyword));
+        let has_suspicious_context = line_has_keyword || carried_suspicious_context;
 
         if has_suspicious_context && let Some(token_regex) = ENTROPY_TOKEN_REGEX.as_ref() {
             for token_match in token_regex.find_iter(line) {
@@ -344,7 +429,14 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
                 if is_entropy_exempt(line, token_match.start(), token) {
                     continue;
                 }
-                if character_class_count(token) >= 3 && shannon_entropy(token) >= 3.8 {
+                let classes = character_class_count(token);
+                let entropy = shannon_entropy(token);
+                let is_high_entropy = (classes >= 3 && entropy >= 3.8)
+                    || (token.len() >= 32
+                        && classes >= 2
+                        && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && entropy >= 3.5);
+                if is_high_entropy {
                     matched_ranges.push((token_match.start(), token_match.end()));
                     findings.push(SecretFinding {
                         rule: "high_entropy_secret".to_string(),
@@ -357,6 +449,8 @@ pub fn scan_text(text: &str, options: ScanOptions) -> Vec<SecretFinding> {
                 }
             }
         }
+
+        carried_suspicious_context = line_has_keyword && matched_ranges.is_empty();
     }
 
     findings
@@ -633,5 +727,50 @@ mod tests {
         let fake_high_entropy = ["custom_secret_val: ", "aB9kL2mN5pQ8rS1tU4vW7xY0z+/"].concat();
         let entropy_findings = scan_text(&fake_high_entropy, ScanOptions::default());
         assert!(!entropy_findings.is_empty());
+    }
+
+    #[test]
+    fn detects_zero_width_smuggled_tokens_and_expanded_provider_patterns() {
+        let smuggled_pat = ["gh", "\u{200b}p_", "fake1234567890abcdefghijklmnop"].concat();
+        assert!(
+            !scan_text(&smuggled_pat, ScanOptions::default()).is_empty(),
+            "zero-width smuggled token must be detected"
+        );
+
+        let fake_gitlab = ["glpat-", "fake1234567890abcdef1234"].concat();
+        let fake_npm = ["npm_", "fake0123456789abcdefghijklmnopqrstuvwxyz"].concat();
+        let fake_google_oauth = ["ya29.", "fake0123456789abcdefghijklmnop"].concat();
+        let fake_pgp = ["-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"].concat();
+        let fake_age = [
+            "AGE-SECRET-KEY-1",
+            "FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFA",
+        ]
+        .concat();
+        let fake_url_token = [
+            "https://",
+            "fakeurltoken9988776655",
+            "@github.com/example/repo.git",
+        ]
+        .concat();
+
+        for sample in [
+            fake_gitlab,
+            fake_npm,
+            fake_google_oauth,
+            fake_pgp,
+            fake_age,
+            fake_url_token,
+        ] {
+            assert!(
+                !scan_text(&sample, ScanOptions::default()).is_empty(),
+                "expected expanded secret scanner to detect synthetic pattern"
+            );
+        }
+
+        let multiline_yaml = ["api_secret:\n  ", "aB9kL2mN5pQ8rS1tU4vW7xY0z+/"].concat();
+        assert!(
+            !scan_text(&multiline_yaml, ScanOptions::default()).is_empty(),
+            "multiline YAML secret value after suspicious key must be detected"
+        );
     }
 }
