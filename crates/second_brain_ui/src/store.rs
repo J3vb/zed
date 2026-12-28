@@ -170,9 +170,10 @@ impl SecondBrainStore {
             } else {
                 cx.spawn(async move |this, cx| {
                     if let Ok(opened) = opened.await {
-                        let _ = this.read_with(cx, |this, _| {
+                        this.read_with(cx, |this, _| {
                             opened.agent_writes.set_ask_first(this.ask_first);
-                        });
+                        })
+                        .ok();
                     }
                 })
                 .detach();
@@ -360,7 +361,7 @@ fn open_brain(
     ));
     let sync = if is_git_repository {
         let sync_events_tx = events_tx.clone();
-        start_git_sync(
+        match start_git_sync(
             brain.clone(),
             GitSyncConfig::default(),
             Some(Arc::new(move |status| {
@@ -371,19 +372,33 @@ fn open_brain(
                     })
                     .ok();
             })),
-        )
-        .log_err()
+        ) {
+            Ok(coordinator) => {
+                events_tx
+                    .unbounded_send(VersionedBackgroundEvent {
+                        generation,
+                        event: BackgroundEvent::SyncStatusChanged(coordinator.status()),
+                    })
+                    .ok();
+                Some(coordinator)
+            }
+            Err(error) => {
+                log::error!("Failed to start Second Brain Git sync: {error:#}");
+                events_tx
+                    .unbounded_send(VersionedBackgroundEvent {
+                        generation,
+                        event: BackgroundEvent::SyncStatusChanged(SyncStatus {
+                            last_error: Some(error.to_string()),
+                            ..SyncStatus::default()
+                        }),
+                    })
+                    .ok();
+                None
+            }
+        }
     } else {
         None
     };
-    if let Some(sync) = &sync {
-        events_tx
-            .unbounded_send(VersionedBackgroundEvent {
-                generation,
-                event: BackgroundEvent::SyncStatusChanged(sync.status()),
-            })
-            .ok();
-    }
     // Without a watcher the notes still work; edits by other programs then
     // only show up the next time.
     let watcher = brain
@@ -404,9 +419,42 @@ fn open_brain(
     })
 }
 
+fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
+    let mut missing_segments = Vec::new();
+    let mut current = path;
+    while !current.exists() {
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        missing_segments.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent;
+    }
+    let mut resolved = std::fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
+    for segment in missing_segments.into_iter().rev() {
+        resolved.push(segment);
+    }
+    resolved
+}
+
 /// Notes inside the repository of a code project could end up on GitHub with it.
 fn check_not_inside_repository(folder: &Path) -> Result<()> {
-    let repository = folder
+    let resolved = canonicalize_with_missing_tail(folder);
+    if resolved.parent().is_none() {
+        return Err(anyhow!(
+            "cannot use a filesystem root directory as the Second Brain notes folder"
+        ));
+    }
+    let canonical_home = std::fs::canonicalize(paths::home_dir())
+        .unwrap_or_else(|_| paths::home_dir().to_path_buf());
+    if canonical_home == resolved {
+        return Err(anyhow!(
+            "choose a dedicated subfolder inside your home directory for Second Brain notes"
+        ));
+    }
+    let repository = resolved
         .ancestors()
         .skip(1)
         .find(|ancestor| ancestor.join(".git").exists());
@@ -416,6 +464,30 @@ fn check_not_inside_repository(folder: &Path) -> Result<()> {
              so that your notes are never published with the code",
             repository.display()
         ));
+    }
+    if resolved.join(".git").exists()
+        && !resolved.join("notes").is_dir()
+        && !resolved.join("_meta").is_dir()
+    {
+        const CODE_PROJECT_MARKERS: &[&str] = &[
+            "Cargo.toml",
+            "package.json",
+            "pyproject.toml",
+            "go.mod",
+            "pom.xml",
+            "CMakeLists.txt",
+            "src",
+        ];
+        if CODE_PROJECT_MARKERS
+            .iter()
+            .any(|marker| resolved.join(marker).exists())
+        {
+            return Err(anyhow!(
+                "this folder looks like a code repository ({}). Choose a dedicated notes folder \
+                 so your notes are never pushed to a code project's Git remote",
+                resolved.display()
+            ));
+        }
     }
     Ok(())
 }

@@ -190,12 +190,79 @@ impl Drop for PathLockGuard {
     }
 }
 
-impl PathLockManager {
-    pub fn new(lock_dir: PathBuf) -> Result<Self, SecondBrainError> {
-        fs::create_dir_all(&lock_dir).map_err(|error| SecondBrainError::Io {
-            path: lock_dir.clone(),
+pub(crate) const MAX_NOTE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_NOTE_PATH_CHARS: usize = 240;
+const MAX_NOTE_PATH_SEGMENTS: usize = 10;
+
+pub(crate) fn create_private_dir_all(dir: &Path) -> Result<(), SecondBrainError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|error| SecondBrainError::Io {
+                path: dir.to_path_buf(),
+                source: error,
+            })?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir).map_err(|error| SecondBrainError::Io {
+            path: dir.to_path_buf(),
             source: error,
         })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_note_size_within_limit(byte_len: u64) -> Result<(), SecondBrainError> {
+    if byte_len > MAX_NOTE_BYTES {
+        return Err(SecondBrainError::InvalidArguments(format!(
+            "Note file exceeds maximum supported size of {} MiB",
+            MAX_NOTE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+fn write_bounded_note_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondBrainError> {
+    ensure_note_size_within_limit(bytes.len() as u64)?;
+    atomic_write_file(target_path, bytes)
+}
+
+pub(crate) fn read_bounded_note_bytes(path: &Path) -> Result<Vec<u8>, SecondBrainError> {
+    use std::io::Read as _;
+
+    let metadata = fs::symlink_metadata(path).map_err(|error| SecondBrainError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(SecondBrainError::PathOutsideNotesDir(
+            path.display().to_string(),
+        ));
+    }
+    ensure_note_size_within_limit(metadata.len())?;
+    let file = File::open(path).map_err(|error| SecondBrainError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_NOTE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| SecondBrainError::Io {
+            path: path.to_path_buf(),
+            source: error,
+        })?;
+    ensure_note_size_within_limit(bytes.len() as u64)?;
+    Ok(bytes)
+}
+
+impl PathLockManager {
+    pub fn new(lock_dir: PathBuf) -> Result<Self, SecondBrainError> {
+        create_private_dir_all(&lock_dir)?;
         Ok(Self {
             in_process: Arc::new(InProcessLockTable {
                 locked_paths: Mutex::new(HashSet::new()),
@@ -220,16 +287,17 @@ impl PathLockManager {
 
         let digest = sha256_hex(lock_key.as_bytes());
         let lock_file_path = self.lock_dir.join(format!("{}.lock", &digest[..32]));
-        let lock_file_result = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_file_path)
-            .and_then(|file| {
-                file.lock()?;
-                Ok(file)
-            });
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let lock_file_result = options.open(&lock_file_path).and_then(|file| {
+            file.lock()?;
+            Ok(file)
+        });
 
         match lock_file_result {
             Ok(lock_file) => Ok(PathLockGuard {
@@ -275,14 +343,8 @@ impl PathLockManager {
 
 pub fn ensure_notes_layout(root_dir: &Path) -> Result<PathBuf, SecondBrainError> {
     let notes_dir = root_dir.join("notes");
-    fs::create_dir_all(notes_dir.join("shared")).map_err(|error| SecondBrainError::Io {
-        path: notes_dir.join("shared"),
-        source: error,
-    })?;
-    fs::create_dir_all(notes_dir.join("projects")).map_err(|error| SecondBrainError::Io {
-        path: notes_dir.join("projects"),
-        source: error,
-    })?;
+    create_private_dir_all(&notes_dir.join("shared"))?;
+    create_private_dir_all(&notes_dir.join("projects"))?;
     Ok(notes_dir)
 }
 
@@ -361,6 +423,19 @@ pub(crate) struct ParsedRelativeNotePath {
     pub segments: Vec<String>,
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let folded: String = stem
+        .chars()
+        .map(|character| match character {
+            '\u{00b9}' => '1',
+            '\u{00b2}' => '2',
+            '\u{00b3}' => '3',
+            other => other.to_ascii_uppercase(),
+        })
+        .collect();
+    WINDOWS_RESERVED_NAMES.contains(&folded.as_str())
+}
+
 pub(crate) fn parse_relative_note_path(
     raw_relative_path: &str,
 ) -> Result<ParsedRelativeNotePath, SecondBrainError> {
@@ -374,6 +449,11 @@ pub(crate) fn parse_relative_note_path(
     }
 
     let trimmed = raw_relative_path.trim();
+    if trimmed.len() > MAX_NOTE_PATH_CHARS {
+        return Err(SecondBrainError::InvalidPath(format!(
+            "Note path exceeds maximum length of {MAX_NOTE_PATH_CHARS} characters"
+        )));
+    }
     if trimmed.starts_with('/')
         || trimmed.starts_with('\\')
         || trimmed.contains(':')
@@ -393,6 +473,11 @@ pub(crate) fn parse_relative_note_path(
                 "Hidden files or directories are not allowed in notes: {trimmed}"
             )));
         }
+        if segment.ends_with(' ') || segment.ends_with('.') {
+            return Err(SecondBrainError::InvalidPath(format!(
+                "Note path segment must not end with a space or period: {trimmed}"
+            )));
+        }
         if segment
             .chars()
             .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
@@ -401,17 +486,18 @@ pub(crate) fn parse_relative_note_path(
                 "Note path contains unsupported filename characters: {trimmed}"
             )));
         }
-        let stem_upper = segment
-            .split('.')
-            .next()
-            .unwrap_or(segment)
-            .to_ascii_uppercase();
-        if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
+        let stem = segment.split('.').next().unwrap_or(segment);
+        if is_windows_reserved_stem(stem) {
             return Err(SecondBrainError::InvalidPath(format!(
                 "Note path uses a reserved filename: {trimmed}"
             )));
         }
         segments.push(segment.to_string());
+        if segments.len() > MAX_NOTE_PATH_SEGMENTS {
+            return Err(SecondBrainError::InvalidPath(format!(
+                "Note path exceeds maximum depth of {MAX_NOTE_PATH_SEGMENTS} segments"
+            )));
+        }
     }
 
     let segment_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
@@ -465,12 +551,21 @@ pub(crate) fn parse_relative_note_path(
 /// Validates and confines a relative note path strictly inside `<root>/notes/`
 /// under either `shared/` or `projects/<slug>/`. Rejects absolute paths, `..`,
 /// hidden files/directories, non-Markdown extensions, Windows reserved names,
-/// and symlinks escaping `notes/`.
+/// and all symlinks inside `notes/`.
 pub fn validate_note_path(
     notes_dir: &Path,
     raw_relative_path: &str,
 ) -> Result<ValidatedNotePath, SecondBrainError> {
     let parsed = parse_relative_note_path(raw_relative_path)?;
+
+    let notes_dir_metadata =
+        fs::symlink_metadata(notes_dir).map_err(|error| SecondBrainError::Io {
+            path: notes_dir.to_path_buf(),
+            source: error,
+        })?;
+    if notes_dir_metadata.file_type().is_symlink() {
+        return Err(SecondBrainError::PathOutsideNotesDir(parsed.relative_path));
+    }
 
     let canonical_notes_dir =
         dunce::canonicalize(notes_dir).map_err(|error| SecondBrainError::Io {
@@ -484,11 +579,7 @@ pub fn validate_note_path(
         if let Ok(metadata) = fs::symlink_metadata(&absolute_path)
             && metadata.file_type().is_symlink()
         {
-            let canonical_link = dunce::canonicalize(&absolute_path)
-                .map_err(|_| SecondBrainError::PathOutsideNotesDir(parsed.relative_path.clone()))?;
-            if !canonical_link.starts_with(&canonical_notes_dir) {
-                return Err(SecondBrainError::PathOutsideNotesDir(parsed.relative_path));
-            }
+            return Err(SecondBrainError::PathOutsideNotesDir(parsed.relative_path));
         }
     }
 
@@ -628,6 +719,7 @@ pub fn render_markdown_note(
     frontmatter: &NoteFrontmatter,
     body: &str,
 ) -> Result<String, SecondBrainError> {
+    ensure_note_size_within_limit(body.len() as u64)?;
     let yaml = serde_yaml::to_string(frontmatter)
         .map_err(|error| SecondBrainError::FrontmatterParse(error.to_string()))?;
     let yaml_body = yaml.strip_prefix("---\n").unwrap_or(&yaml);
@@ -643,6 +735,7 @@ pub fn render_markdown_note(
     if !rendered.ends_with('\n') {
         rendered.push('\n');
     }
+    ensure_note_size_within_limit(rendered.len() as u64)?;
     Ok(rendered)
 }
 
@@ -656,10 +749,7 @@ pub fn read_note_from_disk(
         return Err(SecondBrainError::NoteNotFound(validated.relative_path));
     }
 
-    let bytes = fs::read(&validated.absolute_path).map_err(|error| SecondBrainError::Io {
-        path: validated.absolute_path.clone(),
-        source: error,
-    })?;
+    let bytes = read_bounded_note_bytes(&validated.absolute_path)?;
     let fallback_title = title_fallback_from_path(&validated.relative_path);
     let parsed = parse_markdown_note(&bytes, &fallback_title, validated.project.as_deref())?;
 
@@ -699,6 +789,7 @@ pub fn write_note_to_disk(
         request.active_project.as_deref(),
     )?;
     let validated = validate_note_path(notes_dir, &resolved_relative)?;
+    ensure_note_size_within_limit(request.content.len() as u64)?;
 
     scan_write_inputs(
         &validated.relative_path,
@@ -710,15 +801,11 @@ pub fn write_note_to_disk(
 
     let _lock = lock_manager.acquire(&validated.relative_path)?;
 
-    let mut conflict_backup_path = None;
+    let mut pending_backup: Option<(Vec<u8>, ParsedNote)> = None;
     let mut existing_extra = BTreeMap::new();
 
     if validated.absolute_path.is_file() {
-        let existing_bytes =
-            fs::read(&validated.absolute_path).map_err(|error| SecondBrainError::Io {
-                path: validated.absolute_path.clone(),
-                source: error,
-            })?;
+        let existing_bytes = read_bounded_note_bytes(&validated.absolute_path)?;
         let current_revision = sha256_hex(&existing_bytes);
         let fallback_title = title_fallback_from_path(&validated.relative_path);
         let existing_parsed = parse_markdown_note(
@@ -738,15 +825,7 @@ pub fn write_note_to_disk(
             }
             Some(_) => {}
             None => {
-                // Preserve displaced content in a conflict copy so writing without
-                // expected_revision can never lose existing text.
-                let backup_relative = create_conflict_backup(
-                    notes_dir,
-                    &validated,
-                    &existing_parsed,
-                    request.updated_by.as_deref(),
-                )?;
-                conflict_backup_path = Some(backup_relative);
+                pending_backup = Some((existing_bytes, existing_parsed));
             }
         }
     }
@@ -767,8 +846,23 @@ pub fn write_note_to_disk(
     };
 
     let rendered = render_markdown_note(&frontmatter, &request.content)?;
+    scan_rendered_markdown(&validated.relative_path, &rendered)?;
+
+    // Only write the conflict backup after the new note passes size and secret
+    // validation so a rejected write never leaves an orphaned backup behind.
+    let conflict_backup_path = match pending_backup {
+        Some((existing_bytes, existing_parsed)) => Some(create_conflict_backup(
+            notes_dir,
+            &validated,
+            &existing_bytes,
+            &existing_parsed,
+            request.updated_by.as_deref(),
+        )?),
+        None => None,
+    };
+
     let revision = sha256_hex(rendered.as_bytes());
-    atomic_write_file(&validated.absolute_path, rendered.as_bytes())?;
+    write_bounded_note_file(&validated.absolute_path, rendered.as_bytes())?;
 
     Ok(WriteNoteResult::Written {
         path: validated.relative_path,
@@ -788,6 +882,7 @@ pub fn append_note_to_disk(
         request.active_project.as_deref(),
     )?;
     let validated = validate_note_path(notes_dir, &resolved_relative)?;
+    ensure_note_size_within_limit(request.content.len() as u64)?;
 
     scan_write_inputs(
         &validated.relative_path,
@@ -808,11 +903,7 @@ pub fn append_note_to_disk(
         .map(ToString::to_string);
 
     let (mut frontmatter, new_body, created) = if validated.absolute_path.is_file() {
-        let existing_bytes =
-            fs::read(&validated.absolute_path).map_err(|error| SecondBrainError::Io {
-                path: validated.absolute_path.clone(),
-                source: error,
-            })?;
+        let existing_bytes = read_bounded_note_bytes(&validated.absolute_path)?;
         let parsed = parse_markdown_note(
             &existing_bytes,
             &fallback_title,
@@ -855,8 +946,9 @@ pub fn append_note_to_disk(
     }
 
     let rendered = render_markdown_note(&frontmatter, &new_body)?;
+    scan_rendered_markdown(&validated.relative_path, &rendered)?;
     let revision = sha256_hex(rendered.as_bytes());
-    atomic_write_file(&validated.absolute_path, rendered.as_bytes())?;
+    write_bounded_note_file(&validated.absolute_path, rendered.as_bytes())?;
 
     Ok(AppendNoteResult {
         path: validated.relative_path,
@@ -941,6 +1033,7 @@ fn parse_atx_heading(line: &str) -> Option<(usize, &str)> {
 fn create_conflict_backup(
     notes_dir: &Path,
     original: &ValidatedNotePath,
+    existing_bytes: &[u8],
     existing_parsed: &ParsedNote,
     updated_by: Option<&str>,
 ) -> Result<String, SecondBrainError> {
@@ -961,8 +1054,14 @@ fn create_conflict_backup(
     if backup_frontmatter.title.is_none() {
         backup_frontmatter.title = Some(existing_parsed.title.clone());
     }
-    let rendered_backup = render_markdown_note(&backup_frontmatter, &existing_parsed.body)?;
-    atomic_write_file(&validated_backup.absolute_path, rendered_backup.as_bytes())?;
+    match render_markdown_note(&backup_frontmatter, &existing_parsed.body) {
+        Ok(rendered_backup) => {
+            write_bounded_note_file(&validated_backup.absolute_path, rendered_backup.as_bytes())?;
+        }
+        Err(_) => {
+            write_bounded_note_file(&validated_backup.absolute_path, existing_bytes)?;
+        }
+    }
 
     Ok(validated_backup.relative_path)
 }
@@ -1029,25 +1128,47 @@ pub fn title_fallback_from_path(relative_path: &str) -> String {
         .to_string()
 }
 
+fn scan_rendered_markdown(relative_path: &str, rendered: &str) -> Result<(), SecondBrainError> {
+    let mut findings = scan_filename(relative_path);
+    findings.extend(scan_text(
+        rendered,
+        ScanOptions {
+            allow_inline_override: false,
+        },
+    ));
+    if !findings.is_empty() {
+        return Err(SecondBrainError::SecretDetected { findings });
+    }
+    Ok(())
+}
+
 pub fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondBrainError> {
     let Some(parent_dir) = target_path.parent() else {
         return Err(SecondBrainError::InvalidPath(
             target_path.display().to_string(),
         ));
     };
-    fs::create_dir_all(parent_dir).map_err(|error| SecondBrainError::Io {
-        path: parent_dir.to_path_buf(),
-        source: error,
-    })?;
+    if let Ok(existing_metadata) = fs::symlink_metadata(target_path)
+        && existing_metadata.file_type().is_symlink()
+    {
+        return Err(SecondBrainError::PathOutsideNotesDir(
+            target_path.display().to_string(),
+        ));
+    }
+    create_private_dir_all(parent_dir)?;
 
     let temp_name = format!(".sb-tmp-{}", Uuid::new_v4().simple());
     let temp_path = parent_dir.join(temp_name);
 
     let write_result = (|| -> std::io::Result<()> {
-        let mut temp_file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)?;
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut temp_file = options.open(&temp_path)?;
         temp_file.write_all(bytes)?;
         temp_file.sync_all()?;
         Ok(())
@@ -1143,8 +1264,7 @@ pub fn slugify_title(title: &str) -> String {
         return "untitled".to_string();
     }
 
-    let upper = trimmed.to_ascii_uppercase();
-    if WINDOWS_RESERVED_NAMES.contains(&upper.as_str()) {
+    if is_windows_reserved_stem(&trimmed) {
         format!("note-{trimmed}")
     } else {
         trimmed
@@ -1189,6 +1309,7 @@ pub fn create_note_on_disk(
         format!("{scope_prefix}/{clean_folder}/{base_slug}.md")
     };
     validate_note_path(notes_dir, &first_candidate)?;
+    ensure_note_size_within_limit(request.content.len() as u64)?;
     scan_write_inputs(
         &first_candidate,
         trimmed_title,
@@ -1212,6 +1333,7 @@ pub fn create_note_on_disk(
         extra: BTreeMap::new(),
     };
     let rendered = render_markdown_note(&frontmatter, &request.content)?;
+    scan_rendered_markdown(&first_candidate, &rendered)?;
     let revision = sha256_hex(rendered.as_bytes());
 
     for attempt in 1u32..=10_000 {
@@ -1230,7 +1352,7 @@ pub fn create_note_on_disk(
         if validated.absolute_path.exists() {
             continue;
         }
-        atomic_write_file(&validated.absolute_path, rendered.as_bytes())?;
+        write_bounded_note_file(&validated.absolute_path, rendered.as_bytes())?;
         return Ok(CreateNoteResult {
             path: validated.relative_path,
             title: trimmed_title.to_string(),
@@ -1289,10 +1411,7 @@ pub fn move_note_on_disk(
         if !source.absolute_path.is_file() {
             return Err(SecondBrainError::NoteNotFound(source.relative_path));
         }
-        let bytes = fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
-            path: source.absolute_path.clone(),
-            source: error,
-        })?;
+        let bytes = read_bounded_note_bytes(&source.absolute_path)?;
         return Ok(MoveNoteResult {
             source_path: source.relative_path.clone(),
             destination_path: source.relative_path,
@@ -1322,11 +1441,7 @@ pub fn move_note_on_disk(
             continue;
         }
 
-        let source_bytes =
-            fs::read(&source.absolute_path).map_err(|error| SecondBrainError::Io {
-                path: source.absolute_path.clone(),
-                source: error,
-            })?;
+        let source_bytes = read_bounded_note_bytes(&source.absolute_path)?;
         let fallback_title = title_fallback_from_path(&source.relative_path);
         let parsed =
             parse_markdown_note(&source_bytes, &fallback_title, source.project.as_deref())?;
@@ -1347,10 +1462,11 @@ pub fn move_note_on_disk(
         }
 
         let rendered = render_markdown_note(&updated_frontmatter, &parsed.body)?;
+        scan_rendered_markdown(&candidate.relative_path, &rendered)?;
         let revision = sha256_hex(rendered.as_bytes());
 
         // Write destination atomically before deleting source so a failure mid-move never loses text.
-        atomic_write_file(&candidate.absolute_path, rendered.as_bytes())?;
+        write_bounded_note_file(&candidate.absolute_path, rendered.as_bytes())?;
         fs::remove_file(&source.absolute_path).map_err(|error| SecondBrainError::Io {
             path: source.absolute_path.clone(),
             source: error,
@@ -1418,7 +1534,7 @@ pub fn list_conflict_notes(notes_dir: &Path) -> Result<Vec<ConflictNote>, Second
         let Ok(validated) = validate_note_path(&canonical_notes, &relative_str) else {
             continue;
         };
-        let Ok(bytes) = fs::read(&validated.absolute_path) else {
+        let Ok(bytes) = read_bounded_note_bytes(&validated.absolute_path) else {
             continue;
         };
         let fallback_title = title_fallback_from_path(&validated.relative_path);
@@ -1460,6 +1576,8 @@ mod tests {
             "other/notes/test.md",
             "projects/InvalidSlug/note.md",
             "shared/CON.md",
+            "shared/COM\u{00b9}.md",
+            "shared/LPT\u{00b3}.txt.md",
         ];
 
         for invalid in invalid_paths {
@@ -1474,6 +1592,24 @@ mod tests {
         assert_eq!(valid.relative_path, "projects/demo-app/notes/arch.md");
         assert_eq!(valid.project.as_deref(), Some("demo-app"));
         assert_eq!(valid.folder, "notes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_inside_notes_dir_even_to_targets_inside_or_outside_root() {
+        let root = TempDir::new().expect("temp root");
+        let notes_dir = ensure_notes_layout(root.path()).expect("notes layout");
+        let outside_file = root.path().join("outside.md");
+        fs::write(&outside_file, "---\ntitle: Outside\n---\nSecret outside.\n")
+            .expect("write outside");
+
+        let shared_notes_dir = notes_dir.join("shared").join("notes");
+        fs::create_dir_all(&shared_notes_dir).expect("create shared/notes");
+        let symlink_note = shared_notes_dir.join("linked.md");
+        std::os::unix::fs::symlink(&outside_file, &symlink_note).expect("create symlink");
+
+        assert!(validate_note_path(&notes_dir, "shared/notes/linked.md").is_err());
+        assert!(read_note_from_disk(&notes_dir, "shared/notes/linked.md", None).is_err());
     }
 
     #[test]
@@ -1500,5 +1636,98 @@ mod tests {
 
         let added = append_markdown_section(&merged, Some("Followups"), "- Check benchmarks");
         assert!(added.contains("## Followups\n\n- Check benchmarks"));
+    }
+
+    #[test]
+    fn append_and_write_enforce_note_size_limit_before_persisting_and_keep_existing_note_readable()
+    {
+        let root = TempDir::new().expect("temp root");
+        let notes_dir = ensure_notes_layout(root.path()).expect("notes layout");
+        let locks = PathLockManager::new(root.path().join(".locks")).expect("locks");
+
+        let near_limit_body = "a".repeat(MAX_NOTE_BYTES as usize - 512);
+        let initial = write_note_to_disk(
+            &notes_dir,
+            &locks,
+            &WriteNoteRequest {
+                path: "shared/notes/near-limit.md".to_string(),
+                title: "Near Limit".to_string(),
+                tags: vec![],
+                content: near_limit_body,
+                project: None,
+                expected_revision: None,
+                updated_by: Some("tester".to_string()),
+                active_project: None,
+            },
+        )
+        .expect("initial near-limit write must succeed");
+        let initial_revision = match initial {
+            WriteNoteResult::Written { revision, .. } => revision,
+            other => panic!("expected Written, got {other:?}"),
+        };
+
+        // Appending enough bytes to cross MAX_NOTE_BYTES must fail before persisting.
+        let overflow_append = append_note_to_disk(
+            &notes_dir,
+            &locks,
+            &AppendNoteRequest {
+                path: "shared/notes/near-limit.md".to_string(),
+                content: "b".repeat(2048),
+                heading: None,
+                project: None,
+                updated_by: Some("tester".to_string()),
+                active_project: None,
+            },
+        );
+        assert!(
+            matches!(overflow_append, Err(SecondBrainError::InvalidArguments(_))),
+            "expected InvalidArguments on oversized append, got {overflow_append:?}"
+        );
+
+        // Existing note must remain untouched, readable, and have zero orphaned conflict backups.
+        let intact = read_note_from_disk(&notes_dir, "shared/notes/near-limit.md", Some(32))
+            .expect("existing note must stay readable after rejected append");
+        assert_eq!(intact.revision, initial_revision);
+
+        // Oversized overwrite without expected_revision must fail without creating a conflict backup.
+        let overflow_write = write_note_to_disk(
+            &notes_dir,
+            &locks,
+            &WriteNoteRequest {
+                path: "shared/notes/near-limit.md".to_string(),
+                title: "Too Large".to_string(),
+                tags: vec![],
+                content: "c".repeat(MAX_NOTE_BYTES as usize),
+                project: None,
+                expected_revision: None,
+                updated_by: Some("tester".to_string()),
+                active_project: None,
+            },
+        );
+        assert!(matches!(
+            overflow_write,
+            Err(SecondBrainError::InvalidArguments(_))
+        ));
+        assert!(
+            list_conflict_notes(&notes_dir)
+                .expect("list conflicts")
+                .is_empty(),
+            "rejected oversized write must not leave behind a conflict backup"
+        );
+
+        // Subsequent valid append and shrink write still succeed cleanly.
+        append_note_to_disk(
+            &notes_dir,
+            &locks,
+            &AppendNoteRequest {
+                path: "shared/notes/near-limit.md".to_string(),
+                content: "small tail".to_string(),
+                heading: None,
+                project: None,
+                updated_by: Some("tester".to_string()),
+                active_project: None,
+            },
+        )
+        .expect("small append within limit must still succeed");
     }
 }

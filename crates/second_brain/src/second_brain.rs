@@ -43,8 +43,7 @@ pub use workspace_project::{WorkspaceProject, slugify};
 use project::resolve_project_for_workspace;
 use storage::{
     PathLockManager, append_note_to_disk, create_note_on_disk, ensure_notes_layout,
-    list_conflict_notes, move_note_on_disk, parse_markdown_note, read_note_from_disk,
-    write_note_to_disk,
+    list_conflict_notes, move_note_on_disk, read_note_from_disk, write_note_to_disk,
 };
 
 #[derive(Debug, Error)]
@@ -447,11 +446,10 @@ pub fn start_git_sync(
 }
 
 fn read_project_summary(notes_dir: &Path, slug: &str) -> Option<String> {
-    let summary_path = notes_dir.join("projects").join(slug).join("project.md");
-    let bytes = fs::read(&summary_path).ok()?;
-    let parsed = parse_markdown_note(&bytes, slug, Some(slug)).ok()?;
-    let summary_lines: Vec<&str> = parsed
-        .body
+    let relative_path = format!("projects/{slug}/project.md");
+    let document = read_note_from_disk(notes_dir, &relative_path, Some(1000)).ok()?;
+    let summary_lines: Vec<&str> = document
+        .content
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())

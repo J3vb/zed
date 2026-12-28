@@ -114,15 +114,111 @@ pub fn validate_project_slug(slug: &str) -> Result<(), SecondBrainError> {
     Ok(())
 }
 
-pub fn load_projects_registry(root_dir: &Path) -> Result<ProjectsRegistryFile, SecondBrainError> {
-    let registry_path = root_dir.join("_meta").join("projects.yaml");
-    if !registry_path.exists() {
-        return Ok(ProjectsRegistryFile::default());
+pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
+
+fn is_verbatim_local_drive_text(bytes: &[u8]) -> bool {
+    let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
+    bytes.len() >= 6
+        && is_separator(bytes[0])
+        && is_separator(bytes[1])
+        && bytes[2] == b'?'
+        && is_separator(bytes[3])
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes.len() == 6 || is_separator(bytes[6]))
+}
+
+pub(crate) fn is_unc_path(path: &Path) -> bool {
+    if path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Prefix(prefix)
+                if matches!(
+                    prefix.kind(),
+                    std::path::Prefix::UNC(..)
+                        | std::path::Prefix::VerbatimUNC(..)
+                        | std::path::Prefix::DeviceNS(..)
+                )
+        )
+    }) {
+        return true;
     }
-    let content = fs::read_to_string(&registry_path).map_err(|error| SecondBrainError::Io {
-        path: registry_path.clone(),
-        source: error,
+
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
+    if bytes.len() >= 2 && is_separator(bytes[0]) && is_separator(bytes[1]) {
+        return !is_verbatim_local_drive_text(bytes);
+    }
+
+    false
+}
+
+fn read_regular_text_bounded(path: &Path) -> Result<Option<String>, SecondBrainError> {
+    use std::io::Read as _;
+
+    if is_unc_path(path) {
+        return Ok(None);
+    }
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(SecondBrainError::Io {
+                path: path.to_path_buf(),
+                source: error,
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Ok(None);
+    }
+    if metadata.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(SecondBrainError::InvalidConfig(format!(
+            "Configuration file exceeds {} KiB: {}",
+            MAX_CONFIG_FILE_BYTES / 1024,
+            path.display()
+        )));
+    }
+    let file = fs::File::open(path).map_err(|source| SecondBrainError::Io {
+        path: path.to_path_buf(),
+        source,
     })?;
+    let mut content = String::new();
+    file.take(MAX_CONFIG_FILE_BYTES + 1)
+        .read_to_string(&mut content)
+        .map_err(|source| SecondBrainError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+        return Err(SecondBrainError::InvalidConfig(format!(
+            "Configuration file exceeds {} KiB: {}",
+            MAX_CONFIG_FILE_BYTES / 1024,
+            path.display()
+        )));
+    }
+    Ok(Some(content))
+}
+
+pub fn load_projects_registry(root_dir: &Path) -> Result<ProjectsRegistryFile, SecondBrainError> {
+    let meta_dir = root_dir.join("_meta");
+    if let Ok(meta_metadata) = fs::symlink_metadata(&meta_dir)
+        && meta_metadata.file_type().is_symlink()
+    {
+        return Err(SecondBrainError::PathOutsideNotesDir("_meta".to_string()));
+    }
+    let registry_path = meta_dir.join("projects.yaml");
+    if let Ok(registry_metadata) = fs::symlink_metadata(&registry_path)
+        && registry_metadata.file_type().is_symlink()
+    {
+        return Err(SecondBrainError::PathOutsideNotesDir(
+            "_meta/projects.yaml".to_string(),
+        ));
+    }
+    let Some(content) = read_regular_text_bounded(&registry_path)? else {
+        return Ok(ProjectsRegistryFile::default());
+    };
     let parsed: ProjectsRegistryFile =
         serde_yaml::from_str(&content).map_err(|error| SecondBrainError::RegistryParse {
             path: registry_path,
@@ -199,26 +295,26 @@ pub fn normalize_git_remote(raw_url: &str) -> Option<String> {
 pub fn detect_git_remotes(
     workspace_dir: &Path,
 ) -> Result<Vec<DetectedGitRemote>, SecondBrainError> {
+    if is_unc_path(workspace_dir) {
+        return Ok(Vec::new());
+    }
     let Some((git_dir, common_dir)) = find_git_dirs(workspace_dir)? else {
         return Ok(Vec::new());
     };
 
     let mut config_paths = Vec::new();
     let common_config = common_dir.join("config");
-    if common_config.is_file() {
-        config_paths.push(common_config);
-    }
+    config_paths.push(common_config.clone());
     let local_config = git_dir.join("config");
-    if local_config != common_dir.join("config") && local_config.is_file() {
+    if local_config != common_config {
         config_paths.push(local_config);
     }
 
     let mut remotes_by_name: BTreeMap<String, String> = BTreeMap::new();
     for config_path in config_paths {
-        let content = fs::read_to_string(&config_path).map_err(|error| SecondBrainError::Io {
-            path: config_path,
-            source: error,
-        })?;
+        let Some(content) = read_regular_text_bounded(&config_path)? else {
+            continue;
+        };
         for (name, url) in parse_git_config_remotes(&content) {
             if let Some(normalized) = normalize_git_remote(&url) {
                 remotes_by_name.insert(name, normalized);
@@ -251,27 +347,40 @@ fn find_git_dirs(start_dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, SecondB
     };
 
     while let Some(directory) = current {
-        let dot_git = directory.join(".git");
-        if dot_git.is_dir() {
-            return Ok(Some((dot_git.clone(), dot_git)));
+        if is_unc_path(&directory) {
+            return Ok(None);
         }
-        if dot_git.is_file() {
-            let content = fs::read_to_string(&dot_git).map_err(|error| SecondBrainError::Io {
-                path: dot_git.clone(),
-                source: error,
-            })?;
-            if let Some(git_dir_value) = content
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        let dot_git = directory.join(".git");
+        if let Ok(metadata) = fs::symlink_metadata(&dot_git) {
+            if metadata.file_type().is_symlink() {
+                return Ok(None);
+            }
+            if metadata.file_type().is_dir() {
+                return Ok(Some((dot_git.clone(), dot_git)));
+            }
+            if metadata.file_type().is_file()
+                && let Some(content) = read_regular_text_bounded(&dot_git)?
+                && let Some(git_dir_value) = content
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("gitdir:"))
             {
                 let raw_git_dir = PathBuf::from(git_dir_value.trim());
+                if is_unc_path(&raw_git_dir) {
+                    return Ok(None);
+                }
                 let resolved_git_dir = if raw_git_dir.is_absolute() {
                     raw_git_dir
                 } else {
                     directory.join(raw_git_dir)
                 };
+                if is_unc_path(&resolved_git_dir) {
+                    return Ok(None);
+                }
 
                 let common_dir = resolve_worktree_common_dir(&resolved_git_dir)?;
+                if is_unc_path(&common_dir) {
+                    return Ok(None);
+                }
                 return Ok(Some((resolved_git_dir, common_dir)));
             }
         }
@@ -283,18 +392,17 @@ fn find_git_dirs(start_dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, SecondB
 
 fn resolve_worktree_common_dir(git_dir: &Path) -> Result<PathBuf, SecondBrainError> {
     let commondir_file = git_dir.join("commondir");
-    if !commondir_file.is_file() {
+    let Some(content) = read_regular_text_bounded(&commondir_file)? else {
         return Ok(git_dir.to_path_buf());
-    }
-    let content = fs::read_to_string(&commondir_file).map_err(|error| SecondBrainError::Io {
-        path: commondir_file,
-        source: error,
-    })?;
+    };
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Ok(git_dir.to_path_buf());
     }
     let relative_or_abs = PathBuf::from(trimmed);
+    if is_unc_path(&relative_or_abs) {
+        return Ok(git_dir.to_path_buf());
+    }
     if relative_or_abs.is_absolute() {
         Ok(relative_or_abs)
     } else {
@@ -431,6 +539,9 @@ fn match_local_override(
 }
 
 fn read_workspace_marker_file(workspace_dir: &Path) -> Result<Option<String>, SecondBrainError> {
+    if is_unc_path(workspace_dir) {
+        return Ok(None);
+    }
     let mut current = if workspace_dir.is_file() {
         workspace_dir.parent().map(Path::to_path_buf)
     } else {
@@ -438,13 +549,11 @@ fn read_workspace_marker_file(workspace_dir: &Path) -> Result<Option<String>, Se
     };
 
     while let Some(directory) = current {
+        if is_unc_path(&directory) {
+            return Ok(None);
+        }
         let marker_path = directory.join(".second-brain.json");
-        if marker_path.is_file() {
-            let content =
-                fs::read_to_string(&marker_path).map_err(|error| SecondBrainError::Io {
-                    path: marker_path.clone(),
-                    source: error,
-                })?;
+        if let Some(content) = read_regular_text_bounded(&marker_path)? {
             let parsed: WorkspaceMarkerFile = serde_json::from_str(&content).map_err(|error| {
                 SecondBrainError::RegistryParse {
                     path: marker_path,
@@ -550,5 +659,42 @@ mod tests {
         assert!(validate_project_slug("../escape").is_err());
         assert!(validate_project_slug("UpperCase").is_err());
         assert!(validate_project_slug("").is_err());
+    }
+
+    #[test]
+    fn distinguishes_extended_local_windows_drive_paths_from_unc_paths() {
+        for local_path in [
+            "/home/user/projects/example",
+            r"C:\projects\example",
+            r"\\?\C:\projects\example",
+            r"\\?\d:\workspace\repo",
+            r"\\?\C:",
+            "//?/C:/projects/example",
+        ] {
+            assert!(
+                !is_unc_path(Path::new(local_path)),
+                "expected local path to be allowed: {local_path}"
+            );
+        }
+
+        for unc_or_device_path in [
+            r"\\attacker.example\share\repo",
+            "//attacker.example/share/repo",
+            r"/\attacker.example\share\repo",
+            r"\/attacker.example/share/repo",
+            r"\\\attacker.example\share\repo",
+            "///attacker.example/share/repo",
+            r"\\?\UNC\attacker.example\share\repo",
+            r"\\?\unc\attacker.example\share\repo",
+            "//?/UNC/attacker.example/share/repo",
+            r"\\.\UNC\attacker.example\share\repo",
+            r"\\.\pipe\named-pipe",
+            r"\\?\C:relative_not_drive_root",
+        ] {
+            assert!(
+                is_unc_path(Path::new(unc_or_device_path)),
+                "expected UNC or device path to be rejected: {unc_or_device_path}"
+            );
+        }
     }
 }

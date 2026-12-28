@@ -466,12 +466,30 @@ impl LoadProgress {
     /// `"Loading weights 42%"`: the current stage plus its own progress rounded
     /// to a percentage.
     pub fn progress_label(&self) -> String {
+        let clamped = if self.value.is_finite() {
+            self.value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         format!(
             "{} {}%",
             self.stage_label(),
-            (self.value * 100.0).round() as u32
+            (clamped * 100.0).round() as u32
         )
     }
+}
+
+const MAX_LLAMA_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LLAMA_ERROR_BYTES: u64 = 256 * 1024;
+
+async fn read_bounded_string(body: &mut AsyncBody, max_bytes: u64) -> Result<String> {
+    let mut buffer = Vec::new();
+    body.take(max_bytes + 1).read_to_end(&mut buffer).await?;
+    anyhow::ensure!(
+        buffer.len() as u64 <= max_bytes,
+        "llama.cpp response exceeded maximum allowed size"
+    );
+    Ok(String::from_utf8_lossy(&buffer).into_owned())
 }
 
 impl ModelEvent {
@@ -554,6 +572,7 @@ pub async fn stream_chat_completion(
     let request_builder = http::Request::builder()
         .method(Method::POST)
         .uri(uri)
+        .follow_redirects(http_client::RedirectPolicy::NoFollow)
         .header("Content-Type", "application/json")
         .when_some(api_key, |builder, api_key| {
             builder.header("Authorization", format!("Bearer {api_key}"))
@@ -588,8 +607,7 @@ pub async fn stream_chat_completion(
             })
             .boxed())
     } else {
-        let mut body = String::new();
-        response.body_mut().read_to_string(&mut body).await?;
+        let body = read_bounded_string(response.body_mut(), MAX_LLAMA_ERROR_BYTES).await?;
         anyhow::bail!(
             "Failed to connect to llama.cpp API: {} {}",
             response.status(),
@@ -610,6 +628,7 @@ pub async fn get_models(
     let request = HttpRequest::builder()
         .method(Method::GET)
         .uri(uri)
+        .follow_redirects(http_client::RedirectPolicy::NoFollow)
         .header("Accept", "application/json")
         .when_some(api_key, |builder, api_key| {
             builder.header("Authorization", format!("Bearer {api_key}"))
@@ -618,9 +637,7 @@ pub async fn get_models(
         .body(AsyncBody::default())?;
 
     let mut response = client.send(request).await?;
-
-    let mut body = String::new();
-    response.body_mut().read_to_string(&mut body).await?;
+    let body = read_bounded_string(response.body_mut(), MAX_LLAMA_JSON_BYTES).await?;
 
     anyhow::ensure!(
         response.status().is_success(),
@@ -657,6 +674,7 @@ pub async fn get_props(
     let request = HttpRequest::builder()
         .method(Method::GET)
         .uri(uri)
+        .follow_redirects(http_client::RedirectPolicy::NoFollow)
         .header("Accept", "application/json")
         .when_some(api_key, |builder, api_key| {
             builder.header("Authorization", format!("Bearer {api_key}"))
@@ -665,9 +683,7 @@ pub async fn get_props(
         .body(AsyncBody::default())?;
 
     let mut response = client.send(request).await?;
-
-    let mut body = String::new();
-    response.body_mut().read_to_string(&mut body).await?;
+    let body = read_bounded_string(response.body_mut(), MAX_LLAMA_JSON_BYTES).await?;
 
     anyhow::ensure!(
         response.status().is_success(),
@@ -720,6 +736,7 @@ pub async fn run_model_action(
     let request = HttpRequest::builder()
         .method(method)
         .uri(uri)
+        .follow_redirects(http_client::RedirectPolicy::NoFollow)
         .header("Content-Type", "application/json")
         .when_some(api_key, |builder, api_key| {
             builder.header("Authorization", format!("Bearer {api_key}"))
@@ -728,8 +745,7 @@ pub async fn run_model_action(
         .body(body)?;
 
     let mut response = client.send(request).await?;
-    let mut body = String::new();
-    response.body_mut().read_to_string(&mut body).await?;
+    let body = read_bounded_string(response.body_mut(), MAX_LLAMA_ERROR_BYTES).await?;
     if response.status().is_success() {
         return Ok(());
     }
@@ -755,6 +771,7 @@ pub async fn stream_model_events(
     let request = HttpRequest::builder()
         .method(Method::GET)
         .uri(uri)
+        .follow_redirects(http_client::RedirectPolicy::NoFollow)
         .header("Accept", "text/event-stream")
         .when_some(api_key, |builder, api_key| {
             builder.header("Authorization", format!("Bearer {api_key}"))
@@ -764,8 +781,7 @@ pub async fn stream_model_events(
 
     let mut response = client.send(request).await?;
     if !response.status().is_success() {
-        let mut body = String::new();
-        response.body_mut().read_to_string(&mut body).await?;
+        let body = read_bounded_string(response.body_mut(), MAX_LLAMA_ERROR_BYTES).await?;
         anyhow::bail!(
             "Failed to open llama.cpp model event stream: {} {}",
             response.status(),

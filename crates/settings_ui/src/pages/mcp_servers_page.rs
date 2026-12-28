@@ -593,24 +593,34 @@ pub(crate) fn render_add_server_popover(
                     })
                     .separator()
                     .entry("Install from Extensions", None, {
-                        move |_window, cx| {
-                            if let Some(original_window) = original_window.as_ref() {
-                                cx.activate(true);
-                                original_window
-                                    .update(cx, |_, window, cx| {
-                                        window.activate_window();
-                                        window.dispatch_action(
-                                            zed_actions::Extensions {
-                                                category_filter: Some(
-                                                    ExtensionCategoryFilter::ContextServers,
-                                                ),
-                                                id: None,
-                                            }
-                                            .boxed_clone(),
-                                            cx,
-                                        );
+                        let settings_window = settings_window.clone();
+                        move |window, cx| {
+                            if let Some(original_window) = original_window {
+                                settings_window
+                                    .update(cx, |this, cx| {
+                                        if this.embedded_in.is_some() {
+                                            this.close(window, cx);
+                                        }
                                     })
                                     .log_err();
+                                window.defer(cx, move |_window, cx| {
+                                    cx.activate(true);
+                                    original_window
+                                        .update(cx, |_, window, cx| {
+                                            window.activate_window();
+                                            window.dispatch_action(
+                                                zed_actions::Extensions {
+                                                    category_filter: Some(
+                                                        ExtensionCategoryFilter::ContextServers,
+                                                    ),
+                                                    id: None,
+                                                }
+                                                .boxed_clone(),
+                                                cx,
+                                            );
+                                        })
+                                        .log_err();
+                                });
                             }
                         }
                     })

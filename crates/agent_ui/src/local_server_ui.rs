@@ -1,13 +1,13 @@
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-use gpui::{ClipboardItem, Entity, PathPromptOptions, TaskExt as _};
+use gpui::{ClipboardItem, Entity, PathPromptOptions};
 use language_models::provider::llama_cpp::LlamaCppLanguageModelProvider;
 use settings::{LlamaCppServerSettingsContent, SettingsStore};
 use ui::{Banner, Indicator, ProgressBar, Switch, SwitchColor, TintColor, ToggleState, prelude::*};
 use ui_input::InputField;
 use url::Url;
 
-use crate::local_engine::{ProgramSource, is_program_path, port_of};
+use crate::local_engine::{ProgramSource, generate_api_key, is_program_path, port_of};
 use crate::local_engine_install::InstallProgress;
 use crate::local_models::{EngineState, LocalModelStore, ModelState, update_llama_cpp_settings};
 
@@ -103,13 +103,24 @@ impl LocalServerSettings {
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
-            let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
-                return Ok(());
-            };
-            this.update(cx, |this, cx| this.save_path(path, folder, save, cx))
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    this.update(cx, |this, cx| this.save_path(path, folder, save, cx))
+                        .ok();
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => {
+                this.update(cx, |this, cx| this.fail(format!("{error:#}"), cx))
+                    .ok();
+            }
+            Err(error) => {
+                this.update(cx, |this, cx| this.fail(format!("{error:#}"), cx))
+                    .ok();
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     }
 
     fn save_path(
@@ -138,27 +149,47 @@ impl LocalServerSettings {
             .update(cx, |editor, cx| editor.clear(window, cx));
         self.edits_key = false;
         self.shows_key = false;
-        self.store
-            .update(cx, |store, cx| store.set_api_key(api_key, cx))
-            .detach_and_log_err(cx);
+        let stored = self
+            .store
+            .update(cx, |store, cx| store.set_api_key(api_key, cx));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = stored.await {
+                this.update(cx, |this, cx| {
+                    this.fail(format!("Couldn't store the API key: {error:#}"), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     pub fn set_allow_network(&mut self, allow: bool, cx: &mut Context<Self>) {
-        let has_key = self.store.read(cx).api_key().is_some();
+        let has_key = self
+            .store
+            .read(cx)
+            .api_key()
+            .is_some_and(|key| !key.trim().is_empty());
         let stored = (allow && !has_key).then(|| {
             self.store
-                .update(cx, |store, cx| store.set_api_key(generate_key(), cx))
+                .update(cx, |store, cx| store.set_api_key(generate_api_key(), cx))
         });
         cx.spawn(async move |this, cx| {
-            if let Some(stored) = stored {
-                stored.await?;
+            if let Some(stored) = stored
+                && let Err(error) = stored.await
+            {
+                this.update(cx, |this, cx| {
+                    this.fail(format!("Couldn't store the API key: {error:#}"), cx)
+                })
+                .ok();
+                return;
             }
             this.update(cx, |this, cx| {
                 this.update_server(cx, move |server| server.allow_network = Some(allow))
             })
+            .ok();
         })
-        .detach_and_log_err(cx);
+        .detach();
     }
 
     fn save_port(&mut self, cx: &mut Context<Self>) {
@@ -392,7 +423,7 @@ impl LocalServerSettings {
                     Button::new("generate-local-server-key", "Generate")
                         .style(ButtonStyle::Outlined)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_key(generate_key(), window, cx)
+                            this.save_key(generate_api_key(), window, cx)
                         })),
                 )
                 .child(
@@ -528,7 +559,7 @@ impl LocalServerSettings {
             ))
             .child(row(
                 "Allow other PCs",
-                "Only on your network, and only with the key.",
+                "Requires the key over unencrypted HTTP — enable only on a trusted private network.",
                 Switch::new("allow-other-pcs", ToggleState::from(server.allow_network))
                     .color(SwitchColor::Accent)
                     .aria_label("Allow other PCs")
@@ -681,14 +712,6 @@ fn server_address(text: &str) -> Option<String> {
     Some(url.origin().ascii_serialization())
 }
 
-fn generate_key() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 fn copy_button(id: &'static str, text: String) -> Button {
     Button::new(id, "Copy")
         .style(ButtonStyle::Outlined)
@@ -839,8 +862,8 @@ mod tests {
 
     #[test]
     fn generated_keys_are_long_and_differ() {
-        assert_eq!(generate_key().len(), 64);
-        assert_ne!(generate_key(), generate_key());
+        assert_eq!(generate_api_key().len(), 64);
+        assert_ne!(generate_api_key(), generate_api_key());
     }
 
     #[test]

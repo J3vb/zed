@@ -1144,16 +1144,7 @@ fn tag_of(model: &str) -> Option<&str> {
 }
 
 fn is_hub_repository(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(user, repository)| {
-        !user.is_empty()
-            && !repository.is_empty()
-            && !repository.ends_with(".gguf")
-            && name.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.')
-            })
-            && !repository.contains('/')
-            && !user.starts_with('.')
-    })
+    crate::local_models::is_hub_repository(name)
 }
 
 fn display_name(repository: &str) -> String {

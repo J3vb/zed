@@ -143,6 +143,15 @@ impl NewThreadPage {
             .collect()
     }
 
+    fn native_target() -> ThreadTarget {
+        ThreadTarget {
+            agent: Agent::NativeAgent,
+            model: None,
+            name: Agent::NativeAgent.label(),
+            icon: ThreadTargetIcon::Named(IconName::ZedAgent),
+        }
+    }
+
     fn selected_target(
         &self,
         workspace: &Workspace,
@@ -158,8 +167,9 @@ impl NewThreadPage {
         agents
             .iter()
             .find(|target| Some(&target.agent) == last_used_agent.as_ref())
-            .unwrap_or(&agents[0])
-            .clone()
+            .or_else(|| agents.first())
+            .cloned()
+            .unwrap_or_else(Self::native_target)
     }
 
     #[cfg(test)]

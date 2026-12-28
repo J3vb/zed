@@ -342,6 +342,7 @@ async fn test_move_note_between_project_and_shared(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[allow(clippy::disallowed_methods)]
 async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx).await;
     let bare = fixture.directory.path().join("remote.git");
