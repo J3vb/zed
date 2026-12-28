@@ -15,8 +15,8 @@ use gpui::{
     AnyView, App, Context, Entity, EntityId, EventEmitter, FocusHandle, ManagedView, Pixels,
     Subscription, Task, TaskExt, WeakEntity, Window, WindowId, actions, px,
 };
+use project::DisableAiSettings;
 pub use project::ProjectGroupKey;
-use project::{DisableAiSettings, Project};
 use settings::Settings;
 pub use settings::SidebarSide;
 use std::cell::Cell;

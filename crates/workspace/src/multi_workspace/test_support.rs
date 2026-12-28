@@ -1,12 +1,11 @@
 use super::*;
+use project::Project;
 
 impl MultiWorkspace {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn test_expand_all_groups(&mut self) {
         self.set_all_groups_expanded(true);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn assert_project_group_key_integrity(&self, cx: &App) -> anyhow::Result<()> {
         let mut retained_ids: collections::HashSet<EntityId> = Default::default();
         for workspace in self
@@ -34,20 +33,17 @@ impl MultiWorkspace {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn set_random_database_id(&mut self, cx: &mut Context<Self>) {
         self.workspace().update(cx, |workspace, _cx| {
             workspace.set_random_database_id();
         });
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn test_new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
         Self::new(workspace, window, cx)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn test_add_workspace(
         &mut self,
         project: Entity<Project>,
@@ -59,7 +55,6 @@ impl MultiWorkspace {
         workspace
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn test_add_project_group(&mut self, group: ProjectGroup) {
         self.project_groups.push(ProjectGroupState {
             key: group.key,
@@ -67,7 +62,6 @@ impl MultiWorkspace {
         });
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn create_test_workspace(
         &mut self,
         window: &mut Window,
