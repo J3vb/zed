@@ -1236,7 +1236,11 @@ mod tests {
         assert!(!is_loopback_host("192.168.1.20:8080"));
 
         assert!(validate_local_cwd_path("/tmp/project").is_ok());
+        assert!(validate_local_cwd_path(r"\\?\C:\projects\example").is_ok());
+        assert!(validate_local_cwd_path(r"\\?\c:\projects\long-path").is_ok());
         assert!(validate_local_cwd_path(r"\\attacker.example\share\repo").is_err());
+        assert!(validate_local_cwd_path(r"\\?\UNC\attacker.example\share\repo").is_err());
+        assert!(validate_local_cwd_path(r"\\.\UNC\attacker.example\share\repo").is_err());
         assert!(validate_local_cwd_path("//attacker.example/share/repo").is_err());
     }
 }

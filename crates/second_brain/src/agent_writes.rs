@@ -422,7 +422,7 @@ impl AgentWrites {
             })?;
         change(entry)?;
         let entry = entry.clone();
-        self.store(&entries)?;
+        self.store(&mut entries)?;
         Ok(entry)
     }
 
@@ -446,7 +446,7 @@ impl AgentWrites {
             }
             keep
         });
-        self.store(&entries)
+        self.store(&mut entries)
     }
 
     // Read from disk every time, because two Zed windows can be separate processes.
@@ -498,10 +498,27 @@ impl AgentWrites {
         })
     }
 
-    fn store(&self, entries: &[AgentWrite]) -> Result<(), SecondBrainError> {
-        let content = serde_json::to_vec_pretty(entries)
-            .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
-        atomic_write_file(&self.log_path, &content)
+    fn store(&self, entries: &mut [AgentWrite]) -> Result<(), SecondBrainError> {
+        loop {
+            let content = serde_json::to_vec_pretty(entries)
+                .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
+            if content.len() as u64 <= MAX_LOG_BYTES {
+                return atomic_write_file(&self.log_path, &content);
+            }
+            // Drop the oldest historical restore snapshot (excluding the newest entry)
+            // before persisting so the log never grows beyond MAX_LOG_BYTES on disk.
+            let last_index = entries.len().saturating_sub(1);
+            if let Some(entry_with_restore) = entries[..last_index]
+                .iter_mut()
+                .find(|item| item.restore.is_some())
+            {
+                entry_with_restore.restore = None;
+                continue;
+            }
+            return Err(SecondBrainError::InvalidConfig(
+                "Agent writes log exceeds maximum supported size".to_string(),
+            ));
+        }
     }
 }
 

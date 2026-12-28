@@ -118,6 +118,11 @@ impl SecondBrain {
                 ));
             }
             Ok(metadata) if metadata.is_file() => {
+                if metadata.len() > crate::project::MAX_CONFIG_FILE_BYTES {
+                    return Err(parse_error(
+                        "projects.yaml exceeds maximum supported size".to_string(),
+                    ));
+                }
                 let content = fs::read_to_string(&path).map_err(|source| SecondBrainError::Io {
                     path: path.clone(),
                     source,
@@ -159,6 +164,11 @@ impl SecondBrain {
 
         let content =
             serde_yaml::to_string(&registry).map_err(|error| parse_error(error.to_string()))?;
+        if content.len() as u64 > crate::project::MAX_CONFIG_FILE_BYTES {
+            return Err(parse_error(
+                "projects.yaml exceeds maximum supported size".to_string(),
+            ));
+        }
         let findings = crate::secrets::scan_text(
             &content,
             crate::secrets::ScanOptions {
