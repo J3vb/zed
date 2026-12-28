@@ -13,7 +13,7 @@ path = "src/watch.rs"
 doctest = true
 
 [dependencies]
-arc-swap.workspace = true
+arc-swap = "1.9.0"
 futures.workspace = true
 parking_lot.workspace = true
 

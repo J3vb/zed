@@ -38,7 +38,7 @@ log.workspace = true
 parking_lot.workspace = true
 paths.workspace = true
 postage.workspace = true
-proxy_handshake = { workspace = true, features = ["tokio"] }
+proxy_handshake = { path = "../proxy_handshake", features = ["tokio"] }
 rand.workspace = true
 regex.workspace = true
 release_channel.workspace = true

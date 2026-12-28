@@ -11,14 +11,14 @@ workspace = true
 [dependencies]
 annotate-snippets = "0.12.1"
 anyhow.workspace = true
-backtrace.workspace = true
-cargo_metadata.workspace = true
-cargo_toml.workspace = true
+backtrace = "0.3"
+cargo_metadata = "0.23"
+cargo_toml = "0.21"
 clap.workspace = true
-compliance = { workspace = true, features = ["octo-client"] }
+compliance = { path = "../compliance", features = ["octo-client"] }
 crates_io_client.workspace = true
 reqwest_client.workspace = true
-gh-workflow.workspace = true
+gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37f3c0575d379c218a9c455ee67585184e40d43f" }
 guppy = "0.18"
 indoc.workspace = true
 indexmap.workspace = true

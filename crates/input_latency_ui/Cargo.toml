@@ -17,7 +17,7 @@ doctest = false
 chrono.workspace = true
 collections.workspace = true
 gpui = { workspace = true, features = ["profiler"] }
-hdrhistogram.workspace = true
+hdrhistogram = { version = "7", default-features = false }
 serde_json.workspace = true
 sysinfo.workspace = true
 telemetry.workspace = true

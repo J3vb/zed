@@ -16,5 +16,5 @@ test = false
 [dependencies]
 log = { workspace = true, features = ["serde"] }
 rustls.workspace = true
-rustls-platform-verifier.workspace = true
-webpki-roots.workspace = true
+rustls-platform-verifier = "0.7"
+webpki-roots = "1.0.10"

@@ -18,11 +18,8 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
-merman = { workspace = true, features = [
-    "all-diagrams",
-    "layout-cytoscape",
-    "layout-dagre",
-    "svg",
+merman = { version = "=0.12.2", default-features = false, features = [
+    "all-diagrams", "layout-cytoscape", "layout-dagre", "svg",
 ] }
 serde_json.workspace = true
 tracing.workspace = true

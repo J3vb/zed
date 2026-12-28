@@ -22,7 +22,9 @@ db.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
-heed.workspace = true
+heed = { version = "0.21", default-features = false, features = [
+    "read-txn-no-tls", "serde-bincode", "serde-json",
+] }
 log.workspace = true
 paths.workspace = true
 serde.workspace = true

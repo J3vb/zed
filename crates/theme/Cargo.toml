@@ -20,7 +20,7 @@ doctest = false
 anyhow.workspace = true
 collections.workspace = true
 gpui.workspace = true
-syntax_theme.workspace = true
+syntax_theme = { path = "../syntax_theme" }
 palette.workspace = true
 parking_lot.workspace = true
 refineable.workspace = true

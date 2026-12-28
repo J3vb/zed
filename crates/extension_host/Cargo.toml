@@ -35,7 +35,7 @@ language.workspace = true
 log.workspace = true
 lsp.workspace = true
 managed_resources.workspace = true
-moka.workspace = true
+moka = { version = "0.12.10", features = ["sync"] }
 node_runtime.workspace = true
 paths.workspace = true
 project.workspace = true
@@ -54,7 +54,7 @@ tracing.workspace = true
 url.workspace = true
 util.workspace = true
 wasmparser.workspace = true
-wasmtime-wasi.workspace = true
+wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p2"] }
 wasmtime.workspace = true
 ztracing.workspace = true
 

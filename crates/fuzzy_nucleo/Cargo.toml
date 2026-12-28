@@ -14,7 +14,7 @@ doctest = false
 
 [dependencies]
 fuzzy.workspace = true
-nucleo.workspace = true
+nucleo = { package = "nucleo-matcher", version = "0.3" }
 parking_lot = { workspace = true, features = ["arc_lock", "send_guard"] }
 gpui.workspace = true
 gpui_util.workspace = true

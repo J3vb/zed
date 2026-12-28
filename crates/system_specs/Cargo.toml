@@ -19,11 +19,11 @@ default = []
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
-human_bytes.workspace = true
+human_bytes = "0.4.1"
 release_channel.workspace = true
 semver.workspace = true
 serde.workspace = true
 sysinfo.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-pciid-parser.workspace = true
+pciid-parser = "0.8.0"

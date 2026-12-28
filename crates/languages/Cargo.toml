@@ -41,13 +41,13 @@ lsp.workspace = true
 managed_resources.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
-pet-conda.workspace = true
-pet-core.workspace = true
-pet-fs.workspace = true
-pet-poetry.workspace = true
-pet-reporter.workspace = true
-pet-virtualenv.workspace = true
-pet.workspace = true
+pet-conda = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-core = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-fs = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-poetry = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-reporter = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
+pet = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "ecd5ad65a8bc397fcb9181036eb800fbfc9d6a7f" }
 project.workspace = true
 regex.workspace = true
 rope.workspace = true

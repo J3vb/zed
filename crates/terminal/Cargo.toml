@@ -21,7 +21,7 @@ doctest = false
 
 [dependencies]
 async-channel.workspace = true
-alacritty_terminal.workspace = true
+alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 anyhow.workspace = true
 collections.workspace = true
 futures.workspace = true
@@ -43,7 +43,7 @@ thiserror.workspace = true
 url.workspace = true
 util.workspace = true
 urlencoding.workspace = true
-vte.workspace = true
+vte = { version = "0.15.0", features = ["ansi"] }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 

@@ -23,7 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 thiserror.workspace = true
-yawc.workspace = true
+yawc = { version = "0.4", default-features = false }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 async-lock.workspace = true

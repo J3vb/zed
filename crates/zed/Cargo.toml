@@ -62,7 +62,7 @@ required-features = ["visual-tests"]
 
 [dependencies]
 acp_thread.workspace = true
-acp_tools.workspace = true
+acp_tools = { path = "../acp_tools" }
 action_log = { workspace = true, optional = true }
 activity_indicator.workspace = true
 agent-client-protocol.workspace = true
@@ -76,21 +76,21 @@ askpass.workspace = true
 assets.workspace = true
 audio.workspace = true
 auto_update.workspace = true
-auto_update_ui.workspace = true
+auto_update_ui = { path = "../auto_update_ui" }
 breadcrumbs.workspace = true
 call.workspace = true
-call_hierarchy.workspace = true
+call_hierarchy = { path = "../call_hierarchy" }
 channel.workspace = true
 chrono.workspace = true
 clap.workspace = true
-cli.workspace = true
+cli = { path = "../cli", default-features = false }
 client.workspace = true
 clock = { workspace = true, optional = true }
 codestral.workspace = true
 collab_ui.workspace = true
 collections.workspace = true
 command_palette.workspace = true
-component_preview.workspace = true
+component_preview = { path = "../component_preview" }
 copilot.workspace = true
 copilot_chat.workspace = true
 copilot_ui.workspace = true
@@ -101,15 +101,15 @@ debug_adapter_extension.workspace = true
 debugger_tools.workspace = true
 debugger_ui.workspace = true
 dev_container.workspace = true
-diagnostics.workspace = true
+diagnostics = { path = "../diagnostics" }
 editor.workspace = true
-encoding_selector.workspace = true
+encoding_selector = { path = "../encoding_selector" }
 env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
-extensions_ui.workspace = true
+extensions_ui = { path = "../extensions_ui" }
 feature_flags.workspace = true
-feedback.workspace = true
+feedback = { path = "../feedback" }
 file_finder.workspace = true
 fs.workspace = true
 futures.workspace = true
@@ -125,57 +125,58 @@ gpui_platform = { workspace = true, features = [
     "x11",
 ] }
 gpui_tokio.workspace = true
-hang_telemetry.workspace = true
+hang_telemetry = { path = "../hang_telemetry" }
 image = { workspace = true, optional = true }
 itertools.workspace = true
 rayon.workspace = true
 semver.workspace = true
 system_specs.workspace = true
-tabular_data_preview.workspace = true
+tabular_data_preview = { path = "../tabular_data_preview" }
 tempfile = { workspace = true, optional = true }
 
 edit_prediction.workspace = true
 edit_prediction_ui.workspace = true
 http_client.workspace = true
 image_viewer.workspace = true
-input_latency_ui.workspace = true
-inspector_ui.workspace = true
-install_cli.workspace = true
-journal.workspace = true
+input_latency_ui = { path = "../input_latency_ui" }
+inspector_ui = { path = "../inspector_ui" }
+install_cli = { path = "../install_cli" }
+journal = { path = "../journal" }
 json_schema_store.workspace = true
-keymap_editor.workspace = true
+keymap_editor = { path = "../keymap_editor" }
 language.workspace = true
 language_extension.workspace = true
 language_model.workspace = true
 language_models.workspace = true
-language_onboarding.workspace = true
-language_selector.workspace = true
-language_tools.workspace = true
+language_onboarding = { path = "../language_onboarding" }
+language_selector = { path = "../language_selector" }
+language_tools = { path = "../language_tools" }
 languages = { workspace = true, features = ["load-grammars"] }
 left_menu.workspace = true
-line_ending_selector.workspace = true
-lsp_command_selector.workspace = true
+line_ending_selector = { path = "../line_ending_selector" }
+lsp_command_selector = { path = "../lsp_command_selector" }
 log.workspace = true
-lsp_locations.workspace = true
+lsp_locations = { path = "../lsp_locations" }
 managed_resources.workspace = true
 markdown.workspace = true
 markdown_preview.workspace = true
 menu.workspace = true
 migrator.workspace = true
 mimalloc = { version = "0.1", optional = true }
-miniprofiler_ui.workspace = true
+miniprofiler_ui = { path = "../miniprofiler_ui" }
 notifications.workspace = true
-onboarding.workspace = true
+onboarding = { path = "../onboarding" }
 outline.workspace = true
 outline_panel.workspace = true
 parking_lot.workspace = true
 paths.workspace = true
 picker.workspace = true
-profiling.workspace = true
+profiling = "1"
+personal_network_ui.workspace = true
 project.workspace = true
 project_panel.workspace = true
-project_symbols.workspace = true
-project_bookmarks.workspace = true
+project_symbols = { path = "../project_symbols" }
+project_bookmarks = { path = "../project_bookmarks" }
 proto.workspace = true
 recent_projects.workspace = true
 release_channel.workspace = true
@@ -190,30 +191,30 @@ serde.workspace = true
 serde_json.workspace = true
 session.workspace = true
 settings.workspace = true
-settings_profile_selector.workspace = true
+settings_profile_selector = { path = "../settings_profile_selector" }
 settings_ui.workspace = true
-sidebar.workspace = true
+sidebar = { path = "../sidebar" }
 smol.workspace = true
 snippet_provider.workspace = true
-snippets_ui.workspace = true
+snippets_ui = { path = "../snippets_ui" }
 svg_preview.workspace = true
 sysinfo.workspace = true
-tab_switcher.workspace = true
+tab_switcher = { path = "../tab_switcher" }
 tasks_ui.workspace = true
 telemetry.workspace = true
 telemetry_events.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_extension.workspace = true
-theme_selector.workspace = true
+theme_selector = { path = "../theme_selector" }
 theme_settings.workspace = true
 time.workspace = true
 time_format.workspace = true
 title_bar.workspace = true
-toolchain_selector.workspace = true
+toolchain_selector = { path = "../toolchain_selector" }
 tracing.workspace = true
 ui.workspace = true
-ui_prompt.workspace = true
+ui_prompt = { path = "../ui_prompt" }
 url.workspace = true
 urlencoding.workspace = true
 util.workspace = true
@@ -221,21 +222,21 @@ uuid.workspace = true
 vim.workspace = true
 vim_mode_setting.workspace = true
 web_search.workspace = true
-web_search_providers.workspace = true
-which_key.workspace = true
+web_search_providers = { path = "../web_search_providers" }
+which_key = { path = "../which_key" }
 workspace.workspace = true
 zed_actions.workspace = true
 zed_credentials_provider.workspace = true
 zed_env_vars.workspace = true
 zlog.workspace = true
-zlog_settings.workspace = true
+zlog_settings = { path = "../zlog_settings" }
 ztracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { workspace = true, features = ["user"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-etw_tracing.workspace = true
+etw_tracing = { path = "../etw_tracing" }
 windows = { workspace = true, features = ["Win32_System_Console", "Win32_System_Pipes"] }
 
 [build-dependencies]
@@ -246,7 +247,9 @@ sandbox_linux.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui = { workspace = true, features = ["profiler", "wayland", "x11"] }
-ashpd = { workspace = true, features = ["notification"] }
+ashpd = { version = "0.13", default-features = false, features = [
+    "async-io", "inhibit", "open_uri", "file_chooser", "settings", "notification",
+] }
 image.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.build-dependencies]

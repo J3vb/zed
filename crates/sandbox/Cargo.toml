@@ -26,7 +26,7 @@ nix = { workspace = true, features = ["fs", "socket", "uio"] }
 # Builds the in-sandbox seccomp-BPF filter that blocks the untrusted command from
 # creating `AF_UNIX` (and other non-IP) sockets, `io_uring`, `ptrace`, etc. — the
 # syscall-level half of preventing session-IPC-socket sandbox escapes.
-seccompiler.workspace = true
+seccompiler = "0.5"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile.workspace = true
@@ -40,7 +40,7 @@ tempfile.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 base64.workspace = true
 dunce.workspace = true
-flatbuffers.workspace = true
+flatbuffers = "25.12"
 util.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",

@@ -11,7 +11,7 @@ use futures::{
 use gpui::{App, Context, Entity, EventEmitter, Global, Task, prelude::*};
 use second_brain::{
     AgentWrite, AgentWrites, GitSyncConfig, GitSyncCoordinator, NoteWatcher, SecondBrain,
-    SecondBrainConfig, SyncStatus, agent_writes_path, start_git_sync,
+    SecondBrainConfig, SyncStatus, agent_writes_path, sync::GitSyncGate,
 };
 use util::ResultExt as _;
 
@@ -19,6 +19,10 @@ use crate::{
     agent_link::{self, AgentServer},
     note_editor::Draft,
 };
+
+mod folder;
+mod server;
+use folder::check_not_inside_repository;
 
 const FOLDER_KEY: &str = "second_brain_folder";
 const ASK_FIRST_KEY: &str = "second_brain_ask_first";
@@ -61,6 +65,8 @@ pub struct SecondBrainStore {
     opened: Option<SharedTask<OpenedBrain>>,
     server: Option<SharedTask<AgentServer>>,
     sync_status: Option<SyncStatus>,
+    sync_gate: Arc<GitSyncGate>,
+    server_access: Option<Arc<()>>,
     generation: u64,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
     /// Text that was not saved yet, kept while another page is shown.
@@ -98,6 +104,8 @@ impl SecondBrainStore {
             opened: None,
             server: None,
             sync_status: None,
+            sync_gate: Arc::default(),
+            server_access: None,
             generation: 0,
             events_tx,
             draft: None,
@@ -132,10 +140,13 @@ impl SecondBrainStore {
     }
 
     pub fn sync_status(&self) -> Option<&SyncStatus> {
-        self.sync_status.as_ref()
+        self.sync_status.as_ref().filter(|_| !self.server_mode())
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) -> Task<Result<SyncStatus>> {
+        if self.server_mode() {
+            return Task::ready(Err(anyhow!("Git sync is paused in server mode")));
+        }
         let work = self.run(cx, |opened| {
             let sync = opened
                 .sync
@@ -185,6 +196,8 @@ impl SecondBrainStore {
 
     /// Creates the folder when needed, and uses it on this PC from now on.
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
+        // Existing approvals must never follow the user to a different notebook.
+        self.stop_sharing();
         let previous_folder = self.folder.replace(folder.clone());
         let previous_generation = self.generation;
         self.generation = self.generation.wrapping_add(1);
@@ -236,11 +249,14 @@ impl SecondBrainStore {
         let ask_first = self.ask_first;
         let generation = self.generation;
         let events_tx = self.events_tx.clone();
+        let sync_gate = self.sync_gate.clone();
         let opened = cx
             .background_spawn(async move {
-                open_brain(folder, &state_dir, ask_first, generation, events_tx)
-                    .map(Arc::new)
-                    .map_err(Arc::new)
+                open_brain(
+                    folder, &state_dir, ask_first, generation, events_tx, sync_gate,
+                )
+                .map(Arc::new)
+                .map_err(Arc::new)
             })
             .shared();
         self.opened = Some(opened.clone());
@@ -332,6 +348,7 @@ fn open_brain(
     ask_first: bool,
     generation: u64,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
+    sync_gate: Arc<GitSyncGate>,
 ) -> Result<OpenedBrain> {
     let folder = folder.context("no folder for the notes was chosen")?;
     check_not_inside_repository(&folder)?;
@@ -361,7 +378,7 @@ fn open_brain(
     ));
     let sync = if is_git_repository {
         let sync_events_tx = events_tx.clone();
-        match start_git_sync(
+        match GitSyncCoordinator::start_with_gate(
             brain.clone(),
             GitSyncConfig::default(),
             Some(Arc::new(move |status| {
@@ -372,6 +389,7 @@ fn open_brain(
                     })
                     .ok();
             })),
+            sync_gate,
         ) {
             Ok(coordinator) => {
                 events_tx
@@ -417,77 +435,4 @@ fn open_brain(
         sync,
         _watcher: watcher,
     })
-}
-
-fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
-    let mut missing_segments = Vec::new();
-    let mut current = path;
-    while !current.exists() {
-        let Some(name) = current.file_name() else {
-            break;
-        };
-        missing_segments.push(name.to_os_string());
-        let Some(parent) = current.parent() else {
-            break;
-        };
-        current = parent;
-    }
-    let mut resolved = std::fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
-    for segment in missing_segments.into_iter().rev() {
-        resolved.push(segment);
-    }
-    resolved
-}
-
-/// Notes inside the repository of a code project could end up on GitHub with it.
-fn check_not_inside_repository(folder: &Path) -> Result<()> {
-    let resolved = canonicalize_with_missing_tail(folder);
-    if resolved.parent().is_none() {
-        return Err(anyhow!(
-            "cannot use a filesystem root directory as the Second Brain notes folder"
-        ));
-    }
-    let canonical_home = std::fs::canonicalize(paths::home_dir())
-        .unwrap_or_else(|_| paths::home_dir().to_path_buf());
-    if canonical_home == resolved {
-        return Err(anyhow!(
-            "choose a dedicated subfolder inside your home directory for Second Brain notes"
-        ));
-    }
-    let repository = resolved
-        .ancestors()
-        .skip(1)
-        .find(|ancestor| ancestor.join(".git").exists());
-    if let Some(repository) = repository {
-        return Err(anyhow!(
-            "this folder is inside the Git project {}. Choose a folder outside your code projects, \
-             so that your notes are never published with the code",
-            repository.display()
-        ));
-    }
-    if resolved.join(".git").exists()
-        && !resolved.join("notes").is_dir()
-        && !resolved.join("_meta").is_dir()
-    {
-        const CODE_PROJECT_MARKERS: &[&str] = &[
-            "Cargo.toml",
-            "package.json",
-            "pyproject.toml",
-            "go.mod",
-            "pom.xml",
-            "CMakeLists.txt",
-            "src",
-        ];
-        if CODE_PROJECT_MARKERS
-            .iter()
-            .any(|marker| resolved.join(marker).exists())
-        {
-            return Err(anyhow!(
-                "this folder looks like a code repository ({}). Choose a dedicated notes folder \
-                 so your notes are never pushed to a code project's Git remote",
-                resolved.display()
-            ));
-        }
-    }
-    Ok(())
 }

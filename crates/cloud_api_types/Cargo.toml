@@ -15,7 +15,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
-ciborium.workspace = true
+ciborium = "0.2"
 cloud_llm_client.workspace = true
 serde.workspace = true
 serde_json.workspace = true

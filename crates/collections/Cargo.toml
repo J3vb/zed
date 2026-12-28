@@ -18,5 +18,5 @@ test-support = []
 
 [dependencies]
 indexmap.workspace = true
-rustc-hash.workspace = true
+rustc-hash = "2.1.0"
 gpui_util.workspace = true

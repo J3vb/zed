@@ -17,6 +17,6 @@ doctest = false
 default = []
 
 [dependencies]
-aws-smithy-runtime-api.workspace = true
+aws-smithy-runtime-api = { version = "1.22.0", features = ["http-1x", "client"] }
 aws-smithy-types.workspace = true
 http_client.workspace = true

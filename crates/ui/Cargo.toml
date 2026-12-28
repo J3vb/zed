@@ -27,8 +27,8 @@ serde.workspace = true
 smallvec.workspace = true
 strum.workspace = true
 theme.workspace = true
-ui_macros.workspace = true
-web-time.workspace = true
+ui_macros = { path = "../ui_macros" }
+web-time = "1.1.0"
 gpui_util.workspace = true
 
 [dev-dependencies]

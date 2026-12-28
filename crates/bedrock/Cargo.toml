@@ -18,8 +18,12 @@ schemars = ["dep:schemars"]
 
 [dependencies]
 anyhow.workspace = true
-aws-sdk-bedrock.workspace = true
-aws-sdk-bedrockruntime.workspace = true
+aws-sdk-bedrock = { version = "1.169.0", default-features = false, features = [
+    "behavior-version-latest", "rt-tokio",
+] }
+aws-sdk-bedrockruntime = { version = "1.156.0", default-features = false, features = [
+    "behavior-version-latest", "rt-tokio",
+] }
 aws-smithy-types.workspace = true
 futures.workspace = true
 http_client.workspace = true

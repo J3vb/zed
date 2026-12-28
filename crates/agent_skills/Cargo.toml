@@ -23,7 +23,7 @@ gpui.workspace = true
 paths.workspace = true
 proto.workspace = true
 serde.workspace = true
-serde_yaml_ng.workspace = true
+serde_yaml_ng = "0.10"
 url.workspace = true
 util.workspace = true
 

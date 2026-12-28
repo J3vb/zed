@@ -36,7 +36,7 @@ toml = { workspace = true, features = ["display"] }
 tracing.workspace = true
 url.workspace = true
 util.workspace = true
-wasm-encoder.workspace = true
+wasm-encoder = "0.254"
 wasmparser.workspace = true
 which.workspace = true
 ztracing.workspace = true

@@ -18,7 +18,7 @@ dunce.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-tendril.workspace = true
+tendril = "0.5"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -50,11 +50,11 @@ postage = { workspace = true, features = ["futures-traits", "logging", "blocking
 
 [target.'cfg(not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd")))'.dependencies]
 libwebrtc.workspace = true
-livekit.workspace = true
+livekit = { version = "0.7.32", features = ["tokio", "rustls-tls-native-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { workspace = true, features = ["time"] }
-webrtc-sys.workspace = true
+webrtc-sys = "0.3.23"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
 scap.workspace = true
@@ -65,7 +65,7 @@ ui.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { workspace = true, features = ["CFDictionary", "CFNumber"] }
 objc2-core-video = { workspace = true, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn"] }
-coreaudio-rs = { workspace = true, features = ["core_audio"] }
+coreaudio-rs = { version = "0.12", default-features = false, features = ["core_audio"] }
 
 [dev-dependencies]
 collections = { workspace = true, features = ["test-support"] }

@@ -6,9 +6,9 @@ edition.workspace = true
 license = "GPL-3.0-or-later"
 
 [dependencies]
-crash-handler.workspace = true
+crash-handler = "0.8"
 log.workspace = true
-minidumper.workspace = true
+minidumper = "0.11"
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,7 +16,7 @@ system_specs.workspace = true
 zstd.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-async-process.workspace = true
+async-process = "2.5.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

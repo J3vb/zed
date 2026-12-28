@@ -49,7 +49,7 @@ credentials_provider.workspace = true
 dap.workspace = true
 encoding_rs.workspace = true
 extension.workspace = true
-fancy-regex.workspace = true
+fancy-regex = "0.19"
 file_content.workspace = true
 fs.workspace = true
 futures.workspace = true
@@ -104,7 +104,7 @@ url.workspace = true
 usvg.workspace = true
 util.workspace = true
 watch.workspace = true
-wax.workspace = true
+wax = { version = "0.7", default-features = false }
 which.workspace = true
 worktree.workspace = true
 zed_credentials_provider.workspace = true

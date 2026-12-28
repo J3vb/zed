@@ -17,8 +17,8 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-async-dispatcher.workspace = true
-async-task.workspace = true
+async-dispatcher = "0.1"
+async-task = "4.8.0"
 async-tungstenite = { workspace = true, features = ["tokio", "tokio-rustls-manual-roots", "tokio-runtime"] }
 base64.workspace = true
 client.workspace = true
@@ -32,18 +32,20 @@ gpui.workspace = true
 html_to_markdown.workspace = true
 http_client.workspace = true
 image.workspace = true
-jupyter-websocket-client.workspace = true
-jupyter-protocol.workspace = true
+jupyter-websocket-client = "3.0.0"
+jupyter-protocol = "2.0.3"
 language.workspace = true
 log.workspace = true
 markdown.workspace = true
 menu.workspace = true
 multi_buffer.workspace = true
-nbformat.workspace = true
+nbformat = "3.0.0"
 project.workspace = true
 regex.workspace = true
 remote.workspace = true
-jupyter-zmq-client.workspace = true
+jupyter-zmq-client = { version = "3.0.0", default-features = false, features = [
+    "async-dispatcher-runtime", "aws-lc-rs",
+] }
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true

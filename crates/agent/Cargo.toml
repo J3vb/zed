@@ -39,7 +39,7 @@ fs.workspace = true
 futures.workspace = true
 git.workspace = true
 gpui.workspace = true
-handlebars = { workspace = true, features = ["rust-embed"] }
+handlebars = { version = "4.3", features = ["rust-embed"] }
 heck.workspace = true
 html_to_markdown.workspace = true
 http_client.workspace = true
@@ -53,7 +53,7 @@ parking_lot.workspace = true
 paths.workspace = true
 project.workspace = true
 prompt_store.workspace = true
-quick-xml.workspace = true
+quick-xml = "0.41"
 rand.workspace = true
 regex.workspace = true
 sandbox.workspace = true
@@ -64,7 +64,7 @@ settings.workspace = true
 shell_command_parser.workspace = true
 smallvec.workspace = true
 sqlez.workspace = true
-streaming_diff.workspace = true
+streaming_diff = { path = "../streaming_diff" }
 strsim.workspace = true
 task.workspace = true
 telemetry.workspace = true
@@ -92,7 +92,7 @@ db = { workspace = true, "features" = ["test-support"] }
 dunce.workspace = true
 editor = { workspace = true, "features" = ["test-support"] }
 env_logger.workspace = true
-eval_utils.workspace = true
+eval_utils = { path = "../eval_utils" }
 fs = { workspace = true, "features" = ["test-support"] }
 git = { workspace = true, "features" = ["test-support"] }
 gpui = { workspace = true, "features" = ["test-support"] }
