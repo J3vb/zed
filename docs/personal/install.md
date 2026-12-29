@@ -54,8 +54,8 @@ Open in **Zed Personal** links **Local Agents** en klik op **Install llama.cpp**
   - Instellingen: `%APPDATA%\Zed Personal` (de gewone Zed gebruikt `%APPDATA%\Zed`)
   - Gegevens, cache, extensies, logs en `llama.cpp`: `%LOCALAPPDATA%\Zed Personal` (de gewone Zed gebruikt `%LOCALAPPDATA%\Zed`)
   - Het `zed://`-protocol en de gewone `zed`-CLI blijven onaangeraakt voor de gewone Zed.
-- **Geen vervanging door officiële Zed-updates**: automatische update-checks naar `zed.dev` zijn volledig uitgeschakeld en `auto_update_helper.exe` wordt niet meegeleverd. Handmatig controleren op updates toont alleen een melding dat dit een persoonlijke build is.
-- **API-sleutels altijd in Windows Credential Manager**: elke release-build gebruikt onvoorwaardelijk de systeemkluis van Windows (`KeychainCredentialsProvider`) en schrijft nooit sleutels in platte tekst naar `development_credentials` of `settings.json`.
+- **Geen vervanging door officiële Zed-updates of telemetrie**: automatische update-checks en telemetrie naar `zed.dev` zijn uitgeschakeld en `auto_update_helper.exe` wordt niet meegeleverd. Handmatig controleren op updates toont alleen een melding dat dit een persoonlijke build is.
+- **API-sleutels altijd in Windows Credential Manager (ook voor lokale `llama-server`)**: elke release-build gebruikt onvoorwaardelijk de systeemkluis van Windows (`KeychainCredentialsProvider`) en schrijft nooit sleutels in platte tekst naar `development_credentials` of `settings.json`. Wanneer Zed zelf een lokale `llama-server` start, wordt deze zonder browser-WebUI (`--no-webui`) gestart en automatisch voorzien van een willekeurige 256-bit API-sleutel in Windows Credential Manager zodat websites in je browser niet mee kunnen praten op `127.0.0.1`.
 
 ## 5. Updaten en verwijderen
 

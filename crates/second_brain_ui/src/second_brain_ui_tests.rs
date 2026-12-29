@@ -9,6 +9,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::notes_tab::highlight_matches;
 
+mod server;
+
 struct Fixture {
     directory: TempDir,
     workspace: Entity<Workspace>,
@@ -342,17 +344,19 @@ async fn test_move_note_between_project_and_shared(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[allow(clippy::disallowed_methods)]
 async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx).await;
     let bare = fixture.directory.path().join("remote.git");
     let local = fixture.directory.path().join("synced-brain");
 
-    let run_git = |cwd: &Path, args: &[&str]| {
-        let output = util::command::new_std_command("git")
+    let run_git = async |cwd: &Path, args: &[&str]| {
+        let output = util::command::new_command("git")
             .current_dir(cwd)
             .args(args)
             .output()
-            .unwrap();
+            .await
+            .expect("run isolated git");
         assert!(
             output.status.success(),
             "git {:?} failed: {}",
@@ -362,14 +366,15 @@ async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppCon
     };
 
     fs::create_dir_all(&bare).unwrap();
-    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git(&bare, &["init", "--bare", "--initial-branch=main"]).await;
     run_git(
         fixture.directory.path(),
         &["clone", bare.to_str().unwrap(), local.to_str().unwrap()],
-    );
-    run_git(&local, &["config", "user.name", "Test User"]);
-    run_git(&local, &["config", "user.email", "test@example.invalid"]);
-    run_git(&local, &["checkout", "-B", "main"]);
+    )
+    .await;
+    run_git(&local, &["config", "user.name", "Test User"]).await;
+    run_git(&local, &["config", "user.email", "test@example.invalid"]).await;
+    run_git(&local, &["checkout", "-B", "main"]).await;
 
     choose_folder(&local, cx).await.unwrap();
     let page = show_page(&fixture, cx);
@@ -382,11 +387,12 @@ async fn test_git_sync_status_and_sync_now_with_local_remote(cx: &mut TestAppCon
     assert_eq!(status.state, second_brain::SyncState::UpToDate);
     assert!(status.last_synced_at.is_some());
 
-    let log_output = util::command::new_std_command("git")
+    let log_output = util::command::new_command("git")
         .current_dir(&bare)
         .args(["log", "--all", "--stat", "--oneline"])
         .output()
-        .unwrap();
+        .await
+        .expect("run isolated git");
     let log_text = String::from_utf8_lossy(&log_output.stdout);
     assert!(
         log_text.contains("sync-test.md"),

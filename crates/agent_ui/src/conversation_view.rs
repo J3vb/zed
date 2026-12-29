@@ -352,6 +352,18 @@ impl Conversation {
         for request in thread_state.pending_permission_requests() {
             self.add_permission_request(&session_id, &request.id);
         }
+        // A hosted thread can already be waiting for input before its first view opens.
+        for entry in thread_state.entries() {
+            if let AgentThreadEntry::Elicitation(id) = entry
+                && let Some((_, request)) = thread_state.elicitation(id)
+                && matches!(request.status, ElicitationStatus::Pending { .. })
+            {
+                self.elicitation_requests
+                    .entry(session_id.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
 
         let subscription = cx.subscribe(&thread, {
             let session_id = session_id.clone();

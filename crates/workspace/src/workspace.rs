@@ -19,6 +19,7 @@ mod persistence;
 pub mod searchable;
 pub mod security_modal;
 pub mod shared_screen;
+pub mod shutdown;
 pub use shared_screen::SharedScreen;
 pub mod focus_follows_mouse;
 mod status_bar;
@@ -1932,7 +1933,7 @@ impl Workspace {
                 }
 
                 project::Event::Closed => {
-                    window.remove_window();
+                    shutdown::close_disconnected_window(window, cx);
                 }
 
                 project::Event::DeletedEntry(_, entry_id) => {
@@ -3839,11 +3840,9 @@ impl Workspace {
         cx.defer(|cx| {
             cx.windows().iter().find(|window| {
                 window
-                    .update(cx, |_, window, _| {
+                    .update(cx, |_, window, cx| {
                         if window.is_window_active() {
-                            //This can only get called when the window's project connection has been lost
-                            //so we don't need to prompt the user for anything and instead just close the window
-                            window.remove_window();
+                            shutdown::close_disconnected_window(window, cx);
                             true
                         } else {
                             false
@@ -12663,51 +12662,17 @@ pub fn join_in_room_project(
 }
 
 pub fn reload(cx: &mut App) {
-    let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
-    let mut workspace_windows = cx
-        .windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
-        .collect::<Vec<_>>();
-
-    // If multiple windows have unsaved changes, and need a save prompt,
-    // prompt in the active window before switching to a different window.
-    workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-
-    let mut prompt = None;
-    if let (true, Some(window)) = (should_confirm, workspace_windows.first()) {
-        prompt = window
-            .update(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Info,
-                    "Are you sure you want to restart?",
-                    None,
-                    &["Restart", "Cancel"],
-                    cx,
-                )
-            })
-            .ok();
-    }
-
     cx.spawn(async move |cx| {
-        if let Some(prompt) = prompt {
-            let answer = prompt.await?;
-            if answer != 0 {
-                return anyhow::Ok(());
-            }
+        if shutdown::prepare_to_quit(shutdown::Reason::Restart, cx).await {
+            cx.update(|cx| cx.restart());
         }
-
-        if !prepare_windows_to_quit(&workspace_windows, cx).await {
-            return anyhow::Ok(());
-        }
-        cx.update(|cx| cx.restart());
-        anyhow::Ok(())
     })
-    .detach_and_log_err(cx);
+    .detach();
 }
 
 pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
+    reason: shutdown::Reason,
     cx: &mut AsyncApp,
 ) -> bool {
     // If the user cancels any save prompt, then keep the app open.
@@ -12733,6 +12698,9 @@ pub async fn prepare_windows_to_quit(
 
     if cancelled {
         flush_windows_serialization(&prepared_windows, cx).await;
+        if cx.update(|cx| shutdown::has_active_work(reason, cx)) {
+            return false;
+        }
         for window in prepared_windows {
             window
                 .update(cx, |_, window, _cx| {

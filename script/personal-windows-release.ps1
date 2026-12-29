@@ -109,7 +109,7 @@ function Assert-PeMachine([string]$ExePath, [uint16]$ExpectedMachine) {
         throw "Not a valid PE binary: $ExePath"
     }
     $peOffset = [System.BitConverter]::ToUInt32($bytes, 0x3C)
-    if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
+    if ($peOffset -gt ($bytes.Length - 6) -or $bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
         throw "Invalid PE header signature in $ExePath"
     }
     $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)

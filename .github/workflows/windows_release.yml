@@ -48,13 +48,27 @@ jobs:
         shell: pwsh
         run: |
           $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
-          $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not $iscc -and -not (Test-Path $defaultPath)) {
-            Write-Host "Installing Inno Setup 6..."
-            if (Get-Command "choco" -ErrorAction SilentlyContinue) {
-              choco install innosetup --no-progress -y
-            } else {
-              winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+          $knownPaths = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $hasKnownIscc = ($knownPaths | Where-Object { Test-Path $_ } | Select-Object -First 1) -ne $null
+          if (-not $iscc -and -not $hasKnownIscc) {
+            $innoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+            $expectedHash = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+            $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+            Write-Host "Downloading pinned Inno Setup 6.7.4..."
+            Invoke-WebRequest -Uri $innoUrl -OutFile $installerPath
+            $actualHash = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
+              throw "Inno Setup SHA-256 mismatch: expected $expectedHash, got $actualHash"
+            }
+            $process = Start-Process -FilePath $installerPath -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait -PassThru
+            Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
+            if ($process.ExitCode -ne 0) {
+              throw "Inno Setup installer exited with code $($process.ExitCode)"
             }
           }
 
