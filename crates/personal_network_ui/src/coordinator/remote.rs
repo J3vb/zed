@@ -82,10 +82,13 @@ impl Requests {
         Ok(receive(receiver, cx))
     }
 
-    pub fn tick(&mut self, client: &Client) -> Result<()> {
+    pub fn tick(&mut self, client: Option<&Client>) -> Result<()> {
         self.reads.retain(|_, sender| !sender.is_canceled());
         self.writes
             .retain(|_, pending| !pending.sender.is_canceled());
+        let Some(client) = client else {
+            return Ok(());
+        };
         for (id, pending) in &mut self.writes {
             if pending
                 .check

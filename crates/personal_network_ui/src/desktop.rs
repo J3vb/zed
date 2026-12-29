@@ -431,9 +431,6 @@ impl Desktop {
         if !self.connected {
             return Ok(());
         }
-        if let Some(client) = &self.connection {
-            self.coordinator.tick(client)?;
-        }
         if self.pending_requests.is_empty()
             && !self.checking()
             && !self.polling_changes
@@ -455,6 +452,7 @@ impl Desktop {
                 self.refresh();
             }
         }
+        self.coordinator.tick(self.connection.as_ref())?;
         if let Some(request) = self.pending_requests.front()
             && (!self.checking() || matches!(request, Request::Status { .. }))
             && (!self.reading || !matches!(request, Request::Read { .. }))

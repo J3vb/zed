@@ -154,12 +154,12 @@ fn install(directory: PathBuf, cx: &mut App) {
         start_generation: 0,
     });
     cx.set_global(Network(controller.clone()));
+    controller.update(cx, |state, cx| state.update_backup_timer(cx));
     personal_orchestrator_host::Host::install(
         controller.read(cx).directory.join("orchestrator"),
         cx,
     );
     coordinator::watch_workspaces(cx);
-    controller.update(cx, |state, cx| state.update_backup_timer(cx));
     shutdown::install_async(
         |reason, cx| {
             let state = Controller::global(cx);
