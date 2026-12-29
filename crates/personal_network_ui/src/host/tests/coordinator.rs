@@ -433,28 +433,34 @@ async fn worktree_test(cx: &mut TestAppContext) -> Result<()> {
         .read_with(cx, |project, _| project.fs().as_fake())
         .insert_tree(worktree, json!({"main.txt": "next revision"}))
         .await;
+    let files = fixture
+        .state
+        .read_with(cx, |state, _| {
+            Some(state.hosting.as_ref()?.projects.get("one")?.files.clone())
+        })
+        .context("Laptop project")?;
+    // A cold PowerShell startup runs on the OS clock, outside GPUI's virtual clock.
+    let (sender, finished) = futures::channel::oneshot::channel();
+    let mut sender = Some(sender);
+    let subscription = cx.update(|cx| {
+        cx.subscribe(
+            &files,
+            move |files, event: &personal_project::TerminalUpdated, cx| {
+                if let Some(progress) = files.read(cx).terminal_progress(event.id, cx)
+                    && !progress.phase.active()
+                    && let Some(sender) = sender.take()
+                {
+                    assert!(sender.send(progress).is_ok());
+                }
+            },
+        )
+    });
     cx.update(|cx| Host::operate(&entry.id, Uuid::new_v4(), answer, false, cx))
         .await?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-        if !provider.pending_completions().is_empty() {
-            break;
-        }
-        let progress = board(cx)?
-            .tasks
-            .into_iter()
-            .find(|row| row.id == second.id)
-            .context("Task after terminal approval")?;
-        anyhow::ensure!(
-            progress.section != Section::NeedsInput && Instant::now() < deadline,
-            "Terminal did not finish. {}. Output file created: {}",
-            progress.detail,
-            checked.try_exists()?
-        );
-        std::thread::park_timeout(Duration::from_millis(15));
-    }
+    let result = finished.await.context("Waiting for the task terminal")?;
+    drop(subscription);
+    assert_eq!(result.phase, Phase::Complete, "{}", result.text);
+    pending(cx);
     assert_eq!(fs::read_to_string(checked)?.trim(), "next revision");
     assert!(!root.join("checked.txt").try_exists()?);
     reply(json!({"type":"complete","text":"Read the new base"}));
