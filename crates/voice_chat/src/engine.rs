@@ -1,5 +1,5 @@
 //! Runs the speech models on their own threads. Everything crosses the thread
-//! boundary as plain data, so the same messages can later cross the network.
+//! boundary as plain data, so the same messages can cross the network.
 
 use std::{
     sync::{
@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use futures::channel::mpsc as async_mpsc;
+use parking_lot::Mutex;
 use settings::SpokenVoice;
 use sherpa_onnx::{
     GenerationConfig, LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts,
@@ -20,7 +21,9 @@ use sherpa_onnx::{
 
 use crate::{models::VoiceModels, speech_text::Language};
 
-const LISTENING_RATE: i32 = 16_000;
+/// All the listening model needs, so audio for another computer is sent at this rate.
+pub const LISTENING_SAMPLE_RATE: u32 = 16_000;
+const LISTENING_RATE: i32 = LISTENING_SAMPLE_RATE as i32;
 /// Kept from before speech was noticed, so the first word is not clipped.
 const LEAD_IN_SAMPLES: usize = LISTENING_RATE as usize / 2;
 /// A pause this long means the person has finished talking.
@@ -37,7 +40,7 @@ pub enum VoiceEvent {
     /// The full turn, or empty when it held no words, such as a cough.
     TurnEnded(String),
     Speech {
-        /// The answer this belongs to, see [`Speaker::interrupt`].
+        /// The answer this belongs to, see [`VoiceCommand::StartAnswer`].
         answer: u64,
         samples: Vec<f32>,
         sample_rate: u32,
@@ -45,31 +48,123 @@ pub enum VoiceEvent {
     Failed(String),
 }
 
+/// What a conversation asks of the speech models.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VoiceCommand {
+    /// Mono microphone audio.
+    Audio(Vec<f32>),
+    /// Loads the voice early, so the first answer starts sooner.
+    PrepareVoice,
+    Say {
+        answer: u64,
+        text: String,
+        language: Language,
+        voice: SpokenVoice,
+    },
+    /// Drops everything still to be said for answers before this one.
+    StartAnswer(u64),
+}
+
+/// Answers with [`VoiceEvent`]s on the channel it was started with.
+pub trait VoiceEngine: Send + Sync {
+    fn send(&self, command: VoiceCommand) -> Result<()>;
+}
+
+/// The speech models on this computer. They leave memory when this is dropped.
+pub struct LocalVoiceEngine {
+    models: VoiceModels,
+    events: VoiceEventSender,
+    listener: Listener,
+    speaker: Mutex<Option<Speaker>>,
+}
+
+impl LocalVoiceEngine {
+    pub fn start(models: VoiceModels, sample_rate: u32, events: VoiceEventSender) -> Result<Self> {
+        Ok(Self {
+            listener: Listener::start(models.clone(), sample_rate, events.clone())?,
+            speaker: Mutex::new(None),
+            models,
+            events,
+        })
+    }
+
+    fn with_speaker(&self, use_speaker: impl FnOnce(&Speaker) -> Result<()>) -> Result<()> {
+        let mut speaker = self.speaker.lock();
+        if speaker.is_none() {
+            *speaker = Some(Speaker::start(self.models.clone(), self.events.clone())?);
+        }
+        speaker.as_ref().map_or(Ok(()), use_speaker)
+    }
+}
+
+impl VoiceEngine for LocalVoiceEngine {
+    fn send(&self, command: VoiceCommand) -> Result<()> {
+        match command {
+            VoiceCommand::Audio(samples) => self
+                .listener
+                .audio
+                .send(samples)
+                .context("Listening stopped"),
+            VoiceCommand::PrepareVoice => self.with_speaker(|_| Ok(())),
+            VoiceCommand::Say {
+                answer,
+                text,
+                language,
+                voice,
+            } => self.with_speaker(|speaker| {
+                speaker
+                    .sentences
+                    .send(Sentence {
+                        answer,
+                        text,
+                        language,
+                        voice,
+                    })
+                    .context("The voice stopped working")
+            }),
+            VoiceCommand::StartAnswer(answer) => self.with_speaker(|speaker| {
+                speaker.current_answer.store(answer, Ordering::Relaxed);
+                Ok(())
+            }),
+        }
+    }
+}
+
 pub type VoiceEventSender = async_mpsc::UnboundedSender<VoiceEvent>;
 
-pub struct Listener {
+struct Listener {
     audio: mpsc::Sender<Vec<f32>>,
 }
 
 impl Listener {
-    pub fn start(models: VoiceModels, sample_rate: u32, events: VoiceEventSender) -> Result<Self> {
+    fn start(models: VoiceModels, sample_rate: u32, events: VoiceEventSender) -> Result<Self> {
         let (audio, received) = mpsc::channel();
         spawn_worker("VoiceListener", events, move |events| {
             ListenerWorker::new(&models, sample_rate)?.run(received, events)
         })?;
         Ok(Self { audio })
     }
+}
 
-    /// Mono samples at the rate given to [`Self::start`].
-    pub fn audio(&self) -> mpsc::Sender<Vec<f32>> {
-        self.audio.clone()
+/// Brings microphone audio down to [`LISTENING_SAMPLE_RATE`].
+pub struct ListeningResampler(LinearResampler);
+
+impl ListeningResampler {
+    pub fn new(sample_rate: u32) -> Result<Self> {
+        LinearResampler::create(i32::try_from(sample_rate)?, LISTENING_RATE)
+            .map(Self)
+            .context("Couldn't convert the microphone audio")
+    }
+
+    pub fn resample(&self, samples: &[f32]) -> Vec<f32> {
+        self.0.resample(samples, false)
     }
 }
 
 struct ListenerWorker {
     recognizer: OfflineRecognizer,
     turns: VoiceActivityDetector,
-    resampler: Option<LinearResampler>,
+    resampler: Option<ListeningResampler>,
     /// The current turn, or the lead-in while nobody talks.
     heard: Vec<f32>,
     is_talking: bool,
@@ -105,15 +200,9 @@ impl ListenerWorker {
         )
         .context("Couldn't load the model that hears when you talk")?;
 
-        let sample_rate = i32::try_from(sample_rate)?;
-        let resampler = if sample_rate == LISTENING_RATE {
-            None
-        } else {
-            Some(
-                LinearResampler::create(sample_rate, LISTENING_RATE)
-                    .context("Couldn't convert the microphone audio")?,
-            )
-        };
+        let resampler = (sample_rate != LISTENING_SAMPLE_RATE)
+            .then(|| ListeningResampler::new(sample_rate))
+            .transpose()?;
         Ok(Self {
             recognizer,
             turns,
@@ -149,7 +238,7 @@ impl ListenerWorker {
 
     fn hear(&mut self, samples: Vec<f32>, events: &VoiceEventSender) -> Result<()> {
         let samples = match &self.resampler {
-            Some(resampler) => resampler.resample(&samples, false),
+            Some(resampler) => resampler.resample(&samples),
             None => samples,
         };
         self.turns.accept_waveform(&samples);
@@ -198,13 +287,13 @@ struct Sentence {
     voice: SpokenVoice,
 }
 
-pub struct Speaker {
+struct Speaker {
     sentences: mpsc::Sender<Sentence>,
     current_answer: Arc<AtomicU64>,
 }
 
 impl Speaker {
-    pub fn start(models: VoiceModels, events: VoiceEventSender) -> Result<Self> {
+    fn start(models: VoiceModels, events: VoiceEventSender) -> Result<Self> {
         let (sentences, received) = mpsc::channel::<Sentence>();
         let current_answer = Arc::new(AtomicU64::new(0));
         spawn_worker("VoiceSpeaker", events, {
@@ -255,26 +344,6 @@ impl Speaker {
             sentences,
             current_answer,
         })
-    }
-
-    pub fn say(&self, text: String, language: Language, voice: SpokenVoice) -> Result<()> {
-        self.sentences
-            .send(Sentence {
-                answer: self.current_answer(),
-                text,
-                language,
-                voice,
-            })
-            .context("The voice stopped working")
-    }
-
-    pub fn current_answer(&self) -> u64 {
-        self.current_answer.load(Ordering::Relaxed)
-    }
-
-    /// Drops everything still to be said and starts a new answer.
-    pub fn interrupt(&self) {
-        self.current_answer.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -335,12 +404,13 @@ mod tests {
         anyhow::ensure!(models.is_installed(), "the speech models are missing");
 
         let (sender, mut events) = async_mpsc::unbounded();
-        let speaker = Speaker::start(models.clone(), sender)?;
-        speaker.say(
-            "Maak een notitie over het zoekveld.".into(),
-            Language::Dutch,
-            SpokenVoice::Voice7,
-        )?;
+        let engine = LocalVoiceEngine::start(models.clone(), LISTENING_SAMPLE_RATE, sender)?;
+        engine.send(VoiceCommand::Say {
+            answer: 0,
+            text: "Maak een notitie over het zoekveld.".into(),
+            language: Language::Dutch,
+            voice: SpokenVoice::Voice7,
+        })?;
         let (samples, sample_rate) = futures::executor::block_on(async {
             while let Some(event) = events.next().await {
                 match event {
@@ -357,14 +427,14 @@ mod tests {
         })?;
 
         let (sender, events) = async_mpsc::unbounded();
-        let listener = Listener::start(models, sample_rate, sender)?;
+        let engine = LocalVoiceEngine::start(models, sample_rate, sender)?;
         let silence = vec![0.; sample_rate as usize * 2];
         for audio in [&silence, &samples, &silence] {
             for piece in audio.chunks(sample_rate as usize / 100) {
-                listener.audio().send(piece.to_vec())?;
+                engine.send(VoiceCommand::Audio(piece.to_vec()))?;
             }
         }
-        drop(listener);
+        drop(engine);
         let events = futures::executor::block_on(events.collect::<Vec<_>>());
         assert_eq!(events.first(), Some(&VoiceEvent::Ready));
         assert!(events.contains(&VoiceEvent::SpeechStarted), "{events:?}");

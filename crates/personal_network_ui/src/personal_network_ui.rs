@@ -3,6 +3,7 @@ mod desktop;
 mod host;
 mod lifecycle;
 mod views;
+mod voice;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -148,6 +149,7 @@ fn install(directory: PathBuf, cx: &mut App) {
         start_generation: 0,
     });
     cx.set_global(Network(controller.clone()));
+    voice::init(cx);
     controller.update(cx, |state, cx| state.update_backup_timer(cx));
     shutdown::install_async(
         |reason, cx| {

@@ -10,15 +10,15 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use gpui::Context;
 use personal_network::{
-    Action, Client, ClientEvent, Command, Event, Journal, Progress, Query, Request, SharedProject,
-    Update, timestamp,
+    Action, Answer, Client, ClientEvent, Command, Event, Journal, Progress, Query, Request,
+    SharedProject, Update, timestamp,
 };
 use personal_transport::Identity;
 use util::ResultExt as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{CLIENT_KEY, Controller, Mode, identity, machine_name};
+use crate::{CLIENT_KEY, Controller, Mode, identity, machine_name, voice::VoiceLink};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
 pub(super) enum Tab {
@@ -79,6 +79,9 @@ pub(super) struct Desktop {
     accepted: BTreeMap<Uuid, Pending>,
     pub thread: Option<Progress>,
     thread_revision: Option<Uuid>,
+    pub answer: Answer,
+    /// Tells an answer that is still empty from one that was not read yet.
+    pub has_answer: bool,
     pub note: Option<String>,
     pub error: Option<String>,
     pub status: String,
@@ -91,6 +94,7 @@ pub(super) struct Desktop {
     last_poll: Option<Instant>,
     polling_changes: bool,
     reading: bool,
+    pub voice: Option<VoiceLink>,
 }
 
 impl Controller {
@@ -205,6 +209,9 @@ impl Desktop {
         self.last_poll = None;
         self.polling_changes = false;
         self.reading = false;
+        if let Some(voice) = self.voice.take() {
+            voice.fail("The connection to the laptop ended.");
+        }
         if let Some(id) = self.session.take()
             && let Some(journal) = journal
         {
@@ -218,6 +225,8 @@ impl Desktop {
         self.entries.clear();
         self.thread = None;
         self.thread_revision = None;
+        self.answer = Answer::default();
+        self.has_answer = false;
         self.note = None;
         self.search.clear();
         self.last_poll = None;
@@ -257,6 +266,20 @@ impl Desktop {
             project: self.selection.project.clone(),
             query,
         });
+    }
+
+    pub fn add_to_draft(&mut self, selection: &Selection, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let draft = &mut self.drafts.entry(selection.clone()).or_default().text;
+        if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+            draft.push(' ');
+        }
+        draft.push_str(text);
+        if *selection == self.selection {
+            self.generation += 1;
+        }
     }
 
     pub fn draft(&self) -> Draft {
@@ -424,6 +447,12 @@ impl Desktop {
         }
         if !self.connected {
             return Ok(());
+        }
+        if let Some(voice) = &mut self.voice
+            && let Some(connection) = &self.connection
+            && !voice.step(connection)
+        {
+            self.voice = None;
         }
         if self.pending_requests.is_empty()
             && !self.checking()

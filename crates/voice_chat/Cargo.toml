@@ -20,6 +20,7 @@ github_releases.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 log.workspace = true
+parking_lot.workspace = true
 paths.workspace = true
 settings.workspace = true
 sherpa-onnx.workspace = true
