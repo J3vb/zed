@@ -26,6 +26,7 @@ recent_projects.workspace = true
 remote.workspace = true
 second_brain_ui.workspace = true
 settings.workspace = true
+settings_sync.workspace = true
 settings_ui.workspace = true
 ui.workspace = true
 util.workspace = true

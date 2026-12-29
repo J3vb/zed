@@ -140,6 +140,18 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Sync Between PCs".into(),
+                r#type: Default::default(),
+                json_path: Some(settings_sync::SETTINGS_PATH),
+                description: Some(
+                    "Use the same theme, fonts, layout and shortcuts on all your PCs.".into(),
+                ),
+                search_aliases: &["share", "laptop", "desktop", "backup", "second brain"],
+                in_json: false,
+                files: USER,
+                render: |_, scroll, window, cx| settings_sync::page(scroll, window, cx),
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Accessible Mode",
                 description: "Optimize Zed's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",

@@ -36,7 +36,8 @@ pub use storage::{
     validate_note_path,
 };
 pub use sync::{
-    BlockedNote, GitSyncConfig, GitSyncCoordinator, SyncState, SyncStatus, SyncStatusCallback,
+    BlockedNote, GitSyncConfig, GitSyncCoordinator, SHARED_SETTINGS_DIR, SyncState, SyncStatus,
+    SyncStatusCallback,
 };
 pub use workspace_project::{WorkspaceProject, slugify};
 

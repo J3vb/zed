@@ -102,7 +102,7 @@ Alle hoofdmethoden hangen aan [`SecondBrain`](src/second_brain.rs) (veilig te de
 
 ### 8. Git-synchronisatie & status voor het scherm
 
-Alle Git-opdrachten lopen serieel (altijd één `git`-opdracht tegelijk) via [`GitSyncCoordinator`](src/sync.rs), gebruiken de bestaande Git-aanmelding op de pc zonder tokens op te slaan of te loggen, synchroniseren uitsluitend `notes/` en `_meta/` (laten `settings/` ongemoeid), scannen elk gewijzigd bestand vóór commit op geheimen (waarbij alleen verdachte notities worden tegengehouden) en bewaren bij conflicten beide versies zonder merge-tekens.
+Alle Git-opdrachten lopen serieel (altijd één `git`-opdracht tegelijk) via [`GitSyncCoordinator`](src/sync.rs), gebruiken de bestaande Git-aanmelding op de pc zonder tokens op te slaan of te loggen, synchroniseren uitsluitend `notes/`, `_meta/` en de gedeelde Zed-instellingen in `settings/pcs/` (laten de rest van `settings/` ongemoeid), scannen elk gewijzigd bestand vóór commit op geheimen (waarbij alleen verdachte notities worden tegengehouden) en bewaren bij conflicten beide versies zonder merge-tekens.
 
 | Functie / Type | Doel voor het scherm |
 | --- | --- |

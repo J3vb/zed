@@ -998,3 +998,90 @@ fn git_sync_ignores_repo_hooks_blocks_inline_secret_override_and_rejects_symlink
 
 #[path = "git_sync/personal_server.rs"]
 mod personal_server;
+
+#[test]
+fn shared_settings_sync_and_other_settings_never_get_merge_markers() {
+    let fixture = TwoPcGitFixture::new();
+    let write = |directory: &Path, path: &str, text: &str| {
+        let path = directory.join(path);
+        fs::create_dir_all(path.parent().expect("parent folder")).expect("create folder");
+        fs::write(path, text).expect("write file");
+    };
+    let read = |directory: &Path, path: &str| {
+        // Git for Windows can check files out with other line endings.
+        fs::read_to_string(directory.join(path))
+            .expect("read file")
+            .replace("\r\n", "\n")
+    };
+
+    // A settings file of another tool, committed by hand and then changed on both PCs.
+    write(
+        &fixture.pc_a_dir,
+        "settings/other.json",
+        "{\"from\": \"start\"}\n",
+    );
+    run_git(&fixture.pc_a_dir, &["add", "settings/other.json"]);
+    run_git(&fixture.pc_a_dir, &["commit", "-m", "other tool"]);
+    run_git(&fixture.pc_a_dir, &["push"]);
+    run_git(&fixture.pc_b_dir, &["pull"]);
+    write(
+        &fixture.pc_a_dir,
+        "settings/other.json",
+        "{\"from\": \"a\"}\n",
+    );
+    run_git(&fixture.pc_a_dir, &["commit", "-am", "change on a"]);
+    write(
+        &fixture.pc_b_dir,
+        "settings/other.json",
+        "{\"from\": \"b\"}\n",
+    );
+    run_git(&fixture.pc_b_dir, &["commit", "-am", "change on b"]);
+
+    write(
+        &fixture.pc_a_dir,
+        "settings/pcs/a.json",
+        "{\"tab_size\": 2}\n",
+    );
+    write(
+        &fixture.pc_b_dir,
+        "settings/pcs/b.json",
+        "{\"tab_size\": 4}\n",
+    );
+
+    let sync_a = start_git_sync(
+        fixture.pc_a_brain.clone(),
+        fast_sync_config("desktop-a", false),
+        None,
+    )
+    .expect("start sync_a");
+    let sync_b = start_git_sync(
+        fixture.pc_b_brain.clone(),
+        fast_sync_config("laptop-b", false),
+        None,
+    )
+    .expect("start sync_b");
+    for sync in [&sync_a, &sync_b, &sync_a] {
+        let status = sync.sync_now().expect("sync_now");
+        assert_eq!(status.state, SyncState::UpToDate, "{status:?}");
+        assert_eq!(status.last_error, None);
+    }
+
+    for directory in [&fixture.pc_a_dir, &fixture.pc_b_dir] {
+        assert_eq!(
+            read(directory, "settings/pcs/a.json"),
+            "{\"tab_size\": 2}\n"
+        );
+        assert_eq!(
+            read(directory, "settings/pcs/b.json"),
+            "{\"tab_size\": 4}\n"
+        );
+        assert!(!read(directory, "settings/other.json").contains("<<<<"));
+    }
+    assert_eq!(
+        read(&fixture.pc_b_dir, "settings/other.json"),
+        "{\"from\": \"b\"}\n"
+    );
+
+    sync_a.shutdown();
+    sync_b.shutdown();
+}
