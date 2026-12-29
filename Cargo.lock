@@ -1431,6 +1431,7 @@ dependencies = [
  "log",
  "parking_lot",
  "paths",
+ "personal_update",
  "release_channel",
  "semver",
  "serde",
@@ -13600,6 +13601,23 @@ dependencies = [
  "rustls",
  "sha2 0.10.9",
  "zeroize",
+]
+
+[[package]]
+name = "personal_update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-lite 2.6.1",
+ "github_releases",
+ "gpui_http_client",
+ "log",
+ "paths",
+ "semver",
+ "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "tempfile",
 ]
 
 [[package]]

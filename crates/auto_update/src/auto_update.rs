@@ -1,3 +1,5 @@
+mod personal;
+
 use anyhow::{Context as _, Result};
 use client::{Client, CloudUrlExt as _};
 use db::kvp::KeyValueStore;
@@ -275,15 +277,17 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
 
     let version = release_channel::AppVersion::global(cx);
     let auto_updater = cx.new(|cx| {
+        let updates_personal_build = personal_update::Installation::current(&version).is_ok();
         let updater = AutoUpdater::new(version, client, cx);
 
         let poll_for_updates = ReleaseChannel::try_global(cx)
             .map(|channel| channel.poll_for_updates())
             .unwrap_or(false);
 
-        if option_env!("ZED_UPDATE_EXPLANATION").is_none()
-            && env::var("ZED_UPDATE_EXPLANATION").is_err()
-            && poll_for_updates
+        if updates_personal_build
+            || option_env!("ZED_UPDATE_EXPLANATION").is_none()
+                && env::var("ZED_UPDATE_EXPLANATION").is_err()
+                && poll_for_updates
         {
             let mut update_subscription = AutoUpdateSetting::get_global(cx)
                 .0
@@ -307,6 +311,23 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
 }
 
 pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+    if personal_update::is_personal_build()
+        && let Some(updater) = AutoUpdater::get(cx)
+    {
+        let version = updater.read(cx).current_version();
+        match personal_update::Installation::current(&version) {
+            Ok(_) => updater.update(cx, |updater, cx| updater.poll(UpdateCheckType::Manual, cx)),
+            Err(error) => drop(window.prompt(
+                gpui::PromptLevel::Info,
+                "Zed Personal can't update this copy",
+                Some(&error.to_string()),
+                &["OK"],
+                cx,
+            )),
+        }
+        return;
+    }
+
     if let Some(message) = option_env!("ZED_UPDATE_EXPLANATION")
         .map(ToOwned::to_owned)
         .or_else(|| env::var("ZED_UPDATE_EXPLANATION").ok())
@@ -342,6 +363,9 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
 }
 
 pub fn release_notes_url(cx: &mut App) -> Option<String> {
+    if let Some(url) = personal_update::releases_url() {
+        return Some(url);
+    }
     let release_channel = ReleaseChannel::try_global(cx)?;
     let url = match release_channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => {
@@ -737,6 +761,12 @@ impl AutoUpdater {
     }
 
     async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {
+        if personal_update::is_personal_build() {
+            let version = this.read_with(cx, |this, _| this.current_version());
+            let installation = personal_update::Installation::current(&version)?;
+            return Self::update_personal(this, installation, cx).await;
+        }
+
         let (client, installed_version, previous_status, release_channel) =
             this.read_with(cx, |this, cx| {
                 (
@@ -1507,6 +1537,80 @@ mod tests {
         let path = path.unwrap();
         assert_eq!(path, tmp_dir.path().join("zed"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "<fake-zed-update>");
+    }
+
+    #[gpui::test]
+    async fn test_personal_update_restarts_into_the_installer(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        let directory = tempdir().unwrap();
+        let downloads = Arc::new(atomic::AtomicUsize::new(0));
+        let http_client = FakeHttpClient::create({
+            let downloads = downloads.clone();
+            move |request| {
+                let is_api_request = request.uri().host() == Some("api.github.com");
+                if !is_api_request {
+                    downloads.fetch_add(1, atomic::Ordering::SeqCst);
+                }
+                async move {
+                    let body = if is_api_request {
+                        // The digest is the SHA-256 of "installer".
+                        r#"[{
+                            "tag_name": "personal-1.0.0-57",
+                            "prerelease": false,
+                            "tarball_url": "",
+                            "zipball_url": "",
+                            "assets": [{
+                                "name": "Zed-Personal-Setup-x64.exe",
+                                "browser_download_url": "https://github.com/owner/zed/releases/download/personal-1.0.0-57/Zed-Personal-Setup-x64.exe",
+                                "digest": "sha256:9c0d294c05fc1d88d698034609bb81c0c69196327594e4c69d2915c80fd9850c"
+                            }]
+                        }]"#
+                    } else {
+                        "installer"
+                    };
+                    Ok(Response::builder().status(200).body(body.into()).unwrap())
+                }
+            }
+        });
+        let updater = cx.update(|cx| {
+            settings::init(cx);
+            release_channel::init_test(
+                "1.0.0+dev.56.commit".parse().unwrap(),
+                ReleaseChannel::Dev,
+                cx,
+            );
+            let client = Client::new(Arc::new(FakeSystemClock::new()), http_client, cx);
+            crate::init(client, cx);
+            AutoUpdater::get(cx).unwrap()
+        });
+        let installation = personal_update::Installation {
+            repository: "owner/zed".into(),
+            architecture: "x64",
+            executable: PathBuf::from("ZedPersonal.exe"),
+            downloads: directory.path().join("updates"),
+        };
+
+        for _ in 0..2 {
+            AutoUpdater::update_personal(updater.clone(), installation.clone(), &mut cx.to_async())
+                .await
+                .unwrap();
+            assert!(updater.read_with(cx, |updater, _| updater.status().is_updated()));
+        }
+        updater.update(cx, |updater, _| updater.status = AutoUpdateStatus::Idle);
+        AutoUpdater::update_personal(updater.clone(), installation.clone(), &mut cx.to_async())
+            .await
+            .unwrap();
+        assert_eq!(
+            downloads.load(atomic::Ordering::SeqCst),
+            1,
+            "a verified installer should be reused"
+        );
+
+        let will_restart = cx.expect_restart();
+        cx.update(|cx| cx.restart());
+        let (path, arguments) = will_restart.await.unwrap();
+        assert_eq!(std::fs::read(path.unwrap()).unwrap(), b"installer");
+        assert_eq!(arguments, installation.installer_arguments().unwrap());
     }
 
     #[gpui::test]
