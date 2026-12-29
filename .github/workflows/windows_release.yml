@@ -80,6 +80,14 @@ jobs:
           key: windows-personal-release-${{ matrix.arch }}
           cache-on-failure: true
 
+      # The cache empties the folder that this crate unpacks its libraries in. The crate
+      # only looks if the folder is there, so it has to go too.
+      - name: Rebuild the speech engine
+        shell: pwsh
+        run: |
+          cargo clean --release --target ${{ matrix.target }} -p sherpa-onnx-sys
+          if (Test-Path target/sherpa-onnx-prebuilt) { Remove-Item -Recurse -Force target/sherpa-onnx-prebuilt }
+
       - name: Build and package Zed Personal (${{ matrix.arch }})
         shell: pwsh
         run: ./script/personal-windows-release.ps1 -Architecture ${{ matrix.arch }}

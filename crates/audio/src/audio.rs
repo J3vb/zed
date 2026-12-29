@@ -7,9 +7,11 @@ mod audio_settings;
 pub use audio_settings::AudioSettings;
 
 mod audio_pipeline;
+mod voice;
 pub use audio_pipeline::Audio;
 pub use audio_pipeline::{AudioDeviceInfo, AvailableAudioDevices};
 pub use audio_pipeline::{ensure_devices_initialized, resolve_device};
+pub use voice::{VOICE_INPUT_SAMPLE_RATE, VoiceDevices, VoicePlayer};
 // TODO(audio) replace with input test functionality in the audio crate
 pub use audio_pipeline::RodioExt;
 pub use audio_pipeline::init;
