@@ -45,7 +45,7 @@ impl ListenerCheck {
 #[derive(Clone, Copy)]
 pub(crate) enum ModelListener {
     Stopped,
-    #[cfg_attr(not(windows), expect(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     Managed {
         process_id: u32,
         allow_network: bool,
