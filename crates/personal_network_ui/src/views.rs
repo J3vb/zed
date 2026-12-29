@@ -329,13 +329,9 @@ impl Render for Panel {
                 panel.child(
                     button(
                         "personal-windows-builds",
-                        format!("Manual updates · Zed-Personal-windows-{architecture}"),
+                        format!("All releases · Zed-Personal-Setup-{architecture}"),
                     )
-                    .on_click(|_, _, cx| {
-                        cx.open_url(
-                            "https://github.com/J3vb/zed/actions/workflows/windows_release.yml",
-                        )
-                    }),
+                    .on_click(|_, _, cx| cx.open_url("https://github.com/J3vb/zed/releases")),
                 )
             })
             .child(caption(format!(

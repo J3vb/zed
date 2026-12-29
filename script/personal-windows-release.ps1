@@ -160,6 +160,9 @@ if (-not $versionMatch) {
     throw "Could not determine version from crates/zed/Cargo.toml"
 }
 $releaseVersion = $versionMatch.Matches[0].Groups[1].Value
+if ($env:GITHUB_RUN_NUMBER) {
+    $releaseVersion = "$releaseVersion.$env:GITHUB_RUN_NUMBER"
+}
 
 # Isolate our personal release build completely from official Zed installations.
 $env:RELEASE_CHANNEL = "dev"
@@ -168,7 +171,9 @@ $env:ZED_APP_DIR_NAME = "Zed Personal"
 $env:ZED_DISPLAY_NAME = "Zed Personal"
 $env:ZED_WINDOWS_APP_IDENTIFIER = "Zed-Personal"
 $env:ZED_WINDOWS_APP_ID = "J3vb.Zed.Personal"
-$env:ZED_UPDATE_EXPLANATION = "This is a personal build of Zed. Download a new build from your fork's Windows Release workflow on GitHub to update."
+# Zed Personal only takes updates from these releases, never from zed.dev.
+$env:ZED_PERSONAL_UPDATE_REPOSITORY = "J3vb/zed"
+$env:ZED_UPDATE_EXPLANATION = "This is a personal build of Zed. Its updates are at https://github.com/J3vb/zed/releases."
 
 # Keep release builds fast and within free GitHub runner memory/disk limits while
 # compiling full opt-level=3 release binaries (cfg!(not(debug_assertions))).

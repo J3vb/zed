@@ -106,6 +106,18 @@ begin
     Result := OrigPath + ';' + path;
 end;
 
+// Zed quits before it starts an update, so reopen it here, also when the update failed.
+procedure DeinitializeSetup();
+var
+  RelaunchPath: string;
+  ResultCode: Integer;
+begin
+  RelaunchPath := ExpandConstant('{param:RELAUNCH}');
+  if (RelaunchPath <> '') and FileExists(RelaunchPath) then begin
+    Exec(RelaunchPath, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Path: string;
