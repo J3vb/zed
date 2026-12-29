@@ -22,7 +22,9 @@ use crate::storage::{
 mod gate;
 pub use gate::GitSyncGate;
 
-const SYNC_ROOTS: &[&str] = &["notes", "_meta"];
+const SYNC_ROOTS: &[&str] = &["notes", "_meta", SHARED_SETTINGS_DIR];
+/// Every PC only writes its own file in here, so these files never conflict.
+pub const SHARED_SETTINGS_DIR: &str = "settings/pcs";
 static SYNC_CONFLICT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 static URL_CREDENTIALS_REGEX: LazyLock<Option<Regex>> =
@@ -128,7 +130,8 @@ enum SyncCommand {
 
 /// Serialized Git sync coordinator for a `SecondBrain` repository.
 /// Runs all git operations strictly one at a time on a dedicated background
-/// thread, syncing only `notes/` and `_meta/` while leaving `settings/` untouched.
+/// thread, syncing only `notes/`, `_meta/` and the shared settings in `settings/pcs/`,
+/// while leaving the rest of `settings/` untouched.
 pub struct GitSyncCoordinator {
     brain: Arc<SecondBrain>,
     status: Arc<RwLock<SyncStatus>>,
@@ -919,6 +922,13 @@ impl SyncEngine {
         if head_sha == remote_sha {
             return Ok(());
         }
+        let nothing_new = self
+            .run_git(&["merge-base", "--is-ancestor", &remote_sha, &head_sha])?
+            .status
+            .success();
+        if nothing_new {
+            return Ok(());
+        }
 
         if !blocked_notes.is_empty() {
             let incoming_files = self.list_diff_paths("HEAD", &remote_ref)?;
@@ -935,11 +945,13 @@ impl SyncEngine {
         }
 
         let incoming_files = self.list_diff_paths("HEAD", &remote_ref)?;
-        let has_settings_in_remote = incoming_files
-            .iter()
-            .any(|path| path == "settings" || path.starts_with("settings/"));
+        let foreign_settings: Vec<String> = incoming_files
+            .into_iter()
+            .filter(|path| path == "settings" || path.starts_with("settings/"))
+            .filter(|path| !is_sync_managed_path(path))
+            .collect();
 
-        if !has_settings_in_remote {
+        if foreign_settings.is_empty() {
             let merge_output = self.run_git(&["merge", "--no-verify", "--no-edit", &remote_ref])?;
             if merge_output.status.success() {
                 return Ok(());
@@ -971,8 +983,14 @@ impl SyncEngine {
             return Ok(());
         }
 
-        if let Err(error) = self.run_git(&["checkout", "HEAD", "--", "settings"]) {
-            log::warn!("Failed to preserve local settings during merge: {error}");
+        for path in &foreign_settings {
+            let in_head = self
+                .run_git(&["cat-file", "-e", &format!("HEAD:{path}")])?
+                .status
+                .success();
+            if in_head {
+                self.run_git_checked(&["checkout", "HEAD", "--", path])?;
+            }
         }
         self.run_git_checked(&["commit", "--no-verify", "--no-edit"])?;
         Ok(())
@@ -1009,9 +1027,8 @@ impl SyncEngine {
 
             if !is_sync_managed_path(relative_path) {
                 if let Some(bytes) = local_bytes {
-                    if fs::symlink_metadata(&absolute_path).is_err() {
-                        atomic_write_file(&absolute_path, &bytes)?;
-                    }
+                    // Git left its conflict markers in the file on disk.
+                    atomic_write_file(&absolute_path, &bytes)?;
                     self.run_git_checked(&["add", "--", relative_path])?;
                 } else if let Err(error) =
                     self.run_git(&["rm", "--cached", "--ignore-unmatch", "--", relative_path])
@@ -1423,6 +1440,12 @@ fn is_sync_managed_path(relative_path: &str) -> bool {
     {
         return false;
     }
+    if let Some(name) = normalized
+        .strip_prefix(SHARED_SETTINGS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        return !name.contains('/') && name.ends_with(".json");
+    }
     normalized.starts_with("notes/") || normalized.starts_with("_meta/")
 }
 
@@ -1532,10 +1555,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sync_path_filter_only_allows_notes_and_meta_never_settings() {
+    fn sync_path_filter_only_allows_notes_meta_and_shared_settings() {
         assert!(is_sync_managed_path("notes/shared/notes/hello.md"));
         assert!(is_sync_managed_path("notes/projects/demo/project.md"));
         assert!(is_sync_managed_path("_meta/projects.yaml"));
+        assert!(is_sync_managed_path("settings/pcs/desktop.json"));
+        assert!(!is_sync_managed_path("settings/pcs/desktop.toml"));
+        assert!(!is_sync_managed_path("settings/pcs/nested/desktop.json"));
+        assert!(!is_sync_managed_path("settings/pcs/.desktop.json"));
         assert!(!is_sync_managed_path("settings/local.json"));
         assert!(!is_sync_managed_path("settings/nested/prefs.toml"));
         assert!(!is_sync_managed_path("README.md"));
