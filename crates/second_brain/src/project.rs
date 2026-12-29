@@ -116,42 +116,18 @@ pub fn validate_project_slug(slug: &str) -> Result<(), SecondBrainError> {
 
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
 
-fn is_verbatim_local_drive_text(bytes: &[u8]) -> bool {
-    let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
-    bytes.len() >= 6
-        && is_separator(bytes[0])
-        && is_separator(bytes[1])
-        && bytes[2] == b'?'
-        && is_separator(bytes[3])
-        && bytes[4].is_ascii_alphabetic()
-        && bytes[5] == b':'
-        && (bytes.len() == 6 || is_separator(bytes[6]))
-}
-
 pub(crate) fn is_unc_path(path: &Path) -> bool {
-    if path.components().any(|component| {
-        matches!(
-            component,
-            std::path::Component::Prefix(prefix)
-                if matches!(
-                    prefix.kind(),
-                    std::path::Prefix::UNC(..)
-                        | std::path::Prefix::VerbatimUNC(..)
-                        | std::path::Prefix::DeviceNS(..)
-                )
-        )
-    }) {
-        return true;
-    }
+    let [b'\\' | b'/', b'\\' | b'/', suffix @ ..] = path.as_os_str().as_encoded_bytes() else {
+        return false;
+    };
 
-    let text = path.to_string_lossy();
-    let bytes = text.as_bytes();
-    let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
-    if bytes.len() >= 2 && is_separator(bytes[0]) && is_separator(bytes[1]) {
-        return !is_verbatim_local_drive_text(bytes);
-    }
-
-    false
+    // Windows parses the slash form of //?/C:/ as a UNC prefix. Check the
+    // original spelling so only a local drive root can bypass the network guard.
+    !matches!(
+        suffix,
+        [b'?', b'\\' | b'/', drive, b':', rest @ ..]
+            if drive.is_ascii_alphabetic() && matches!(rest, [] | [b'\\' | b'/', ..])
+    )
 }
 
 fn read_regular_text_bounded(path: &Path) -> Result<Option<String>, SecondBrainError> {
@@ -690,6 +666,9 @@ mod tests {
             r"\\.\UNC\attacker.example\share\repo",
             r"\\.\pipe\named-pipe",
             r"\\?\C:relative_not_drive_root",
+            "//?/C:relative",
+            "//?/1:/invalid-drive",
+            "//?/Volume{example}/folder",
         ] {
             assert!(
                 is_unc_path(Path::new(unc_or_device_path)),
