@@ -99,11 +99,6 @@ impl Page {
         } else {
             Label::new("Off for this PC.")
         }];
-        if store.server_mode() {
-            lines.push(
-                Label::new("Paused, because this PC is in Server mode.").color(Color::Warning),
-            );
-        }
         match store.sync_status().map(|status| &status.state) {
             Some(SyncState::Offline { .. }) => lines.push(
                 Label::new("GitHub can't be reached now. Zed tries again later.")
