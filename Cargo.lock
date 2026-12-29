@@ -13542,7 +13542,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "zeroize",
- "zstd",
+ "zstd 0.13.3",
 ]
 
 [[package]]
