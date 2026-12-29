@@ -1,4 +1,5 @@
 mod activity;
+mod voice;
 
 use editor::{Editor, EditorEvent};
 use gpui::{
@@ -25,7 +26,11 @@ pub fn remote_projects(
     Some(
         window
             .use_keyed_state("personal-projects", cx, |window, cx| {
-                cx.observe(&state, |_, _, cx| cx.notify()).detach();
+                cx.observe(&state, |view: &mut Projects, _, cx| {
+                    view.update_voice_chat(cx);
+                    cx.notify();
+                })
+                .detach();
                 cx.observe(&search, |_, _, cx| cx.notify()).detach();
                 Projects {
                     state,
@@ -38,6 +43,7 @@ pub fn remote_projects(
                         cx,
                     ),
                     composer: None,
+                    voice_chat: voice::VoiceChat::default(),
                 }
             })
             .into_any_element(),
@@ -56,6 +62,7 @@ struct Projects {
     search: Entity<Editor>,
     query: Entity<Editor>,
     composer: Option<Composer>,
+    voice_chat: voice::VoiceChat,
 }
 
 impl Projects {
@@ -124,7 +131,8 @@ impl Projects {
         });
     }
 
-    fn send(&self, cx: &mut Context<Self>) {
+    fn send(&mut self, cx: &mut Context<Self>) {
+        self.voice_chat_sends();
         let Some(composer) = &self.composer else {
             return;
         };
@@ -318,8 +326,13 @@ impl Projects {
                 Tab::Threads if current.item.is_none() => "Start thread",
                 Tab::Threads => "Send",
             };
+            if current.tab == Tab::Threads
+                && let Some(bar) = self.voice_bar(cx)
+            {
+                view = view.child(bar);
+            }
             view = view
-                .child(
+                .child(h_flex().gap_2().child(
                     button("remote-send", label)
                         .disabled(
                             !desktop.connected
@@ -334,6 +347,10 @@ impl Projects {
                                             .is_some_and(|draft| draft.incoming.is_some()))),
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.send(cx))),
+                    )
+                    .when(current.tab == Tab::Threads, |this| {
+                        this.child(self.voice_button(desktop, cx))
+                    }),
                 )
                 .child(caption(
                     "Unsent drafts stay in memory on this desktop until you quit. The laptop backup excludes them.",

@@ -25,7 +25,7 @@ impl fmt::Display for ProtocolMismatch {
 
 impl std::error::Error for ProtocolMismatch {}
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub(super) const SESSION_CONSENT: u64 = 1;
 const COMMAND_IDS: u64 = 1 << 1;
 const FILTERED_FILES: u64 = 1 << 2;

@@ -29,6 +29,10 @@ pub struct ThreadSnapshot {
     pub command_id: Option<Uuid>,
     pub status: HostStatus,
     pub text: String,
+    /// The number of messages sent to the agent.
+    pub turn: usize,
+    /// What the agent said since the last of them.
+    pub answer: String,
     pub permissions: Vec<PendingPermission>,
     pub error: Option<String>,
 }
@@ -44,6 +48,7 @@ pub struct PendingPermission {
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const TEXT_NOTICE: &str = "[Earlier messages omitted. Open the thread on the laptop.]\n\n";
 const MAX_LABEL_BYTES: usize = 16 * 1024;
+const MAX_ANSWER_BYTES: usize = 128 * 1024;
 
 fn keep_end(mut text: String) -> String {
     if text.len() > MAX_TEXT_BYTES {
@@ -59,6 +64,33 @@ fn keep_start(mut text: String) -> String {
         text.push('…');
     }
     text
+}
+
+/// The end is cut, so a reader can tell what was added since the last time.
+fn keep_answer(mut answer: String) -> String {
+    answer.truncate(answer.floor_char_boundary(MAX_ANSWER_BYTES));
+    answer
+}
+
+/// The answer itself, without the agent's thoughts, tools or subagents.
+pub fn spoken_text(entry: &AgentThreadEntry, cx: &App) -> String {
+    let AgentThreadEntry::AssistantMessage(message) = entry else {
+        return String::new();
+    };
+    if message.is_subagent_output {
+        return String::new();
+    }
+    message
+        .chunks
+        .iter()
+        .filter_map(|chunk| match chunk {
+            AssistantMessageChunk::Message { block, .. } => Some(block),
+            AssistantMessageChunk::Thought { .. } => None,
+        })
+        .flat_map(|block| block.markdowns())
+        .map(|markdown| markdown.read(cx).source().to_string())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 impl HostedThread {
@@ -92,7 +124,20 @@ impl HostedThread {
             })
             .collect::<Vec<_>>();
         let mut text = String::new();
+        let mut turn = 0;
+        let mut answer = String::new();
         for entry in thread.entries() {
+            if matches!(entry, AgentThreadEntry::UserMessage(_)) {
+                turn += 1;
+                answer.clear();
+            }
+            let spoken = spoken_text(entry, cx);
+            if !spoken.is_empty() {
+                if !answer.is_empty() {
+                    answer.push_str("\n\n");
+                }
+                answer.push_str(&spoken);
+            }
             match entry {
                 AgentThreadEntry::AssistantMessage(message) => {
                     // Thoughts and raw tool parameters are not part of the shared transcript.
@@ -156,6 +201,8 @@ impl HostedThread {
             command_id: command.map(|command| command.id),
             status,
             text: keep_end(text),
+            turn,
+            answer: keep_answer(answer),
             permissions,
             error: error.map(keep_start),
         }

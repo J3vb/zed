@@ -7,6 +7,9 @@ pub use registry::{Admission, Device, Gate, Pending, Registry, Session};
 mod journal;
 pub use journal::{Event, Journal, LogEntry, LogFilter, LogPage};
 
+mod voice;
+pub use voice::{VoiceInput, VoiceOutput, VoiceStep};
+
 mod service;
 pub use service::{Client, ClientEvent, Reply, Server, Work};
 
@@ -122,6 +125,13 @@ impl Progress {
     }
 }
 
+/// What the agent said since the last message to it, without tools and thoughts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub turn: usize,
+    pub text: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Update {
     pub sequence: u64,
@@ -162,6 +172,7 @@ pub enum Request {
     Submit(Command),
     Status { project: String, id: Uuid },
     Changes { project: String, after: u64 },
+    Voice(VoiceInput),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -181,12 +192,14 @@ pub enum Response {
     Thread {
         revision: Uuid,
         progress: Progress,
+        answer: Answer,
     },
     Status(Option<Update>),
     Changes {
         reset: bool,
         updates: Vec<Update>,
     },
+    Voice(Vec<VoiceOutput>),
     Error(Problem),
 }
 

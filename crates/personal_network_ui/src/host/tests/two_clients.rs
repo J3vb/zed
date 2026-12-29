@@ -184,7 +184,10 @@ async fn one_agent_permission_has_only_one_answer_across_two_sessions(cx: &mut T
             known_version: None,
         },
     };
-    let Response::Thread { revision, progress } = second.request(read, &fixture, cx) else {
+    let Response::Thread {
+        revision, progress, ..
+    } = second.request(read, &fixture, cx)
+    else {
         panic!("same thread on second client");
     };
     let refresh = Request::Read {
@@ -247,7 +250,7 @@ async fn one_agent_permission_has_only_one_answer_across_two_sessions(cx: &mut T
         matches!(repeated, Response::Status(Some(update)) if update.id == id && update.progress.phase == Phase::Failed)
     );
     assert!(
-        matches!(second.request(refresh, &fixture, cx), Response::Thread {revision: latest, progress} if latest != revision && progress.question.is_none())
+        matches!(second.request(refresh, &fixture, cx), Response::Thread {revision: latest, progress, ..} if latest != revision && progress.question.is_none())
     );
     let file = Request::Read {
         project: "one".into(),

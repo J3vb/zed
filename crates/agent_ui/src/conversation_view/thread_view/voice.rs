@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use agent::personal_host::spoken_text;
 use gpui::Global;
 use voice_chat::{VoiceChatSettings, VoiceModels, VoiceSession, VoiceSessionEvent, VoiceStatus};
 
@@ -82,7 +83,7 @@ impl ThreadView {
             return;
         }
         self.voice_chat.error = None;
-        if VoiceModels::in_data_dir().is_installed() {
+        if voice_chat::is_ready_to_talk(cx) {
             self.start_voice_chat(window, cx);
         } else {
             self.voice_chat.offers_download = !self.voice_chat.offers_download;
@@ -101,7 +102,7 @@ impl ThreadView {
             }
         }
 
-        let session = cx.new(|cx| VoiceSession::new(VoiceModels::in_data_dir(), cx));
+        let session = cx.new(VoiceSession::new);
         if let Err(error) = session.update(cx, |session, cx| session.start(cx)) {
             self.voice_chat.error = Some(format!("{error:#}").into());
             cx.notify();
@@ -314,11 +315,10 @@ impl ThreadView {
         if let Some(session) = &self.voice_chat.session {
             let session = session.read(cx);
             let status = session.status();
-            let (label, color) = match status {
-                VoiceStatus::Starting => ("Getting ready…", Color::Muted),
-                VoiceStatus::Listening => ("Listening", Color::Accent),
-                VoiceStatus::Hearing => ("Hearing you", Color::Accent),
-                VoiceStatus::Speaking => ("Speaking", Color::Success),
+            let color = match status {
+                VoiceStatus::Starting => Color::Muted,
+                VoiceStatus::Listening | VoiceStatus::Hearing => Color::Accent,
+                VoiceStatus::Speaking => Color::Success,
             };
             let preview = session.preview().clone();
             return Some(
@@ -327,7 +327,11 @@ impl ThreadView {
                         .flex_none()
                         .gap_1p5()
                         .child(Indicator::dot().color(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(color)),
+                        .child(
+                            Label::new(status.label())
+                                .size(LabelSize::Small)
+                                .color(color),
+                        ),
                 )
                 .child(div().flex_1().min_w_0().when(!preview.is_empty(), |this| {
                     this.child(Label::new(preview).color(Color::Muted))
@@ -431,26 +435,6 @@ impl ThreadView {
             .into_any_element()
         })
     }
-}
-
-/// The answer itself, without the agent's thoughts, tools or subagents.
-fn spoken_text(entry: &AgentThreadEntry, cx: &App) -> String {
-    let AgentThreadEntry::AssistantMessage(message) = entry else {
-        return String::new();
-    };
-    if message.is_subagent_output {
-        return String::new();
-    }
-    message
-        .chunks
-        .iter()
-        .filter_map(|chunk| match chunk {
-            AssistantMessageChunk::Message { block, .. } => Some(block),
-            AssistantMessageChunk::Thought { .. } => None,
-        })
-        .flat_map(|block| block.markdowns())
-        .map(|markdown| markdown.read(cx).source().to_string())
-        .join("\n\n")
 }
 
 #[cfg(test)]

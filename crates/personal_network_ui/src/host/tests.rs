@@ -59,6 +59,12 @@ impl Environment for IsolatedLaptop {
             Ok(())
         })
     }
+    fn start_voice(
+        &self,
+        events: voice_chat::VoiceEventSender,
+    ) -> Result<Box<dyn voice_chat::VoiceEngine>> {
+        Ok(Box::new(voice::EchoingVoice(events)))
+    }
     fn model_allowed(&self, host: &PersonalHost, thread: &str, cx: &App) -> bool {
         self.model_ok.get() && host.uses_provider(thread, &"fake".to_string().into(), cx)
     }
@@ -416,3 +422,4 @@ async fn agent_probe(cx: &mut TestAppContext, offline: Duration) {
 mod access;
 mod files;
 mod two_clients;
+mod voice;
