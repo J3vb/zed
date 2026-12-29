@@ -512,7 +512,10 @@ impl SecondBrainPage {
                     .child(tab_button("tab-agents", agent_label, Tab::AgentWrites, cx)),
             )
             .child(div().flex_1())
-            .child(self.render_sync_controls(cx))
+            .child(
+                design_preview::second_brain_status(cx)
+                    .unwrap_or_else(|| self.render_sync_controls(cx).into_any_element()),
+            )
             .child(
                 IconButton::new("change-folder", IconName::Folder)
                     .icon_size(IconSize::Small)
@@ -654,11 +657,30 @@ impl Render for SecondBrainPage {
         if !self.loaded {
             return root;
         }
+        if let Some(page) = design_preview::second_brain_page(cx) {
+            return root.child(self.render_header(cx)).child(
+                div()
+                    .id("second-brain-preview")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(page),
+            );
+        }
+        let selected_title = self
+            .data
+            .document
+            .as_ref()
+            .map(|document| document.title.clone());
         let content = match self.tab {
             Tab::Notes => self.render_notes(window, cx).into_any_element(),
             Tab::AgentWrites => self.render_agent_writes(cx).into_any_element(),
         };
         root.child(self.render_header(cx))
+            .children(design_preview::second_brain_banner(
+                selected_title.as_deref(),
+                cx,
+            ))
             .children(
                 self.error
                     .is_some()

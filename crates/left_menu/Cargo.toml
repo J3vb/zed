@@ -13,6 +13,7 @@ path = "src/left_menu.rs"
 doctest = false
 
 [dependencies]
+design_preview.workspace = true
 agent-client-protocol.workspace = true
 agent_ui = { workspace = true, features = ["audio"] }
 editor.workspace = true

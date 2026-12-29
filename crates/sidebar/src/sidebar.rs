@@ -2559,6 +2559,7 @@ impl Sidebar {
             == WindowBackgroundAppearance::Opaque
             && sidebar_base_bg.a >= 1.0;
 
+        let project_badge = design_preview::project_badge(label, cx);
         let label = if highlight_positions.is_empty() {
             Label::new(label.clone())
                 .when(!is_active, |this| this.color(Color::Muted))
@@ -2675,6 +2676,7 @@ impl Sidebar {
             .child(
                 h_flex()
                     .children(opaque_window.then(|| gradient_overlay()))
+                    .children(project_badge)
                     .child(
                         h_flex()
                             .gap_px()
@@ -6540,6 +6542,9 @@ impl Sidebar {
         let has_notification = self.contents.is_thread_notified(&thread.metadata.thread_id);
 
         let title: SharedString = thread.metadata.display_title();
+        if design_preview::is_unknown_thread(&title, cx) {
+            return div().into_any_element();
+        }
         let metadata = thread.metadata.clone();
         let thread_workspace = thread.workspace.clone();
 
@@ -6573,6 +6578,9 @@ impl Sidebar {
         } else {
             format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
         };
+        let (timestamp, timestamp_color) =
+            design_preview::thread_line(&title, thread.status, &timestamp, cx)
+                .unwrap_or((timestamp, Color::Muted));
 
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
@@ -6582,7 +6590,10 @@ impl Sidebar {
         let (icon, icon_svg) = if is_draft {
             (IconName::Circle, None)
         } else {
-            (thread.icon, thread.icon_from_external_svg.clone())
+            (
+                design_preview::thread_icon(&title, cx).unwrap_or(thread.icon),
+                thread.icon_from_external_svg.clone(),
+            )
         };
 
         let title_generating = thread.is_title_generating
@@ -6602,6 +6613,7 @@ impl Sidebar {
             })
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .timestamp_color(timestamp_color)
             .highlight_positions(thread.highlight_positions.to_vec())
             .title_generating(title_generating)
             .notified(has_notification)

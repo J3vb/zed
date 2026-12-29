@@ -326,12 +326,18 @@ impl Render for NewThreadPage {
                             .child(section_label(selected.name.clone())),
                     )
                     .child(
-                        Button::new("start-thread", send_label)
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .disabled(!has_project)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_thread(window, cx);
-                            })),
+                        h_flex()
+                            .gap_1()
+                            .children(design_preview::runs_on_selector(cx))
+                            .children(design_preview::voice_buttons(cx))
+                            .child(
+                                Button::new("start-thread", send_label)
+                                    .style(ButtonStyle::Tinted(TintColor::Accent))
+                                    .disabled(!has_project)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_thread(window, cx);
+                                    })),
+                            ),
                     ),
             );
 

@@ -486,6 +486,7 @@ dependencies = [
  "credentials_provider",
  "ctor",
  "db",
+ "design_preview",
  "editor",
  "extension",
  "extension_host",
@@ -4969,6 +4970,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "design_preview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "log",
+ "menu",
+ "serde",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -10187,6 +10204,7 @@ dependencies = [
  "agent",
  "agent-client-protocol",
  "agent_ui",
+ "design_preview",
  "editor",
  "fs",
  "gpui",
@@ -16960,6 +16978,7 @@ dependencies = [
  "collections",
  "context_server",
  "db",
+ "design_preview",
  "editor",
  "extension",
  "fs",
@@ -17395,6 +17414,7 @@ dependencies = [
  "copilot_ui",
  "cpal",
  "credentials_provider",
+ "design_preview",
  "edit_prediction",
  "edit_prediction_ui",
  "editor",
@@ -17591,6 +17611,7 @@ dependencies = [
  "client",
  "clock",
  "db",
+ "design_preview",
  "editor",
  "extension",
  "feature_flags",
@@ -19386,6 +19407,7 @@ dependencies = [
  "cloud_api_types",
  "command_palette_hooks",
  "db",
+ "design_preview",
  "fs",
  "git_ui_core",
  "gpui",

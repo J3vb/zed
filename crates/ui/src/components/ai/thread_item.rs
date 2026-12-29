@@ -52,6 +52,7 @@ pub struct ThreadItem {
     title_generating: bool,
     highlight_positions: Vec<usize>,
     timestamp: SharedString,
+    timestamp_color: Color,
     notified: bool,
     status: AgentThreadStatus,
     selected: bool,
@@ -86,6 +87,7 @@ impl ThreadItem {
             title_generating: false,
             highlight_positions: Vec::new(),
             timestamp: "".into(),
+            timestamp_color: Color::Muted,
             notified: false,
             status: AgentThreadStatus::default(),
             selected: false,
@@ -108,6 +110,11 @@ impl ThreadItem {
 
     pub fn timestamp(mut self, timestamp: impl Into<SharedString>) -> Self {
         self.timestamp = timestamp.into();
+        self
+    }
+
+    pub fn timestamp_color(mut self, color: Color) -> Self {
+        self.timestamp_color = color;
         self
     }
 
@@ -617,7 +624,7 @@ impl RenderOnce for ThreadItem {
                             this.child(
                                 Label::new(timestamp.clone())
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                    .color(self.timestamp_color),
                             )
                         }),
                 )

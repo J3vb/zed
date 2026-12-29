@@ -13,6 +13,7 @@ path = "src/second_brain_ui.rs"
 doctest = false
 
 [dependencies]
+design_preview.workspace = true
 anyhow.workspace = true
 collections.workspace = true
 context_server.workspace = true

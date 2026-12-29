@@ -31,6 +31,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    design_preview::init(cx);
     settings_ui::embed_in_workspace(cx);
     second_brain_ui::init(cx);
     settings_sync::init(cx);

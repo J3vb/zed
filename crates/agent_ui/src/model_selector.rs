@@ -359,7 +359,9 @@ impl PickerDelegate for ModelPickerDelegate {
                                 .is_latest(model_info.is_latest)
                                 .is_favorite(is_favorite)
                                 .on_toggle_favorite(handle_action_click)
-                                .cost_info(model_cost)
+                                .cost_info(
+                                    design_preview::model_note(&model_info.name, cx).or(model_cost),
+                                )
                         )
                         .into_any_element(),
                 )

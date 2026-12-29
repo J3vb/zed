@@ -78,7 +78,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         version_control_page(),
         collaboration_page(),
         ai_page(cx),
-        network_page(),
+        network_page(cx),
         developer_page(cx),
     ]
 }
@@ -9141,8 +9141,25 @@ fn collaboration_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
-    fn voice_section() -> [SettingsPageItem; 4] {
-        [
+    fn voice_section(cx: &App) -> Vec<SettingsPageItem> {
+        if design_preview::preview(cx).is_some() {
+            return vec![
+                SettingsPageItem::SectionHeader("Voice"),
+                SettingsPageItem::SubPageLink(SubPageLink {
+                    title: "Voice".into(),
+                    r#type: Default::default(),
+                    json_path: Some(design_preview::VOICE_SETTINGS_PATH),
+                    description: Some("Talk with your agents and start tasks by voice.".into()),
+                    search_aliases: &["talk", "microphone", "speech"],
+                    in_json: false,
+                    files: USER,
+                    render: |_, scroll, window, cx| {
+                        design_preview::voice_settings_page(scroll, window, cx)
+                    },
+                }),
+            ];
+        }
+        vec![
             SettingsPageItem::SectionHeader("Voice"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Spoken Answers",
@@ -9907,7 +9924,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             @vec,
             general_section(),
             agent_configuration_section(cx),
-            voice_section(),
+            voice_section(cx),
             edit_prediction_language_settings_section(),
             edit_prediction_display_sub_section(),
         )
@@ -9915,10 +9932,34 @@ fn ai_page(cx: &App) -> SettingsPage {
     }
 }
 
-fn network_page() -> SettingsPage {
-    fn network_section() -> [SettingsPageItem; 3] {
-        [
+fn network_page(cx: &App) -> SettingsPage {
+    fn my_pcs_section(cx: &App) -> Vec<SettingsPageItem> {
+        if design_preview::preview(cx).is_none() {
+            return Vec::new();
+        }
+        vec![
             SettingsPageItem::SectionHeader("Network"),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "My PCs".into(),
+                r#type: Default::default(),
+                json_path: Some(design_preview::SETTINGS_PATH),
+                description: Some(
+                    "Your laptop and desktop share projects, threads and Second Brain.".into(),
+                ),
+                search_aliases: &["laptop", "desktop", "server", "sync", "backup"],
+                in_json: false,
+                files: USER,
+                render: |_, scroll, window, cx| design_preview::settings_page(scroll, window, cx),
+            }),
+        ]
+    }
+
+    fn network_section(has_my_pcs: bool) -> Vec<SettingsPageItem> {
+        let mut items = Vec::new();
+        if !has_my_pcs {
+            items.push(SettingsPageItem::SectionHeader("Network"));
+        }
+        items.extend([
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Proxy",
                 description: "The proxy to use for network requests.",
@@ -9953,12 +9994,18 @@ fn network_page() -> SettingsPage {
                 })),
                 files: USER,
             }),
-        ]
+        ]);
+        items
     }
 
     SettingsPage {
         title: "Network",
-        items: concat_sections![network_section()],
+        items: concat_sections!(
+            @vec,
+            my_pcs_section(cx),
+            network_section(design_preview::preview(cx).is_some())
+        )
+        .into_boxed_slice(),
     }
 }
 

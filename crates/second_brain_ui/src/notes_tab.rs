@@ -66,9 +66,11 @@ impl SecondBrainPage {
     ) -> impl IntoElement + use<> {
         let content = match (&self.editor, &self.data.document) {
             (Some(editor), _) => self.render_editor(editor, window, cx).into_any_element(),
-            (None, Some(document)) => self
-                .render_document(document, window, cx)
-                .into_any_element(),
+            (None, Some(document)) => design_preview::second_brain_note(Some(&document.title), cx)
+                .unwrap_or_else(|| {
+                    self.render_document(document, window, cx)
+                        .into_any_element()
+                }),
             (None, None) => self.render_nothing_selected(cx).into_any_element(),
         };
         h_flex()
@@ -221,6 +223,7 @@ impl SecondBrainPage {
         let mut index = 0;
         let mut groups = Vec::new();
         for (name, notes) in self.groups() {
+            let name = design_preview::note_group(name, cx);
             let mut group = v_flex().pt_2().gap_0p5().child(
                 div()
                     .px_2()
@@ -232,12 +235,14 @@ impl SecondBrainPage {
                     Some(time) => format!("{} · {time}", author(note.updated_by.as_deref())),
                     None => author(note.updated_by.as_deref()).to_string(),
                 };
+                let (details, color) = design_preview::note_line(&note.title, cx)
+                    .unwrap_or((details.into(), Color::Muted));
                 group = group.child(
                     self.render_row(index, &note.path, note.title.clone(), cx)
                         .child(
                             Label::new(details)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(color)
                                 .truncate(),
                         ),
                 );
@@ -356,6 +361,7 @@ impl SecondBrainPage {
             ),
             None => project.to_string(),
         };
+        let details = design_preview::note_subtitle(&document.title, cx).unwrap_or(details.into());
         v_flex()
             .w_full()
             .max_w(rems(42.5))

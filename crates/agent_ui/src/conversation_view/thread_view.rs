@@ -5858,6 +5858,8 @@ impl ThreadView {
         );
         #[cfg(not(feature = "audio"))]
         let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
+        let voice_button =
+            design_preview::voice_buttons(cx).or(voice_button.map(IntoElement::into_any_element));
 
         h_flex()
             .py_2()
@@ -5965,12 +5967,20 @@ impl ThreadView {
                                     .children(discard_draft_button)
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
+                                    .children(design_preview::runs_on_selector(cx))
                                     .children(self.profile_selector.clone())
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
-                                        None => this
-                                            .children(self.mode_selector.clone())
-                                            .children(self.model_selector.clone()),
+                                        None => {
+                                            this.children(self.mode_selector.clone()).map(|this| {
+                                                match design_preview::no_model_button(cx) {
+                                                    Some(button) => this.child(button),
+                                                    None => {
+                                                        this.children(self.model_selector.clone())
+                                                    }
+                                                }
+                                            })
+                                        }
                                     })
                                     .children(voice_button)
                                     .child(self.render_send_button(cx)),
@@ -7848,7 +7858,14 @@ impl ThreadView {
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
-                    centered_container(rendered.into_any_element()).into_any_element()
+                    let last_user_message = entries
+                        .iter()
+                        .rposition(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)));
+                    let step = (last_user_message == Some(index))
+                        .then(|| design_preview::chat_step(cx))
+                        .flatten();
+                    centered_container(v_flex().child(rendered).children(step).into_any_element())
+                        .into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
                         || this.has_pending_request_elicitation(cx);
@@ -14787,6 +14804,7 @@ impl Render for ThreadView {
                 |this, bar| this.child(bar),
             )
             .child(conversation)
+            .children(design_preview::chat_banner(cx))
             .children(self.render_multi_root_callout(cx))
             .children(self.render_activity_bar(window, cx))
             .when_some(
@@ -14814,6 +14832,7 @@ impl Render for ThreadView {
             )
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
+            .children(design_preview::voice_strip(cx))
             .child(self.render_message_editor(window, cx))
     }
 }
