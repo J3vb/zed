@@ -156,8 +156,10 @@ members = [
     "crates/personal_backup",
     "crates/personal_network",
     "crates/personal_network_ui",
+    "crates/personal_orchestrator",
     "crates/personal_power",
     "crates/personal_project",
+    "crates/personal_quota",
     "crates/personal_transport",
     "crates/picker",
     "crates/picker_preview",
@@ -430,6 +432,7 @@ paths = { path = "crates/paths" }
 perf = { path = "tooling/perf", default-features = false }
 personal_network = { path = "crates/personal_network" }
 personal_network_ui = { path = "crates/personal_network_ui" }
+personal_quota = { path = "crates/personal_quota" }
 personal_transport = { path = "crates/personal_transport" }
 picker = { path = "crates/picker" }
 picker_preview = { path = "crates/picker_preview" }

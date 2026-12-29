@@ -1,0 +1,37 @@
+[package]
+name = "personal_orchestrator"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/personal_orchestrator.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+dunce.workspace = true
+futures.workspace = true
+git.workspace = true
+gpui.workspace = true
+language_model.workspace = true
+parking_lot.workspace = true
+personal_network.workspace = true
+second_brain.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+settings_content.workspace = true
+sqlez.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+language_model = { workspace = true, features = ["test-support"] }
+personal_transport = { workspace = true, features = ["test-support"] }
+smol.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true
