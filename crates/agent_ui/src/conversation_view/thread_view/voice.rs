@@ -157,7 +157,9 @@ impl ThreadView {
         let Some(workspace) = self.workspace.upgrade() else {
             return false;
         };
-        crate::AgentPanel::is_visible(&workspace, cx)
+        // A page of the left menu covers the chat while its panel stays open.
+        !workspace.read(cx).has_page()
+            && crate::AgentPanel::is_visible(&workspace, cx)
             && workspace
                 .read(cx)
                 .panel::<crate::AgentPanel>(cx)
@@ -208,6 +210,13 @@ impl ThreadView {
             };
         }
         if !VoiceChatSettings::get_global(cx).send_after_pause {
+            return;
+        }
+        let has_no_model = self
+            .as_native_thread(cx)
+            .is_some_and(|thread| thread.read(cx).model().is_none());
+        if has_no_model {
+            self.handle_thread_error(ThreadError::NoModelSelected, cx);
             return;
         }
         if interrupted {

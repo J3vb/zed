@@ -17348,6 +17348,44 @@ pub(crate) mod tests {
 
     #[cfg(feature = "audio")]
     #[gpui::test]
+    async fn test_spoken_message_waits_in_the_message_box_without_a_model(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let server = cx.update(|cx| {
+            language_model::LanguageModelRegistry::test(cx);
+            language_model::LanguageModelRegistry::global(cx)
+                .update(cx, |registry, cx| registry.set_default_model(None, cx));
+            <dyn fs::Fs>::set_global(fs.clone(), cx);
+            let thread_store = cx.new(|cx| ThreadStore::new(cx));
+            NativeAgentServer::new(fs, thread_store)
+        });
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        let native_thread = conversation_view
+            .read_with(cx, |view, cx| view.as_native_thread(cx))
+            .expect("native thread");
+        native_thread.read_with(cx, |thread, _| assert!(thread.model().is_none()));
+
+        let thread_view = active_thread(&conversation_view, cx);
+        thread_view.update_in(cx, |view, window, cx| {
+            view.receive_spoken_message("Check the export button.", false, window, cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            message_editor(&conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx)),
+            "Check the export button."
+        );
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).to_markdown(cx), "");
+            assert!(matches!(
+                view.thread_error,
+                Some(ThreadError::NoModelSelected)
+            ));
+        });
+    }
+
+    #[cfg(feature = "audio")]
+    #[gpui::test]
     async fn test_spoken_message_joins_typed_text_and_interrupts(cx: &mut TestAppContext) {
         init_test(cx);
 

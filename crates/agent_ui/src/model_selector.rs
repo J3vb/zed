@@ -248,6 +248,14 @@ impl PickerDelegate for ModelPickerDelegate {
         "Select a model…".into()
     }
 
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        Some(if self.models.is_none() {
+            "No models available. Is your local model running, or a provider set up?".into()
+        } else {
+            "No matches".into()
+        })
+    }
+
     fn update_matches(
         &mut self,
         query: String,

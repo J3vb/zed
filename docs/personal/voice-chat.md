@@ -6,6 +6,8 @@
 
 Praat je door een antwoord heen, dan stopt het voorlezen en gaat je nieuwe bericht weg. Met **Stop** gaat de microfoon uit. Dat gebeurt ook als de chat niet meer in beeld is.
 
+Is er geen model gekozen of bereikbaar, dan blijft je tekst in het berichtvak staan en meldt Zed dat. Kies een model en verstuur daarna.
+
 Instellingen staan op de AI-pagina onder **Voice**: antwoorden voorlezen, automatisch versturen en de stem.
 
 Je stem wordt op deze pc omgezet in tekst. De tekst gaat daarna naar de agent van die chat, net als een getypt bericht.
