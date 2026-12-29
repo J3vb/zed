@@ -22,7 +22,7 @@ use util::ResultExt as _;
 use uuid::Uuid;
 use work::agent_progress;
 
-use crate::{Controller, LocalProject, machine_name, voice::HostedVoice};
+use crate::{Controller, LocalProject, machine_name};
 
 struct ProjectHost {
     files: Entity<PersonalProject>,
@@ -60,7 +60,6 @@ pub(super) struct Hosting {
     requests: Vec<Uuid>,
     last_refresh: Instant,
     last_cleanup: Option<Instant>,
-    voice: Option<HostedVoice>,
 }
 
 impl Hosting {
@@ -123,7 +122,6 @@ impl Hosting {
             requests: Vec::new(),
             last_refresh: Instant::now(),
             last_cleanup: None,
-            voice: None,
         })
     }
 
@@ -141,9 +139,6 @@ impl Hosting {
             self.server
                 .registry()
                 .expire_results(personal_network::timestamp().saturating_sub(14 * 86400))?;
-        }
-        if self.voice.as_ref().is_some_and(HostedVoice::is_abandoned) {
-            self.voice = None;
         }
         if (self.server.online() || self.resume_on_unlock) && !self.projects_unchanged(cx) {
             self.pause_changed_project(journal)?;
@@ -175,19 +170,6 @@ impl Hosting {
                             )?;
                             return Err(error);
                         }
-                    }
-                    Work::Voice {
-                        origin,
-                        input,
-                        reply,
-                    } => {
-                        let environment = &self.environment;
-                        reply.send(HostedVoice::handle(
-                            &mut self.voice,
-                            origin.id(),
-                            input,
-                            |events| environment.start_voice(events),
-                        ));
                     }
                     Work::Read {
                         origin,

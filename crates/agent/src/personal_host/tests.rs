@@ -185,10 +185,6 @@ async fn personal_host_survives_sixteen_minutes_without_desktop(cx: &mut TestApp
     assert_eq!(result.status, HostStatus::Completed);
     assert_eq!(result.command_id, Some(command_id));
     assert!(result.text.contains("before disconnect after disconnect"));
-    assert_eq!(
-        (result.turn, result.answer.as_str()),
-        (1, "before disconnect after disconnect")
-    );
     assert_eq!(&*outcomes.borrow(), &[(command_id, HostStatus::Completed)]);
 
     let local = panel.update(cx, |thread, cx| {

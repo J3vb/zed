@@ -5,7 +5,7 @@ pub use activity::ActiveTurn;
 mod tests;
 
 use snapshot::outcome;
-pub use snapshot::{HostStatus, PendingPermission, ThreadSnapshot, spoken_text};
+pub use snapshot::{HostStatus, PendingPermission, ThreadSnapshot};
 
 use std::sync::Arc;
 

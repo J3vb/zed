@@ -56,11 +56,6 @@ impl Desktop {
             _ => {}
         }
         match (request, response) {
-            (Request::Voice(input), response) => {
-                if let Some(voice) = &mut self.voice {
-                    voice.received(input.conversation, response);
-                }
-            }
             (Request::Status { project, id }, Response::Status(Some(update)))
                 if id == update.id =>
             {
@@ -161,21 +156,13 @@ impl Desktop {
             {
                 self.note = Some(text);
             }
-            (
-                Query::Thread { id, .. },
-                Response::Thread {
-                    revision,
-                    progress,
-                    answer,
-                },
-            ) if selection.tab == Tab::Threads
-                && selection.item.as_ref() == Some(&id)
-                && progress.thread.as_ref() == Some(&id) =>
+            (Query::Thread { id, .. }, Response::Thread { revision, progress })
+                if selection.tab == Tab::Threads
+                    && selection.item.as_ref() == Some(&id)
+                    && progress.thread.as_ref() == Some(&id) =>
             {
                 self.thread_revision = Some(revision);
                 self.thread = Some(progress);
-                self.answer = answer;
-                self.has_answer = true;
             }
             (_, Response::Error(problem)) => self.error = Some(problem.to_string()),
             _ => {}
@@ -273,18 +260,6 @@ impl Desktop {
                 }
                 if !selected {
                     return;
-                }
-                if matches!(
-                    action,
-                    Action::Prompt {
-                        thread: Some(_),
-                        ..
-                    }
-                ) && let Some(thread) = &mut self.thread
-                {
-                    // The agent works on it now, also before the thread is read again.
-                    thread.phase = progress.phase;
-                    self.thread_revision = None;
                 }
                 if matches!(action, Action::Prompt { thread: None, .. })
                     && unchanged

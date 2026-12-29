@@ -13,9 +13,6 @@ use std::{
 };
 use util::ResultExt as _;
 use uuid::Uuid;
-use voice_chat::{
-    LISTENING_SAMPLE_RATE, LocalVoiceEngine, VoiceEngine, VoiceEventSender, VoiceModels,
-};
 
 pub(super) trait Environment {
     fn session(&mut self) -> Result<SessionStatus>;
@@ -23,7 +20,6 @@ pub(super) trait Environment {
     fn network_matches(&self) -> bool;
     fn health(&self, cx: &mut App) -> Task<Result<(), Event>>;
     fn model_allowed(&self, host: &PersonalHost, thread: &str, cx: &App) -> bool;
-    fn start_voice(&self, events: VoiceEventSender) -> Result<Box<dyn VoiceEngine>>;
 }
 
 pub(super) struct Laptop {
@@ -64,19 +60,6 @@ impl Environment for Laptop {
 
     fn model_allowed(&self, host: &PersonalHost, thread: &str, cx: &App) -> bool {
         LocalAgentsPage::uses_local_models(host, thread, cx)
-    }
-
-    fn start_voice(&self, events: VoiceEventSender) -> Result<Box<dyn VoiceEngine>> {
-        let models = VoiceModels::in_data_dir();
-        ensure!(
-            models.is_installed(),
-            "The laptop has no speech models yet. Open a chat on the laptop, click the microphone and download them."
-        );
-        Ok(Box::new(LocalVoiceEngine::start(
-            models,
-            LISTENING_SAMPLE_RATE,
-            events,
-        )?))
     }
 }
 

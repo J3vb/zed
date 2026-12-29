@@ -388,16 +388,3 @@ fn late_receipt_uses_the_most_recent_change_exactly_once() {
     assert_eq!(desktop.generation, generation);
     assert_eq!(desktop.last_result().map(|update| update.sequence), Some(3));
 }
-
-#[test]
-fn spoken_text_joins_what_was_already_typed() {
-    let mut desktop = desktop();
-    let selection = desktop.selection.clone();
-    let generation = desktop.generation;
-    desktop.add_to_draft(&selection, "");
-    assert_eq!(desktop.generation, generation);
-    desktop.add_to_draft(&selection, "Fix the search");
-    desktop.add_to_draft(&selection, "and test it.");
-    assert_eq!(desktop.draft().text, "Fix the search and test it.");
-    assert!(desktop.generation > generation);
-}

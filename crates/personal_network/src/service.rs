@@ -15,7 +15,7 @@ pub use client::{Client, ClientEvent};
 
 use crate::{
     Admission, Command, Device, Event, Gate, Journal, Pending, Problem, Query, Registry, Request,
-    Response, Rights, Session, SharedProject, VoiceInput,
+    Response, Rights, Session, SharedProject,
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -76,11 +76,6 @@ pub enum Work {
         origin: Session,
         project: String,
         query: Query,
-        reply: Reply,
-    },
-    Voice {
-        origin: Session,
-        input: VoiceInput,
         reply: Reply,
     },
 }
@@ -356,19 +351,6 @@ impl Server {
                                     origin: session,
                                     project,
                                     query,
-                                    reply,
-                                }));
-                            }
-                            reply.send(Response::Error(Problem::Denied));
-                        }
-                        Request::Voice(input) => {
-                            let allowed = self.gate.projects(&session).is_ok_and(|projects| {
-                                projects.iter().any(|project| project.rights.agent)
-                            });
-                            if allowed {
-                                return Ok(Some(Work::Voice {
-                                    origin: session,
-                                    input,
                                     reply,
                                 }));
                             }

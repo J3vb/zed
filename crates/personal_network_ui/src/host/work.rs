@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use futures::FutureExt as _;
 use gpui::{App, Context, Entity, Task};
 use personal_network::{
-    Action, Answer, Command, Journal, Phase, Problem, Progress, Query, Question, Response, Rights,
+    Action, Command, Journal, Phase, Problem, Progress, Query, Question, Response, Rights,
 };
 use second_brain_ui::SecondBrainStore;
 use util::ResultExt as _;
@@ -105,10 +105,6 @@ impl Hosting {
                             match state.snapshot_if_changed(&thread, known_version, cx) {
                                 Ok(Some(snapshot)) => Response::Thread {
                                     revision: snapshot.revision,
-                                    answer: Answer {
-                                        turn: snapshot.turn,
-                                        text: snapshot.answer.clone(),
-                                    },
                                     progress: agent_progress(&host, snapshot, cx),
                                 },
                                 Ok(None) => Response::NotModified,
