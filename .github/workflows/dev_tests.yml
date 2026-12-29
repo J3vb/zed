@@ -61,6 +61,8 @@ jobs:
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         cache-on-failure: true
+    # The cache drops the libraries that this crate unpacks, so it has to unpack them again.
+    - run: cargo clean -p sherpa-onnx-sys
     - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
       with:
         tool: nextest

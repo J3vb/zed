@@ -78,6 +78,11 @@ jobs:
           key: windows-personal-release-${{ matrix.arch }}
           cache-on-failure: true
 
+      # The cache drops the libraries that this crate unpacks, so it has to unpack them again.
+      - name: Rebuild the speech engine
+        shell: pwsh
+        run: cargo clean --release --target ${{ matrix.target }} -p sherpa-onnx-sys
+
       - name: Build and package Zed Personal (${{ matrix.arch }})
         shell: pwsh
         run: ./script/personal-windows-release.ps1 -Architecture ${{ matrix.arch }}
