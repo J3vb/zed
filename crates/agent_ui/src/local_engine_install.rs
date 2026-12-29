@@ -401,9 +401,9 @@ impl Build {
 }
 
 /// Counts what is downloaded through another client.
-struct CountingClient {
-    http_client: Arc<dyn HttpClient>,
-    progress: Arc<InstallProgress>,
+pub(crate) struct CountingClient {
+    pub http_client: Arc<dyn HttpClient>,
+    pub progress: Arc<InstallProgress>,
 }
 
 impl HttpClient for CountingClient {
@@ -427,7 +427,7 @@ impl HttpClient for CountingClient {
                 .unwrap_or(0);
             anyhow::ensure!(
                 total <= MAX_ARCHIVE_BYTES,
-                "llama.cpp download exceeds maximum allowed archive size"
+                "The download exceeds the maximum allowed size"
             );
             progress.received.store(0, Relaxed);
             progress.total.store(total, Relaxed);
@@ -456,7 +456,7 @@ impl AsyncRead for CountingReader {
             if total_received > MAX_ARCHIVE_BYTES {
                 return Poll::Ready(Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "llama.cpp archive exceeded maximum allowed download size",
+                    "The download exceeded the maximum allowed size",
                 )));
             }
         }

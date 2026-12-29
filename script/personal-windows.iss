@@ -42,6 +42,8 @@ Name: "addtopath"; Description: "Add zed-personal CLI to PATH"; GroupDescription
 Source: "{#StagingDir}\ZedPersonal.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StagingDir}\bin\zed-personal.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StagingDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StagingDir}\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StagingDir}\sherpa-onnx-c-api.dll"; DestDir: "{app}"; Flags: ignoreversion
 #ifexist StagingDir + "\x64\OpenConsole.exe"
 Source: "{#StagingDir}\x64\OpenConsole.exe"; DestDir: "{app}\x64"; Flags: ignoreversion
 #endif
