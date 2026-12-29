@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use collections::BTreeMap;
 use fs::Fs;
 use language_models::provider::llama_cpp::LlamaCppServerSettings;
+use rand::{TryRngCore as _, rngs::OsRng};
 use url::Url;
 use util::{
     command::{Stdio, new_std_command},
@@ -18,6 +19,24 @@ use util::{
 use crate::local_engine_install::installed_program;
 
 const PROGRAM_NAME: &str = "llama-server";
+
+const SCRUBBED_SECRET_ENV_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AZURE_OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
+    "GROQ_API_KEY",
+    "ZED_CLIENT_CHECKSUM_SEED",
+];
 
 /// Everything that decides how Zed runs `llama-server`.
 #[derive(Clone, PartialEq)]
@@ -37,14 +56,48 @@ impl EngineConfig {
         api_url: &str,
         api_key: Option<Arc<str>>,
     ) -> Result<Self> {
+        let api_key = match api_key {
+            Some(raw_key) => {
+                let trimmed = raw_key.trim();
+                ensure!(
+                    !trimmed.chars().any(|character| character.is_control()),
+                    "The llama.cpp API key contains invalid control characters."
+                );
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.len() == raw_key.len() {
+                    Some(raw_key)
+                } else {
+                    Some(Arc::from(trimmed))
+                }
+            }
+            None => None,
+        };
         ensure!(
             !settings.allow_network || api_key.is_some(),
             "Set an API key before you let other PCs in."
         );
+        let program = settings
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        if let Some(program_path) = &program {
+            ensure!(
+                is_program_path(program_path),
+                "Choose the program that is called llama-server."
+            );
+        }
         Ok(Self {
-            program: settings.path.as_ref().map(PathBuf::from),
+            program,
             port: port_of(api_url).context("The llama.cpp address has no port")?,
-            models_dir: settings.models_dir.as_ref().map(PathBuf::from),
+            models_dir: settings
+                .models_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
             allow_network: settings.allow_network,
             sleep_after_minutes: settings.sleep_after_minutes,
             context_sizes: settings
@@ -56,6 +109,14 @@ impl EngineConfig {
         })
     }
 
+    pub fn allows_network(&self) -> bool {
+        self.allow_network
+    }
+
+    pub fn matches_connection(&self, port: u16, key: Option<&str>) -> bool {
+        self.port == port && self.api_key.as_deref() == key
+    }
+
     pub fn context_size(&self, model: &str) -> Option<u64> {
         self.context_sizes.get(model).copied()
     }
@@ -63,9 +124,13 @@ impl EngineConfig {
     /// Writes the options per model, which llama.cpp only takes from a file.
     ///
     /// Returns the program to run: the user's choice, else what Zed installed, else
-    /// what the PATH holds.
+    /// an absolute binary path resolved from safe `PATH` directories.
     pub async fn prepare(&self, fs: &dyn Fs) -> Result<PathBuf> {
         if let Some(program) = &self.program {
+            ensure!(
+                is_program_path(program),
+                "Choose the program that is called llama-server."
+            );
             ensure!(
                 fs.is_file(program).await,
                 "Couldn't find {}. Choose the llama.cpp program again.",
@@ -79,25 +144,33 @@ impl EngineConfig {
                 models_dir.display()
             );
         }
-        fs.create_dir(&engine_dir()).await?;
-        fs.atomic_write(presets_path(), self.presets()).await?;
+        let dir = engine_dir();
+        fs.create_dir(&dir).await?;
+        tighten_unix_dir_permissions(&dir);
+        let presets_file = presets_path();
+        fs.atomic_write(presets_file.clone(), self.presets())
+            .await?;
+        tighten_unix_file_permissions(&presets_file);
         // Reset the log file on each start so it never grows without bound.
-        fs.atomic_write(log_path(), String::new()).await?;
+        let log_file = log_path();
+        fs.atomic_write(log_file.clone(), String::new()).await?;
+        tighten_unix_file_permissions(&log_file);
         if let Some(program) = &self.program {
             return Ok(program.clone());
         }
         let installed = installed_program();
-        Ok(if fs.is_file(&installed).await {
-            installed
-        } else {
-            PROGRAM_NAME.into()
-        })
+        if fs.is_file(&installed).await {
+            return Ok(installed);
+        }
+        find_program_on_path().context(
+            "Couldn't find llama-server. Install llama.cpp or choose the program on the Server tab.",
+        )
     }
 
     fn presets(&self) -> String {
         self.context_sizes
             .iter()
-            .filter(|(model, _)| !model.contains([']', '\n', '\r']))
+            .filter(|(model, _)| is_safe_preset_section_name(model))
             .map(|(model, size)| format!("[{model}]\nctx-size = {size}\n"))
             .collect()
     }
@@ -113,13 +186,14 @@ impl EngineConfig {
             host.into(),
             "--port".into(),
             self.port.to_string().into(),
+            "--no-webui".into(),
             "--log-file".into(),
             log_path().into(),
         ];
         if let Some(models_dir) = &self.models_dir {
             arguments.extend(["--models-dir".into(), models_dir.into()]);
         }
-        if !self.context_sizes.is_empty() {
+        if !self.presets().is_empty() {
             arguments.extend(["--models-preset".into(), presets_path().into()]);
         }
         if self.sleep_after_minutes > 0 {
@@ -132,7 +206,12 @@ impl EngineConfig {
     /// Starts the server without a model, so that it can download and switch models.
     pub fn spawn(&self, program: &Path) -> Result<Child> {
         let mut command = new_std_command(program);
+        let working_dir = engine_dir();
+        if working_dir.is_dir() {
+            command.current_dir(working_dir);
+        }
         command.args(self.arguments());
+        scrub_inherited_environment(&mut command);
         if let Some(api_key) = &self.api_key {
             // Unlike an argument, this doesn't show up in the list of processes.
             command.env("LLAMA_API_KEY", &**api_key);
@@ -154,6 +233,120 @@ impl EngineConfig {
     }
 }
 
+fn is_safe_preset_section_name(model: &str) -> bool {
+    let trimmed = model.trim();
+    !trimmed.is_empty()
+        && trimmed != "*"
+        && !trimmed.eq_ignore_ascii_case("version")
+        && !trimmed.starts_with([';', '#'])
+        && !model
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '[' | ']' | '='))
+}
+
+fn scrub_inherited_environment(command: &mut std::process::Command) {
+    command.env_remove("LLAMA_API_KEY");
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|name| name.starts_with("LLAMA_ARG_"))
+        {
+            command.env_remove(key);
+        }
+    }
+    for variable in SCRUBBED_SECRET_ENV_VARS {
+        command.env_remove(variable);
+    }
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+pub(crate) fn tighten_unix_dir_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        use util::ResultExt as _;
+        if let Ok(metadata) = std::fs::symlink_metadata(path)
+            && metadata.file_type().is_dir()
+        {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).log_err();
+        }
+    }
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn tighten_unix_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        use util::ResultExt as _;
+        if let Ok(metadata) = std::fs::symlink_metadata(path)
+            && metadata.file_type().is_file()
+        {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).log_err();
+        }
+    }
+}
+
+pub(crate) fn generate_api_key() -> String {
+    let mut bytes = [0u8; 32];
+    if OsRng.try_fill_bytes(&mut bytes).is_ok() {
+        return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    }
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn safe_absolute_path_env() -> Option<OsString> {
+    let raw_path = std::env::var_os("PATH")?;
+    let absolute_dirs: Vec<PathBuf> = std::env::split_paths(&raw_path)
+        .filter(|directory| !directory.as_os_str().is_empty() && directory.is_absolute())
+        .collect();
+    std::env::join_paths(absolute_dirs).ok()
+}
+
+pub(crate) fn find_program_on_path() -> Option<PathBuf> {
+    let filtered_path = safe_absolute_path_env()?;
+    which::which_in_global(PROGRAM_NAME, Some(filtered_path))
+        .ok()
+        .and_then(|mut matches| matches.next())
+}
+
+/// Resolves `nvidia-smi` via trusted system directories on Windows or absolute
+/// `PATH` entries on Unix so `CreateProcessW` never searches the current directory.
+pub(crate) fn nvidia_smi_program() -> PathBuf {
+    if cfg!(windows) {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let system32_candidate = system_root.join("System32").join("nvidia-smi.exe");
+        if system32_candidate.is_file() {
+            return system32_candidate;
+        }
+        let program_files = std::env::var_os("ProgramW6432")
+            .or_else(|| std::env::var_os("ProgramFiles"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        let nvsmi_candidate = program_files
+            .join("NVIDIA Corporation")
+            .join("NVSMI")
+            .join("nvidia-smi.exe");
+        if nvsmi_candidate.is_file() {
+            return nvsmi_candidate;
+        }
+        return system32_candidate;
+    }
+    safe_absolute_path_env()
+        .and_then(|filtered_path| {
+            which::which_in_global("nvidia-smi", Some(filtered_path))
+                .ok()
+                .and_then(|mut matches| matches.next())
+        })
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/nvidia-smi"))
+}
+
 pub(crate) fn engine_dir() -> PathBuf {
     paths::data_dir().join("llama.cpp")
 }
@@ -171,12 +364,16 @@ pub(crate) fn read_log_tail(path: &Path) -> Option<String> {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
     const MAX_TAIL_BYTES: u64 = 16 * 1024;
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return None;
+    }
     let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let len = metadata.len();
     let start = len.saturating_sub(MAX_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::with_capacity((len - start) as usize);
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(MAX_TAIL_BYTES).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -212,11 +409,15 @@ pub(crate) enum ProgramSource {
 
 impl ProgramSource {
     pub async fn detect(settings: &LlamaCppServerSettings, fs: &dyn Fs) -> Self {
-        if settings.path.is_some() {
+        if settings
+            .path
+            .as_deref()
+            .is_some_and(|path| !path.trim().is_empty())
+        {
             Self::Chosen
         } else if fs.is_file(&installed_program()).await {
             Self::InstalledByZed
-        } else if which::which(PROGRAM_NAME).is_ok() {
+        } else if find_program_on_path().is_some() {
             Self::Path
         } else {
             Self::Missing
@@ -225,10 +426,15 @@ impl ProgramSource {
 }
 
 pub(crate) fn is_program_path(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case(PROGRAM_NAME))
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case(PROGRAM_NAME) || name.eq_ignore_ascii_case("llama-server.exe")
+        })
 }
+
+mod model_listener;
+pub(crate) use model_listener::{ListenerCheck, ModelListener};
 
 #[cfg(test)]
 mod tests {
@@ -272,7 +478,10 @@ mod tests {
         let url = "http://localhost:18080";
         let config = EngineConfig::new(&LlamaCppServerSettings::default(), url, None).unwrap();
         let arguments = text(config.arguments());
-        assert!(arguments.starts_with("--host 127.0.0.1 --port 18080"));
+        assert!(
+            arguments.starts_with("--host 127.0.0.1 --port 18080 --no-webui"),
+            "{arguments}"
+        );
         for absent in ["--models-dir", "--models-preset", "--sleep-idle-seconds"] {
             assert!(!arguments.contains(absent), "{arguments}");
         }
@@ -282,22 +491,56 @@ mod tests {
         shared.sleep_after_minutes = 15;
         shared.models_dir = Some("/models".into());
         assert!(EngineConfig::new(&shared, url, None).is_err());
-        let config = EngineConfig::new(&shared, url, Some("secret".into())).unwrap();
+        assert!(EngineConfig::new(&shared, url, Some("   ".into())).is_err());
+        let config = EngineConfig::new(&shared, url, Some("placeholder-key".into())).unwrap();
         let arguments = text(config.arguments());
-        assert!(arguments.starts_with("--host 0.0.0.0"));
+        assert!(arguments.starts_with("--host 0.0.0.0 --port 18080 --no-webui"));
         assert!(arguments.contains("--models-dir /models"));
         assert!(arguments.contains("--sleep-idle-seconds 900"));
-        assert!(!arguments.contains("secret"));
+        assert!(!arguments.contains("placeholder-key"));
     }
 
     #[test]
-    fn presets_hold_the_context_sizes() {
-        let config = EngineConfig::new(&settings(), "http://localhost:1", None).unwrap();
+    fn presets_hold_the_context_sizes_and_reject_ini_injection() {
+        let mut custom = settings();
+        for unsafe_name in [
+            "*",
+            "version",
+            "VERSION",
+            "bad[section",
+            "bad]section",
+            "key=value",
+            ";comment",
+            "line\nbreak",
+        ] {
+            custom.models.insert(
+                unsafe_name.to_string(),
+                LlamaCppModelSettingsContent {
+                    context_size: Some(8192),
+                    thinking: None,
+                },
+            );
+        }
+        let config = EngineConfig::new(&custom, "http://localhost:1", None).unwrap();
         assert_eq!(
             config.presets(),
             "[acme/Tiny-1B-GGUF:Q4_K_M]\nctx-size = 262144\n"
         );
         assert!(text(config.arguments()).contains("--models-preset"));
+    }
+
+    #[test]
+    fn program_path_accepts_only_llama_server_binary_names() {
+        assert!(is_program_path(Path::new("/usr/local/bin/llama-server")));
+        assert!(is_program_path(Path::new("/opt/llama/llama-server.exe")));
+        assert!(!is_program_path(Path::new("/tmp/llama-server.sh")));
+        assert!(!is_program_path(Path::new("/tmp/llama-server.bat")));
+        assert!(!is_program_path(Path::new("/usr/bin/sh")));
+        #[cfg(windows)]
+        {
+            assert!(is_program_path(Path::new(r"C:\llama\llama-server.exe")));
+            assert!(!is_program_path(Path::new(r"C:\Windows\System32\cmd.exe")));
+        }
     }
 
     #[test]

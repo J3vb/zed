@@ -352,6 +352,18 @@ impl Conversation {
         for request in thread_state.pending_permission_requests() {
             self.add_permission_request(&session_id, &request.id);
         }
+        // A hosted thread can already be waiting for input before its first view opens.
+        for entry in thread_state.entries() {
+            if let AgentThreadEntry::Elicitation(id) = entry
+                && let Some((_, request)) = thread_state.elicitation(id)
+                && matches!(request.status, ElicitationStatus::Pending { .. })
+            {
+                self.elicitation_requests
+                    .entry(session_id.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
 
         let subscription = cx.subscribe(&thread, {
             let session_id = session_id.clone();
@@ -17344,6 +17356,61 @@ pub(crate) mod tests {
         thread.read_with(cx, |thread, _cx| {
             assert_eq!(thread.status(), ThreadStatus::Idle);
         });
+    }
+
+    #[cfg(feature = "audio")]
+    #[gpui::test]
+    async fn test_spoken_message_joins_typed_text_and_interrupts(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let markdown = |cx: &mut VisualTestContext| {
+            thread_view.read_with(cx, |view, cx| view.thread.read(cx).to_markdown(cx))
+        };
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.voice_chat.get_or_insert_default().send_after_pause = Some(false);
+                });
+            });
+        });
+        let message_editor = message_editor(&conversation_view, cx);
+        message_editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("Typed", window, cx);
+        });
+        thread_view.update_in(cx, |view, window, cx| {
+            view.receive_spoken_message("and spoken.", false, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            message_editor.read_with(cx, |editor, cx| editor.text(cx)),
+            "Typed and spoken."
+        );
+        assert_eq!(markdown(cx), "");
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.voice_chat.get_or_insert_default().send_after_pause = Some(true);
+                });
+            });
+        });
+        thread_view.update_in(cx, |view, window, cx| {
+            view.receive_spoken_message("Go.", false, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(markdown(cx).contains("Typed and spoken. Go."));
+
+        thread_view.update_in(cx, |view, window, cx| {
+            view.receive_spoken_message("Stop, do this.", true, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(markdown(cx).contains("## User\n\nStop, do this."));
     }
 
     #[gpui::test]

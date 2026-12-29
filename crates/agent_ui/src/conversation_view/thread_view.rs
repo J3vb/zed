@@ -61,6 +61,9 @@ use super::subagent_card::{
 };
 use super::*;
 
+#[cfg(feature = "audio")]
+mod voice;
+
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
 pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
@@ -823,6 +826,8 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    #[cfg(feature = "audio")]
+    voice_chat: voice::VoiceChat,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1418,6 +1423,8 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            #[cfg(feature = "audio")]
+            voice_chat: Default::default(),
         };
 
         this.sync_reported_activity(cx);
@@ -5844,6 +5851,14 @@ impl ThreadView {
                 )
         });
 
+        #[cfg(feature = "audio")]
+        let (voice_bar, voice_button) = (
+            self.render_voice_bar(cx),
+            Some(self.render_voice_button(cx)),
+        );
+        #[cfg(not(feature = "audio"))]
+        let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
+
         h_flex()
             .py_2()
             .bg(editor_bg_color)
@@ -5918,6 +5933,7 @@ impl ThreadView {
                                 )
                             }),
                     )
+                    .children(voice_bar)
                     .child(
                         h_flex()
                             .w_full()
@@ -5956,6 +5972,7 @@ impl ThreadView {
                                             .children(self.mode_selector.clone())
                                             .children(self.model_selector.clone()),
                                     })
+                                    .children(voice_button)
                                     .child(self.render_send_button(cx)),
                             ),
                     ),

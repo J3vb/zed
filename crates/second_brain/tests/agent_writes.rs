@@ -288,7 +288,7 @@ fn agents_get_the_safe_tools_only() {
         brain,
         writes,
     } = setup(false);
-    let handler = McpHandler::with_agent_writes(brain.clone(), writes);
+    let handler = McpHandler::with_agent_writes(brain, writes);
     let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let response: Value =
         serde_json::from_str(&handler.handle_json_rpc(&request.to_string()).unwrap()).unwrap();
@@ -357,4 +357,52 @@ fn approving_a_fact_for_a_new_project_links_its_repository() {
 
     let project = brain.workspace_project(&folder).unwrap().unwrap();
     assert_eq!((project.slug.as_str(), project.exists), ("shop", true));
+}
+
+#[test]
+fn pending_proposals_are_capped_and_never_evict_saved_undo_history() {
+    let Fixture {
+        directory: _directory,
+        brain,
+        writes,
+    } = setup(false);
+
+    // Save an approved replacement so it carries an undo RestorePoint.
+    writes.add_fact(fact("Port is 8080.")).unwrap();
+    let initial_change = writes
+        .propose_change(ChangeRequest {
+            path: FACTS.to_string(),
+            old_text: "Port is 8080.".to_string(),
+            new_text: "Port is 9090.".to_string(),
+            reason: "Updated port".to_string(),
+            agent: "Claude".to_string(),
+        })
+        .unwrap();
+    writes.approve(&initial_change.id).unwrap();
+    assert_eq!(content(&brain, FACTS), "- Port is 9090.\n");
+
+    // Flood Waiting proposals up to the 100-entry pending cap.
+    for index in 0..100 {
+        writes
+            .propose_change(ChangeRequest {
+                path: FACTS.to_string(),
+                old_text: "Port is 9090.".to_string(),
+                new_text: format!("Port is {}.", 10_000 + index),
+                reason: "Proposal flood".to_string(),
+                agent: "Codex".to_string(),
+            })
+            .unwrap();
+    }
+    let overflow = writes.propose_change(ChangeRequest {
+        path: FACTS.to_string(),
+        old_text: "Port is 9090.".to_string(),
+        new_text: "Port is 19999.".to_string(),
+        reason: "One too many".to_string(),
+        agent: "Codex".to_string(),
+    });
+    assert!(overflow.is_err(), "101st waiting proposal must be rejected");
+
+    // The Saved replacement entry and its RestorePoint must still exist and undo cleanly.
+    writes.undo(&initial_change.id).unwrap();
+    assert_eq!(content(&brain, FACTS), "- Port is 8080.\n");
 }

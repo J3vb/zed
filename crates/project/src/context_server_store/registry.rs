@@ -17,7 +17,11 @@ pub struct ContextServerHttpEndpoint {
 pub trait ContextServerDescriptor {
     /// Returned by servers that are reached over HTTP instead of started with
     /// [`Self::command`].
-    fn http_endpoint(&self, _cx: &AsyncApp) -> Option<Task<Result<ContextServerHttpEndpoint>>> {
+    fn http_endpoint(
+        &self,
+        _worktree_store: Entity<WorktreeStore>,
+        _cx: &AsyncApp,
+    ) -> Option<Task<Result<Option<ContextServerHttpEndpoint>>>> {
         None
     }
 

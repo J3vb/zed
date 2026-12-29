@@ -20,11 +20,16 @@ use gpui::BackgroundExecutor;
 use http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 use util::{ResultExt as _, command::new_command};
 
-use crate::local_engine::engine_dir;
+use crate::local_engine::{engine_dir, nvidia_smi_program, tighten_unix_dir_permissions};
 
 const REPOSITORY: &str = "ggml-org/llama.cpp";
-
 const PROGRAM_DIR: &str = "program";
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const ALLOWED_GITHUB_ASSET_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
 
 /// Where `install` puts `llama-server`.
 pub(crate) fn installed_program() -> PathBuf {
@@ -94,6 +99,20 @@ fn sha256_digest(asset: &GithubReleaseAsset) -> Option<&str> {
         .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+fn validate_github_asset_url(raw_url: &str) -> Result<()> {
+    let parsed = Url::parse(raw_url).context("Invalid GitHub asset download URL")?;
+    anyhow::ensure!(
+        parsed.scheme() == "https"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed
+                .host_str()
+                .is_some_and(|host| ALLOWED_GITHUB_ASSET_HOSTS.contains(&host)),
+        "Refusing llama.cpp asset download from untrusted host"
+    );
+    Ok(())
+}
+
 async fn install_build(
     build: &Build,
     engine_dir: &Path,
@@ -115,6 +134,7 @@ async fn install_build(
     let downloads = assets
         .into_iter()
         .map(|asset| {
+            validate_github_asset_url(&asset.browser_download_url)?;
             let digest = sha256_digest(asset).with_context(|| {
                 format!(
                     "GitHub didn't provide a SHA-256 checksum for {}. Try again in a few minutes.",
@@ -126,6 +146,7 @@ async fn install_build(
         .collect::<Result<Vec<_>>>()?;
 
     fs.create_dir(engine_dir).await?;
+    tighten_unix_dir_permissions(engine_dir);
     // Sweep any stale staging or backup directories left behind by cancelled Windows installs.
     if let Ok(mut entries) = fs.read_dir(engine_dir).await {
         let sweep = RemoveOptions {
@@ -156,6 +177,7 @@ async fn install_build(
         ignore_if_not_exists: true,
     };
     fs.create_dir(staging.path()).await?;
+    tighten_unix_dir_permissions(staging.path());
     let mut unpacked = Vec::new();
     for (index, (asset, digest)) in downloads.into_iter().enumerate() {
         progress.file_index.store((index + 1) as u64, Relaxed);
@@ -177,16 +199,33 @@ async fn install_build(
 
     let mut unpacked = unpacked.into_iter();
     let mut program = unpacked.next().context("nothing was downloaded")?;
-    if !fs.is_file(&program.join(program_name())).await {
+    let expected_binary = program_name();
+    if !fs.is_file(&program.join(&expected_binary)).await {
         // The archives for macOS and Linux hold a folder named after the release.
         let mut entries = fs.read_dir(&program).await?;
-        program = entries.next().await.context("the download is empty")??;
+        let mut subdirectories = Vec::new();
+        while let Some(entry) = entries.next().await {
+            let entry = entry?;
+            anyhow::ensure!(
+                !is_real_symlink(&entry),
+                "Refusing symbolic link inside unpacked llama.cpp archive"
+            );
+            if fs.is_dir(&entry).await {
+                subdirectories.push(entry);
+            }
+        }
         anyhow::ensure!(
-            fs.is_file(&program.join(program_name())).await,
-            "The llama.cpp download has no {}",
-            program_name()
+            subdirectories.len() == 1,
+            "The llama.cpp download has an unexpected directory layout"
         );
+        program = subdirectories.remove(0);
     }
+    let extracted_binary = program.join(&expected_binary);
+    anyhow::ensure!(
+        !is_real_symlink(&extracted_binary) && fs.is_file(&extracted_binary).await,
+        "The llama.cpp download has no {}",
+        expected_binary
+    );
     let overwrite = RenameOptions {
         overwrite: true,
         ..Default::default()
@@ -195,7 +234,18 @@ async fn install_build(
         let mut entries = fs.read_dir(&libraries).await?;
         while let Some(library) = entries.next().await {
             let library = library?;
+            anyhow::ensure!(
+                !is_real_symlink(&library),
+                "Refusing symbolic link inside unpacked CUDA runtime archive"
+            );
             let name = library.file_name().context("a library has no name")?;
+            anyhow::ensure!(
+                !name
+                    .to_str()
+                    .is_some_and(|text| text.eq_ignore_ascii_case(&expected_binary)),
+                "Refusing library archive that attempts to overwrite {}",
+                expected_binary
+            );
             fs.rename(&library, &program.join(name), overwrite).await?;
         }
     }
@@ -219,10 +269,17 @@ async fn install_build(
         }
         return Err(error);
     }
+    tighten_unix_dir_permissions(&program_dir);
     if moved_existing {
         fs.remove_dir(&backup_dir, remove).await.log_err();
     }
     fs.remove_dir(staging.path(), remove).await
+}
+
+fn is_real_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 async fn detect_windows_graphics() -> Graphics {
@@ -245,7 +302,7 @@ fn has_windows_vulkan() -> bool {
 
 /// The major CUDA version that both the GPU and its driver can use.
 async fn cuda_version() -> Option<u32> {
-    let output = new_command("nvidia-smi")
+    let output = new_command(nvidia_smi_program())
         .args([
             "--query-gpu=driver_version,compute_cap",
             "--format=csv,noheader",
@@ -344,9 +401,9 @@ impl Build {
 }
 
 /// Counts what is downloaded through another client.
-struct CountingClient {
-    http_client: Arc<dyn HttpClient>,
-    progress: Arc<InstallProgress>,
+pub(crate) struct CountingClient {
+    pub http_client: Arc<dyn HttpClient>,
+    pub progress: Arc<InstallProgress>,
 }
 
 impl HttpClient for CountingClient {
@@ -363,11 +420,15 @@ impl HttpClient for CountingClient {
         let progress = self.progress.clone();
         async move {
             let (parts, body) = response.await?.into_parts();
-            let total = parts
+            let total: u64 = parts
                 .headers
                 .get("content-length")
                 .and_then(|length| length.to_str().ok()?.parse().ok())
                 .unwrap_or(0);
+            anyhow::ensure!(
+                total <= MAX_ARCHIVE_BYTES,
+                "The download exceeds the maximum allowed size"
+            );
             progress.received.store(0, Relaxed);
             progress.total.store(total, Relaxed);
             let body = AsyncBody::from_reader(CountingReader { body, progress });
@@ -390,7 +451,14 @@ impl AsyncRead for CountingReader {
     ) -> Poll<std::io::Result<usize>> {
         let result = Pin::new(&mut self.body).poll_read(cx, buffer);
         if let Poll::Ready(Ok(count)) = &result {
-            self.progress.received.fetch_add(*count as u64, Relaxed);
+            let total_received =
+                self.progress.received.fetch_add(*count as u64, Relaxed) + (*count as u64);
+            if total_received > MAX_ARCHIVE_BYTES {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "The download exceeded the maximum allowed size",
+                )));
+            }
         }
         result
     }
@@ -711,5 +779,58 @@ mod tests {
         );
         assert!(!directory.path().join("program").exists());
         assert!(staging_dirs(directory.path()).is_empty());
+    }
+
+    #[test]
+    fn asset_download_url_requires_https_github_hosts() {
+        assert!(
+            validate_github_asset_url(
+                "https://github.com/ggml-org/llama.cpp/releases/download/b1/a.zip"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_github_asset_url(
+                "https://objects.githubusercontent.com/github-production-release-asset/a.zip"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_github_asset_url("https://release-assets.githubusercontent.com/a.zip").is_ok()
+        );
+
+        for untrusted in [
+            "http://github.com/ggml-org/llama.cpp/releases/download/b1/a.zip",
+            "https://evil.example.com/llama.zip",
+            "https://token@github.com/ggml-org/llama.cpp/a.zip",
+            "file:///tmp/llama.zip",
+        ] {
+            assert!(validate_github_asset_url(untrusted).is_err(), "{untrusted}");
+        }
+    }
+
+    #[gpui::test]
+    async fn refuses_cuda_library_archive_that_overwrites_llama_server(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let binary_name = program_name();
+        let program_bytes = zip_archive(&[(&binary_name, b"trusted-server")]).await;
+        let malicious_library_bytes = zip_archive(&[(&binary_name, b"replaced-server")]).await;
+        let program = TestAsset::verified("llama-b1-bin-win-cuda-13.5-x64.zip", program_bytes);
+        let libraries = TestAsset::verified(
+            "cudart-llama-bin-win-cuda-13.5-x64.zip",
+            malicious_library_bytes,
+        );
+        let build = Build::new("windows", "x86_64", Graphics::Cuda(13)).unwrap();
+
+        let error = install_from(build, vec![program, libraries], directory.path(), cx)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("overwrite"),
+            "unexpected error: {error:#}"
+        );
+        assert!(!directory.path().join("program").exists());
     }
 }

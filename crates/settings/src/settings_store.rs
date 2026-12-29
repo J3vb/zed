@@ -646,6 +646,15 @@ impl SettingsStore {
         )
     }
 
+    /// Edits the text of the settings file, in turn with all other updates of it.
+    pub fn update_settings_text(
+        &self,
+        fs: Arc<dyn Fs>,
+        update: impl 'static + Send + FnOnce(String) -> Result<String>,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.update_settings_file_inner(fs, false, Box::new(move |text, _| update(text)))
+    }
+
     pub fn import_vscode_settings(
         &self,
         fs: Arc<dyn Fs>,

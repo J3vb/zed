@@ -33,6 +33,7 @@ actions!(
 pub fn init(cx: &mut App) {
     settings_ui::embed_in_workspace(cx);
     second_brain_ui::init(cx);
+    settings_sync::init(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         workspace.enable_full_area::<AgentPanel>(cx);

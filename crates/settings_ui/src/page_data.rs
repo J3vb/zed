@@ -140,6 +140,18 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Sync Between PCs".into(),
+                r#type: Default::default(),
+                json_path: Some(settings_sync::SETTINGS_PATH),
+                description: Some(
+                    "Use the same theme, fonts, layout and shortcuts on all your PCs.".into(),
+                ),
+                search_aliases: &["share", "laptop", "desktop", "backup", "second brain"],
+                in_json: false,
+                files: USER,
+                render: |_, scroll, window, cx| settings_sync::page(scroll, window, cx),
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Accessible Mode",
                 description: "Optimize Zed's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
@@ -9129,6 +9141,75 @@ fn collaboration_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
+    fn voice_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Voice"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Spoken Answers",
+                description: "Read answers aloud during a voice chat.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("voice_chat.spoken_answers"),
+                    pick: |settings_content| {
+                        settings_content
+                            .voice_chat
+                            .as_ref()?
+                            .spoken_answers
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .voice_chat
+                            .get_or_insert_default()
+                            .spoken_answers = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Send After a Pause",
+                description: "Send what you said as soon as you pause. When off, it stays in the message box until you send it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("voice_chat.send_after_pause"),
+                    pick: |settings_content| {
+                        settings_content
+                            .voice_chat
+                            .as_ref()?
+                            .send_after_pause
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .voice_chat
+                            .get_or_insert_default()
+                            .send_after_pause = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Voice",
+                description: "Which voice reads the answers. Voices 6 to 10 sound lower.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("voice_chat.voice"),
+                    pick: |settings_content| settings_content.voice_chat.as_ref()?.voice.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.voice_chat.get_or_insert_default().voice = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    should_do_titlecase: Some(false),
+                    ..Default::default()
+                })),
+                files: USER,
+            }),
+        ]
+    }
+
     fn general_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("General"),
@@ -9826,6 +9907,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             @vec,
             general_section(),
             agent_configuration_section(cx),
+            voice_section(),
             edit_prediction_language_settings_section(),
             edit_prediction_display_sub_section(),
         )
@@ -9834,9 +9916,21 @@ fn ai_page(cx: &App) -> SettingsPage {
 }
 
 fn network_page() -> SettingsPage {
-    fn network_section() -> [SettingsPageItem; 3] {
+    fn network_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader("Network"),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Server & Client".into(),
+                r#type: Default::default(),
+                json_path: Some(personal_network_ui::SETTINGS_PATH),
+                description: Some(
+                    "Share projects from this laptop or connect to a private server.".into(),
+                ),
+                search_aliases: &["personal", "laptop", "desktop", "pair", "backup", "devices"],
+                in_json: false,
+                files: USER,
+                render: |_, scroll, window, cx| personal_network_ui::settings(scroll, window, cx),
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Proxy",
                 description: "The proxy to use for network requests.",

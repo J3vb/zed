@@ -15,12 +15,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::SecondBrainError;
 use crate::project::ProjectScope;
 use crate::storage::{
-    parse_markdown_note, parse_relative_note_path, sha256_hex, title_fallback_from_path,
-    validate_note_path,
+    create_private_dir_all, parse_markdown_note, parse_relative_note_path, read_bounded_note_bytes,
+    sha256_hex, title_fallback_from_path, validate_note_path,
 };
 
 const SCHEMA_VERSION: &str = "1";
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(50);
+const MAX_FTS_QUERY_CHARS: usize = 1024;
+const MAX_FTS_EXPRESSIONS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
@@ -87,11 +89,33 @@ pub type ChangeCallback = Arc<dyn Fn(WatchChange) + Send + Sync>;
 pub fn default_index_path(root_dir: &Path) -> PathBuf {
     let canonical = dunce::canonicalize(root_dir).unwrap_or_else(|_| root_dir.to_path_buf());
     let root_hash = sha256_hex(canonical.to_string_lossy().as_bytes());
-    let base_cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
+    let base_cache = dirs::cache_dir()
+        .or_else(dirs::data_local_dir)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
+        .unwrap_or_else(private_fallback_temp_dir);
     base_cache
         .join("zed-second-brain")
         .join(&root_hash[..16])
         .join("index.sqlite")
+}
+
+pub(crate) fn private_fallback_temp_dir() -> PathBuf {
+    let user_tag = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "local".to_string());
+    let sanitized: String = user_tag
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+        })
+        .take(32)
+        .collect();
+    let suffix = if sanitized.is_empty() {
+        "local"
+    } else {
+        sanitized.as_str()
+    };
+    std::env::temp_dir().join(format!("zed-private-{suffix}"))
 }
 
 /// SQLite FTS5 search index backed by Zed's bundled SQLite (`sqlez`).
@@ -110,19 +134,19 @@ impl NoteIndex {
         notes_dir: &Path,
     ) -> Result<Self, SecondBrainError> {
         if let Some(parent) = index_path.parent() {
-            fs::create_dir_all(parent).map_err(|error| SecondBrainError::Io {
-                path: parent.to_path_buf(),
-                source: error,
-            })?;
+            create_private_dir_all(parent)?;
         }
+        reject_symlink_sqlite_files(&index_path)?;
 
         match Self::try_open_existing(&index_path) {
             Ok((index, needs_full_rebuild)) => {
+                tighten_sqlite_permissions(&index_path);
                 if needs_full_rebuild {
                     index.rebuild_from_disk(notes_dir)?;
                 } else {
                     index.sync_incremental(notes_dir)?;
                 }
+                tighten_sqlite_permissions(&index_path);
                 Ok(index)
             }
             Err(error) => {
@@ -133,12 +157,14 @@ impl NoteIndex {
                 remove_sqlite_files(&index_path);
                 let (index, _) = Self::try_open_existing(&index_path)?;
                 index.rebuild_from_disk(notes_dir)?;
+                tighten_sqlite_permissions(&index_path);
                 Ok(index)
             }
         }
     }
 
     fn try_open_existing(index_path: &Path) -> Result<(Self, bool), SecondBrainError> {
+        reject_symlink_sqlite_files(index_path)?;
         let uri = index_path.to_string_lossy().to_string();
         let connection = Connection::open_file(&uri);
         if !connection.persistent() {
@@ -355,8 +381,8 @@ impl NoteIndex {
                 text_params.push(folder);
             }
             if let Some(tag) = normalized_tag {
-                sql.push_str(" AND m.tags_text LIKE ?");
-                text_params.push(format!("% {tag} %"));
+                sql.push_str(" AND m.tags_text LIKE ? ESCAPE '\\'");
+                text_params.push(format!("% {} %", escape_like_pattern(&tag)));
             }
 
             let boost_project = match (&scope, query.active_project.as_deref()) {
@@ -439,8 +465,8 @@ impl NoteIndex {
             text_params.push(folder);
         }
         if let Some(tag) = normalized_tag {
-            sql.push_str(" AND m.tags_text LIKE ?");
-            text_params.push(format!("% {tag} %"));
+            sql.push_str(" AND m.tags_text LIKE ? ESCAPE '\\'");
+            text_params.push(format!("% {} %", escape_like_pattern(&tag)));
         }
 
         let boost_project = match (&scope, query.active_project.as_deref()) {
@@ -533,8 +559,8 @@ impl NoteIndex {
             text_params.push(folder);
         }
         if let Some(tag) = normalized_tag {
-            sql.push_str(" AND m.tags_text LIKE ?");
-            text_params.push(format!("% {tag} %"));
+            sql.push_str(" AND m.tags_text LIKE ? ESCAPE '\\'");
+            text_params.push(format!("% {} %", escape_like_pattern(&tag)));
         }
 
         let boost_project = match (&scope, query.active_project.as_deref()) {
@@ -1151,10 +1177,10 @@ fn build_note_record(
     size_bytes: i64,
 ) -> Option<IndexedNoteRecord> {
     let parsed_path = parse_relative_note_path(relative_path).ok()?;
-    let bytes = match fs::read(absolute_path) {
+    let bytes = match read_bounded_note_bytes(absolute_path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            log::warn!("Skipping unreadable note {relative_path}: {error}");
+            log::warn!("Skipping unreadable or oversized note {relative_path}: {error}");
             return None;
         }
     };
@@ -1233,11 +1259,60 @@ fn sqlite_total_size_bytes(index_path: &Path) -> u64 {
         .sum()
 }
 
+fn reject_symlink_sqlite_files(index_path: &Path) -> Result<(), SecondBrainError> {
+    let base = index_path.to_string_lossy();
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{base}{suffix}"));
+        if let Ok(metadata) = fs::symlink_metadata(&candidate)
+            && metadata.file_type().is_symlink()
+        {
+            return Err(SecondBrainError::InvalidConfig(format!(
+                "Refusing to open symlinked SQLite index file: {}",
+                candidate.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn tighten_sqlite_permissions(index_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = index_path.to_string_lossy();
+        for suffix in ["", "-wal", "-shm"] {
+            let candidate = PathBuf::from(format!("{base}{suffix}"));
+            if let Ok(metadata) = fs::symlink_metadata(&candidate)
+                && metadata.file_type().is_file()
+                && let Err(error) =
+                    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o600))
+            {
+                log::warn!(
+                    "Failed to set private permissions on SQLite file {}: {error}",
+                    candidate.display()
+                );
+            }
+        }
+    }
+}
+
+fn escape_like_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 fn remove_sqlite_files(index_path: &Path) {
     let base = index_path.to_string_lossy();
     for suffix in ["", "-wal", "-shm"] {
         let candidate = PathBuf::from(format!("{base}{suffix}"));
-        if candidate.exists()
+        if fs::symlink_metadata(&candidate).is_ok()
             && let Err(error) = fs::remove_file(&candidate)
         {
             log::warn!(
@@ -1252,10 +1327,14 @@ fn remove_sqlite_files(index_path: &Path) {
 /// that never raises syntax errors on punctuation, unbalanced quotes, or FTS5
 /// boolean keywords.
 pub fn build_fts5_query(raw_query: &str) -> Option<String> {
+    let bounded_input: String = raw_query.chars().take(MAX_FTS_QUERY_CHARS).collect();
     let mut expressions: Vec<String> = Vec::new();
-    let mut chars = raw_query.chars().peekable();
+    let mut chars = bounded_input.chars().peekable();
 
     while let Some(&character) = chars.peek() {
+        if expressions.len() >= MAX_FTS_EXPRESSIONS {
+            break;
+        }
         if character.is_whitespace() {
             chars.next();
             continue;
@@ -1269,7 +1348,10 @@ pub fn build_fts5_query(raw_query: &str) -> Option<String> {
                 }
                 phrase.push(next_char);
             }
-            let phrase_tokens: Vec<String> = split_indexable_tokens(&phrase);
+            let phrase_tokens: Vec<String> = split_indexable_tokens(&phrase)
+                .into_iter()
+                .take(MAX_FTS_EXPRESSIONS)
+                .collect();
             if !phrase_tokens.is_empty() {
                 let escaped = phrase_tokens.join(" ").replace('"', "\"\"");
                 expressions.push(format!("\"{escaped}\""));
@@ -1284,6 +1366,9 @@ pub fn build_fts5_query(raw_query: &str) -> Option<String> {
                 chars.next();
             }
             for token in split_indexable_tokens(&chunk) {
+                if expressions.len() >= MAX_FTS_EXPRESSIONS {
+                    break;
+                }
                 let escaped = token.replace('"', "\"\"");
                 if token.chars().count() >= 2 {
                     expressions.push(format!("\"{escaped}\"*"));

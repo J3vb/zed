@@ -29,6 +29,10 @@ $archConfig = switch ($Architecture) {
             OpenConsoleArch = "x64"
             SdkArch = "x64"
             VsArch = "amd64"
+            SpeechDlls = @{
+                "onnxruntime.dll" = "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+                "sherpa-onnx-c-api.dll" = "31e8f5556639c8688dee865499f7684f40751bf4b7ffbc506bfdd5d1181991e4"
+            }
         }
     }
     "arm64" {
@@ -40,6 +44,10 @@ $archConfig = switch ($Architecture) {
             OpenConsoleArch = "arm64"
             SdkArch = "arm64"
             VsArch = "arm64"
+            SpeechDlls = @{
+                "onnxruntime.dll" = "968d081836cad9af537105f59e34d4997bca2ce6d78ff39d3e47660620e8a642"
+                "sherpa-onnx-c-api.dll" = "e5f294adf0ebbf12792d07cab130425d59dbc720cb5da6d36c3d3e16334bd918"
+            }
         }
     }
 }
@@ -109,7 +117,7 @@ function Assert-PeMachine([string]$ExePath, [uint16]$ExpectedMachine) {
         throw "Not a valid PE binary: $ExePath"
     }
     $peOffset = [System.BitConverter]::ToUInt32($bytes, 0x3C)
-    if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
+    if ($peOffset -gt ($bytes.Length - 6) -or $bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
         throw "Invalid PE header signature in $ExePath"
     }
     $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
@@ -152,6 +160,9 @@ if (-not $versionMatch) {
     throw "Could not determine version from crates/zed/Cargo.toml"
 }
 $releaseVersion = $versionMatch.Matches[0].Groups[1].Value
+if ($env:GITHUB_RUN_NUMBER) {
+    $releaseVersion = "$releaseVersion.$env:GITHUB_RUN_NUMBER"
+}
 
 # Isolate our personal release build completely from official Zed installations.
 $env:RELEASE_CHANNEL = "dev"
@@ -160,7 +171,9 @@ $env:ZED_APP_DIR_NAME = "Zed Personal"
 $env:ZED_DISPLAY_NAME = "Zed Personal"
 $env:ZED_WINDOWS_APP_IDENTIFIER = "Zed-Personal"
 $env:ZED_WINDOWS_APP_ID = "J3vb.Zed.Personal"
-$env:ZED_UPDATE_EXPLANATION = "This is a personal build of Zed. Download a new build from your fork's Windows Release workflow on GitHub to update."
+# Zed Personal only takes updates from these releases, never from zed.dev.
+$env:ZED_PERSONAL_UPDATE_REPOSITORY = "J3vb/zed"
+$env:ZED_UPDATE_EXPLANATION = "This is a personal build of Zed. Its updates are at https://github.com/J3vb/zed/releases."
 
 # Keep release builds fast and within free GitHub runner memory/disk limits while
 # compiling full opt-level=3 release binaries (cfg!(not(debug_assertions))).
@@ -204,6 +217,16 @@ New-Item -Path "$stagingDir\$($archConfig.OpenConsoleArch)" -ItemType Directory 
 
 Copy-Item -Path $zedExe -Destination "$stagingDir\ZedPersonal.exe" -Force
 Copy-Item -Path $cliExe -Destination "$stagingDir\bin\zed-personal.exe" -Force
+
+# The voice chat's speech engine. The hashes belong to the sherpa-onnx version in Cargo.toml.
+foreach ($speechDll in $archConfig.SpeechDlls.GetEnumerator()) {
+    $speechDllPath = Join-Path $cargoOutDir $speechDll.Key
+    if ((Get-Sha256Hex $speechDllPath) -ne $speechDll.Value) {
+        throw "$($speechDll.Key) SHA-256 checksum mismatch"
+    }
+    Assert-PeMachine $speechDllPath $archConfig.ExpectedMachine
+    Copy-Item -Path $speechDllPath -Destination $stagingDir -Force
+}
 
 $conptyUrl = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
 $conptyHash = "2d4f846e9b59ab85977d4d15022c696b36e5400f6320608be1c75d3d0195fee7"

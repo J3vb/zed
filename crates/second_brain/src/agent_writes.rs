@@ -16,11 +16,14 @@ use crate::{
 };
 
 pub const MAX_FACT_CHARS: usize = 500;
+pub const MAX_CHANGE_CHARS: usize = 16_000;
 /// Author name for what the person does on the page.
 pub const PERSON: &str = "you";
 
 const MAX_REASON_CHARS: usize = 300;
+const MAX_WAITING_ENTRIES: usize = 100;
 const MAX_FINISHED_ENTRIES: usize = 500;
+const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
 const FACTS_NOTE: &str = "memory/facts.md";
 const LOG_LOCK: &str = "agent-writes";
 
@@ -175,6 +178,7 @@ impl AgentWrites {
         check_for_secrets([&text, &entry.reason, &entry.agent])?;
 
         let _lock = self.brain.lock_manager.acquire(LOG_LOCK)?;
+        let existing_entries = self.load()?;
         let is_same_waiting = |other: &AgentWrite| {
             other.status == AgentWriteStatus::Waiting
                 && other.path == entry.path
@@ -184,17 +188,26 @@ impl AgentWrites {
             Some(document) => find_fact(&document.content, &text).is_some(),
             None => false,
         };
-        if already_there || self.load()?.iter().any(is_same_waiting) {
+        if already_there || existing_entries.iter().any(is_same_waiting) {
             return Ok(FactOutcome::AlreadyThere { path: entry.path });
         }
 
         let outcome = if self.ask_first() {
+            let waiting_count = existing_entries
+                .iter()
+                .filter(|item| item.status == AgentWriteStatus::Waiting)
+                .count();
+            if waiting_count >= MAX_WAITING_ENTRIES {
+                return Err(SecondBrainError::InvalidArguments(format!(
+                    "There are already {MAX_WAITING_ENTRIES} agent proposals waiting for approval"
+                )));
+            }
             FactOutcome::Waiting(entry.clone())
         } else {
             self.apply(&mut entry)?;
             FactOutcome::Saved(entry.clone())
         };
-        self.push(entry.clone())?;
+        self.push_loaded(existing_entries, entry.clone())?;
         self.notify(&entry);
         Ok(outcome)
     }
@@ -206,6 +219,13 @@ impl AgentWrites {
             return Err(SecondBrainError::InvalidArguments(
                 "`old_text` and `reason` must not be empty".to_string(),
             ));
+        }
+        if request.old_text.chars().count() > MAX_CHANGE_CHARS
+            || request.new_text.chars().count() > MAX_CHANGE_CHARS
+        {
+            return Err(SecondBrainError::InvalidArguments(format!(
+                "Proposed replacement text must be at most {MAX_CHANGE_CHARS} characters"
+            )));
         }
         replace_once(&document.content, &request.old_text, &request.new_text)?;
         check_for_secrets([
@@ -230,7 +250,17 @@ impl AgentWrites {
             restore: None,
         };
         let _lock = self.brain.lock_manager.acquire(LOG_LOCK)?;
-        self.push(entry.clone())?;
+        let existing_entries = self.load()?;
+        let waiting_count = existing_entries
+            .iter()
+            .filter(|item| item.status == AgentWriteStatus::Waiting)
+            .count();
+        if waiting_count >= MAX_WAITING_ENTRIES {
+            return Err(SecondBrainError::InvalidArguments(format!(
+                "There are already {MAX_WAITING_ENTRIES} agent proposals waiting for approval"
+            )));
+        }
+        self.push_loaded(existing_entries, entry.clone())?;
         self.notify(&entry);
         Ok(entry)
     }
@@ -392,43 +422,103 @@ impl AgentWrites {
             })?;
         change(entry)?;
         let entry = entry.clone();
-        self.store(&entries)?;
+        self.store(&mut entries)?;
         Ok(entry)
     }
 
-    fn push(&self, entry: AgentWrite) -> Result<(), SecondBrainError> {
-        let mut entries = self.load()?;
+    fn push_loaded(
+        &self,
+        mut entries: Vec<AgentWrite>,
+        entry: AgentWrite,
+    ) -> Result<(), SecondBrainError> {
         entries.push(entry);
-        let mut surplus = entries.len().saturating_sub(MAX_FINISHED_ENTRIES);
-        entries.retain(|entry| {
-            let keep = surplus == 0 || entry.status == AgentWriteStatus::Waiting;
+        // Count only non-Waiting entries toward MAX_FINISHED_ENTRIES so pending
+        // proposals can never evict Saved entries and their undo snapshots.
+        let finished_count = entries
+            .iter()
+            .filter(|item| item.status != AgentWriteStatus::Waiting)
+            .count();
+        let mut surplus = finished_count.saturating_sub(MAX_FINISHED_ENTRIES);
+        entries.retain(|item| {
+            let keep = surplus == 0 || item.status == AgentWriteStatus::Waiting;
             if !keep {
                 surplus -= 1;
             }
             keep
         });
-        self.store(&entries)
+        self.store(&mut entries)
     }
 
     // Read from disk every time, because two Zed windows can be separate processes.
     fn load(&self) -> Result<Vec<AgentWrite>, SecondBrainError> {
-        if !self.log_path.exists() {
-            return Ok(Vec::new());
+        use std::io::Read as _;
+
+        let metadata = match fs::symlink_metadata(&self.log_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(source) => {
+                return Err(SecondBrainError::Io {
+                    path: self.log_path.clone(),
+                    source,
+                });
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err(SecondBrainError::InvalidConfig(format!(
+                "Agent writes log must be a regular file: {}",
+                self.log_path.display()
+            )));
         }
-        let content = fs::read(&self.log_path).map_err(|source| SecondBrainError::Io {
+        if metadata.len() > MAX_LOG_BYTES {
+            return Err(SecondBrainError::InvalidConfig(
+                "Agent writes log exceeds maximum supported size".to_string(),
+            ));
+        }
+        let file = fs::File::open(&self.log_path).map_err(|source| SecondBrainError::Io {
             path: self.log_path.clone(),
             source,
         })?;
+        let mut content = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_LOG_BYTES + 1)
+            .read_to_end(&mut content)
+            .map_err(|source| SecondBrainError::Io {
+                path: self.log_path.clone(),
+                source,
+            })?;
+        if content.len() as u64 > MAX_LOG_BYTES {
+            return Err(SecondBrainError::InvalidConfig(
+                "Agent writes log exceeds maximum supported size".to_string(),
+            ));
+        }
         serde_json::from_slice(&content).map_err(|error| SecondBrainError::RegistryParse {
             path: self.log_path.clone(),
             message: error.to_string(),
         })
     }
 
-    fn store(&self, entries: &[AgentWrite]) -> Result<(), SecondBrainError> {
-        let content = serde_json::to_vec_pretty(entries)
-            .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
-        atomic_write_file(&self.log_path, &content)
+    fn store(&self, entries: &mut [AgentWrite]) -> Result<(), SecondBrainError> {
+        loop {
+            let content = serde_json::to_vec_pretty(entries)
+                .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
+            if content.len() as u64 <= MAX_LOG_BYTES {
+                return atomic_write_file(&self.log_path, &content);
+            }
+            // Drop the oldest historical restore snapshot (excluding the newest entry)
+            // before persisting so the log never grows beyond MAX_LOG_BYTES on disk.
+            let last_index = entries.len().saturating_sub(1);
+            if let Some(entry_with_restore) = entries[..last_index]
+                .iter_mut()
+                .find(|item| item.restore.is_some())
+            {
+                entry_with_restore.restore = None;
+                continue;
+            }
+            return Err(SecondBrainError::InvalidConfig(
+                "Agent writes log exceeds maximum supported size".to_string(),
+            ));
+        }
     }
 }
 

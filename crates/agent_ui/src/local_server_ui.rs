@@ -1,15 +1,18 @@
 use std::{path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-use gpui::{ClipboardItem, Entity, PathPromptOptions, TaskExt as _};
+use gpui::{ClipboardItem, Entity, PathPromptOptions};
 use language_models::provider::llama_cpp::LlamaCppLanguageModelProvider;
 use settings::{LlamaCppServerSettingsContent, SettingsStore};
 use ui::{Banner, Indicator, ProgressBar, Switch, SwitchColor, TintColor, ToggleState, prelude::*};
 use ui_input::InputField;
 use url::Url;
 
-use crate::local_engine::{ProgramSource, is_program_path, port_of};
+use crate::local_engine::{ProgramSource, generate_api_key, is_program_path, port_of};
 use crate::local_engine_install::InstallProgress;
 use crate::local_models::{EngineState, LocalModelStore, ModelState, update_llama_cpp_settings};
+
+#[path = "local_personal_access.rs"]
+mod personal_access;
 
 const DEFAULT_PORT: u16 = 8080;
 const SLEEP_CHOICES: [(u64, &str); 4] =
@@ -103,13 +106,24 @@ impl LocalServerSettings {
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
-            let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
-                return Ok(());
-            };
-            this.update(cx, |this, cx| this.save_path(path, folder, save, cx))
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    this.update(cx, |this, cx| this.save_path(path, folder, save, cx))
+                        .ok();
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => {
+                this.update(cx, |this, cx| this.fail(format!("{error:#}"), cx))
+                    .ok();
+            }
+            Err(error) => {
+                this.update(cx, |this, cx| this.fail(format!("{error:#}"), cx))
+                    .ok();
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     }
 
     fn save_path(
@@ -138,27 +152,53 @@ impl LocalServerSettings {
             .update(cx, |editor, cx| editor.clear(window, cx));
         self.edits_key = false;
         self.shows_key = false;
-        self.store
-            .update(cx, |store, cx| store.set_api_key(api_key, cx))
-            .detach_and_log_err(cx);
+        let stored = self
+            .store
+            .update(cx, |store, cx| store.set_api_key(api_key, cx));
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = stored.await {
+                this.update(cx, |this, cx| {
+                    this.fail(format!("Couldn't store the API key: {error:#}"), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     pub fn set_allow_network(&mut self, allow: bool, cx: &mut Context<Self>) {
-        let has_key = self.store.read(cx).api_key().is_some();
+        if self.store.read(cx).connection_locked() {
+            self.fail("Stop the personal server in Settings → Network before allowing direct model access.", cx);
+            return;
+        }
+        let has_key = self
+            .store
+            .read(cx)
+            .api_key()
+            .is_some_and(|key| !key.trim().is_empty());
         let stored = (allow && !has_key).then(|| {
             self.store
-                .update(cx, |store, cx| store.set_api_key(generate_key(), cx))
+                .update(cx, |store, cx| store.set_api_key(generate_api_key(), cx))
         });
         cx.spawn(async move |this, cx| {
-            if let Some(stored) = stored {
-                stored.await?;
+            if let Some(stored) = stored
+                && let Err(error) = stored.await
+            {
+                this.update(cx, |this, cx| {
+                    this.fail(format!("Couldn't store the API key: {error:#}"), cx)
+                })
+                .ok();
+                return;
             }
             this.update(cx, |this, cx| {
-                this.update_server(cx, move |server| server.allow_network = Some(allow))
+                if !this.store.read(cx).connection_locked() {
+                    this.update_server(cx, move |server| server.allow_network = Some(allow))
+                }
             })
+            .ok();
         })
-        .detach_and_log_err(cx);
+        .detach();
     }
 
     fn save_port(&mut self, cx: &mut Context<Self>) {
@@ -265,9 +305,10 @@ impl LocalServerSettings {
             }
         };
         let needs_restart = store.needs_restart(cx);
+        let locked = store.connection_locked();
         let can_start = store.is_local() && !owns_engine && !is_online && install.is_none();
         let install_button = (can_start && is_missing).then(|| install_button(&self.store));
-        let can_start = can_start && !is_missing;
+        let can_start = can_start && !is_missing && !locked;
         h_flex()
             .p_3()
             .gap_3()
@@ -304,7 +345,7 @@ impl LocalServerSettings {
                         this.child(install_controls(&self.store, fraction, cx))
                     })
                     .children(install_button)
-                    .when(needs_restart, |this| {
+                    .when(needs_restart && !locked, |this| {
                         this.child(
                             Button::new("restart-local-server", "Restart")
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
@@ -313,7 +354,7 @@ impl LocalServerSettings {
                                 })),
                         )
                     })
-                    .when(owns_engine, |this| {
+                    .when(owns_engine && !locked, |this| {
                         this.child(
                             Button::new("stop-local-server", "Stop")
                                 .style(ButtonStyle::Outlined)
@@ -377,6 +418,9 @@ impl LocalServerSettings {
     fn render_key(&self, cx: &mut Context<Self>) -> Div {
         let controls = h_flex().gap_2();
         let store = self.store.read(cx);
+        if store.connection_locked() {
+            return controls.child(hint("The model connection is locked."));
+        }
         if let Some(variable) = store.api_key_variable() {
             return controls.child(hint(format!("Set through {variable}")));
         }
@@ -392,7 +436,7 @@ impl LocalServerSettings {
                     Button::new("generate-local-server-key", "Generate")
                         .style(ButtonStyle::Outlined)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_key(generate_key(), window, cx)
+                            this.save_key(generate_api_key(), window, cx)
                         })),
                 )
                 .child(
@@ -468,6 +512,8 @@ impl LocalServerSettings {
         let server = LlamaCppLanguageModelProvider::settings(cx).server.clone();
         let store = self.store.read(cx);
         let port = port_of(store.api_url());
+        let locked = store.connection_locked();
+        let direct = store.direct_access(cx);
         let address = store
             .network_address()
             .zip(port)
@@ -528,8 +574,13 @@ impl LocalServerSettings {
             ))
             .child(row(
                 "Allow other PCs",
-                "Only on your network, and only with the key.",
+                if locked {
+                    "Direct model access is disabled during personal server mode."
+                } else {
+                    "Requires the key over unencrypted HTTP — enable only on a trusted private network."
+                },
                 Switch::new("allow-other-pcs", ToggleState::from(server.allow_network))
+                    .disabled(locked)
                     .color(SwitchColor::Accent)
                     .aria_label("Allow other PCs")
                     .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
@@ -537,7 +588,8 @@ impl LocalServerSettings {
                     })),
                 cx,
             ))
-            .when_some(address.filter(|_| server.allow_network), |this, address| {
+            .children(self.render_private_access(cx))
+            .when_some(address.filter(|_| direct && !locked), |this, address| {
                 this.child(row(
                     "Address for the other PC",
                     "The firewall also has to let that PC in.",
@@ -558,7 +610,7 @@ impl LocalServerSettings {
                     .child(
                         Button::new("save-local-server-port", "Save")
                             .style(ButtonStyle::Outlined)
-                            .disabled(!port_changed)
+                            .disabled(locked || !port_changed)
                             .on_click(cx.listener(|this, _, _, cx| this.save_port(cx))),
                     ),
                 cx,
@@ -634,6 +686,7 @@ impl LocalServerSettings {
 
 impl Render for LocalServerSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locked = self.store.read(cx).connection_locked();
         let place = choices(
             "models-run-on",
             [
@@ -647,6 +700,11 @@ impl Render for LocalServerSettings {
                 cx.notify();
             },
         );
+        let selected = if locked {
+            Place::ThisComputer
+        } else {
+            self.place
+        };
         v_flex()
             .w_full()
             .max_w(rems(54.))
@@ -656,9 +714,10 @@ impl Render for LocalServerSettings {
                 h_flex()
                     .gap_3()
                     .child(Label::new("Models run on"))
-                    .child(place),
+                    .when(!locked, |this| this.child(place))
+                    .when(locked, |this| this.child(hint("This PC only"))),
             )
-            .child(match self.place {
+            .child(match selected {
                 Place::ThisComputer => self.render_this_computer(cx),
                 Place::OtherComputer => self.render_other_computer(cx),
             })
@@ -679,14 +738,6 @@ fn server_address(text: &str) -> Option<String> {
         && url.password().is_none();
     url.host_str().filter(|_| is_plain)?;
     Some(url.origin().ascii_serialization())
-}
-
-fn generate_key() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
 }
 
 fn copy_button(id: &'static str, text: String) -> Button {
@@ -839,8 +890,8 @@ mod tests {
 
     #[test]
     fn generated_keys_are_long_and_differ() {
-        assert_eq!(generate_key().len(), 64);
-        assert_ne!(generate_key(), generate_key());
+        assert_eq!(generate_api_key().len(), 64);
+        assert_ne!(generate_api_key(), generate_api_key());
     }
 
     #[test]

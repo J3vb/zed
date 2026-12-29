@@ -236,8 +236,8 @@ impl ContextServerConfiguration {
                 let descriptor =
                     cx.update(|cx| registry.read(cx).context_server_descriptor(&id.0))?;
 
-                if let Some(endpoint) = descriptor.http_endpoint(cx) {
-                    let endpoint = endpoint.await.log_err()?;
+                if let Some(endpoint) = descriptor.http_endpoint(worktree_store.clone(), cx) {
+                    let endpoint = endpoint.await.log_err()??;
                     return Some(ContextServerConfiguration::Http {
                         url: endpoint.url,
                         headers: endpoint.headers,
@@ -505,6 +505,15 @@ impl ContextServerStore {
                     this.available_context_servers_changed(cx);
                 }
             }));
+            if let Some(trusted_worktrees) =
+                crate::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+            {
+                subscriptions.push(cx.subscribe(&trusted_worktrees, |this, _, _, cx| {
+                    if !DisableAiSettings::get_global(cx).disable_ai {
+                        this.available_context_servers_changed(cx);
+                    }
+                }));
+            }
         }
 
         let ai_disabled = DisableAiSettings::get_global(cx).disable_ai;

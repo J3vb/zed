@@ -1,24 +1,30 @@
 # Zed Personal installeren op Windows (x64 en ARM64)
 
-Met de handmatige GitHub-workflow **Build personal Windows release** (`.github/workflows/windows_release.yml`) bouw je deze fork als release-versie voor zowel **Windows x64** als **Windows ARM64** op gratis standaard-runners van GitHub (`windows-2022` en `windows-11-arm`).
+De GitHub-workflow **Build personal Windows release** (`.github/workflows/windows_release.yml`) bouwt deze fork als release-versie voor **Windows x64** en **Windows ARM64** op gratis standaard-runners van GitHub (`windows-2022` en `windows-11-arm`).
 
-## 1. De release bouwen op GitHub
+## 1. Een nieuwe versie uitbrengen
 
-1. Open de repository `J3vb/zed` op GitHub en ga naar het tabblad **Actions**.
-2. Kies links de workflow **Build personal Windows release**.
-3. Klik rechtsboven op **Run workflow**, kies de branch (meestal `dev`) en klik op **Run workflow**.
-4. Wacht tot beide jobs klaar zijn (`build (x64)` en `build (arm64)`).
-5. Onderaan de voltooide workflow-run staan twee downloads onder **Artifacts** (30 dagen beschikbaar):
-   - **`Zed-Personal-windows-x64`** — voor een Windows x64-pc
-   - **`Zed-Personal-windows-arm64`** — voor een Windows ARM64-pc
+De branches:
+
+- `main`: schone kopie van de gewone Zed.
+- `dev`: hier komt al het werk samen en wordt het getest.
+- `release`: de versie die op je pc's staat.
+
+Zo komt er een nieuwe versie:
+
+1. Maak een pull request van `dev` naar `release`.
+2. Zijn de tests groen? Merge dan met een merge commit.
+3. GitHub bouwt en controleert de installers voor x64 en ARM64. Dat duurt ongeveer een uur.
+4. Lukken beide, dan staat de nieuwe versie bij [Releases](https://github.com/J3vb/zed/releases).
+
+Een testversie van een andere branch maak je bij **Actions** met **Run workflow**. Die komt niet bij Releases te staan. Je vindt hem 30 dagen onderaan de workflow-run onder **Artifacts**.
 
 ## 2. Installeren op je Windows x64-pc
 
-1. Download het artifact **`Zed-Personal-windows-x64`** en pak het zip-bestand uit.
-2. In de uitgepakte map vind je:
-   - `Zed-Personal-Setup-x64.exe` (de installer — aanbevolen)
-   - `Zed-Personal-portable-x64.zip` (alternatief zonder installer)
-   - `SHA256SUMS.txt` (SHA-256 controlegetallen)
+1. Open [Releases](https://github.com/J3vb/zed/releases).
+2. Download bij de nieuwste versie een van deze bestanden:
+   - `Zed-Personal-Setup-x64.exe` (de installer, aanbevolen)
+   - `Zed-Personal-portable-x64.zip` (zonder installer; werkt zichzelf niet bij)
 3. Dubbelklik op **`Zed-Personal-Setup-x64.exe`**.
    - Omdat deze persoonlijke build niet met een commercieel certificaat is ondertekend, toont Windows Defender SmartScreen eenmalig een melding. Klik op **Meer informatie** en daarna op **Toch uitvoeren**.
 4. Volg de installer:
@@ -28,10 +34,10 @@ Met de handmatige GitHub-workflow **Build personal Windows release** (`.github/w
 
 ## 3. Installeren op je Windows ARM64-pc
 
-1. Download het artifact **`Zed-Personal-windows-arm64`** (kies op een ARM64-pc altijd de `arm64`-versie, niet de `x64`-versie) en pak het zip-bestand uit.
+1. Download **`Zed-Personal-Setup-arm64.exe`** bij [Releases](https://github.com/J3vb/zed/releases) (kies op een ARM64-pc altijd de `arm64`-versie, niet de `x64`-versie).
 2. Dubbelklik op **`Zed-Personal-Setup-arm64.exe`**.
    - Klik bij de eenmalige SmartScreen-melding op **Meer informatie** → **Toch uitvoeren**.
-3. Volg dezelfde stappen als bij x64. De installer controleert automatisch dat hij op ARM64 draait en installeert de native ARM64-binaries (`ZedPersonal.exe`, `bin\zed-personal.exe`, `conpty.dll` en `arm64\OpenConsole.exe`).
+3. Volg dezelfde stappen als bij x64. De installer controleert automatisch dat hij op ARM64 draait en installeert de native ARM64-binaries (`ZedPersonal.exe`, `bin\zed-personal.exe`, `conpty.dll`, `onnxruntime.dll`, `sherpa-onnx-c-api.dll` en `arm64\OpenConsole.exe`).
 
 ### `llama.cpp` installeren op x64 en ARM64
 
@@ -54,12 +60,15 @@ Open in **Zed Personal** links **Local Agents** en klik op **Install llama.cpp**
   - Instellingen: `%APPDATA%\Zed Personal` (de gewone Zed gebruikt `%APPDATA%\Zed`)
   - Gegevens, cache, extensies, logs en `llama.cpp`: `%LOCALAPPDATA%\Zed Personal` (de gewone Zed gebruikt `%LOCALAPPDATA%\Zed`)
   - Het `zed://`-protocol en de gewone `zed`-CLI blijven onaangeraakt voor de gewone Zed.
-- **Geen vervanging door officiële Zed-updates**: automatische update-checks naar `zed.dev` zijn volledig uitgeschakeld en `auto_update_helper.exe` wordt niet meegeleverd. Handmatig controleren op updates toont alleen een melding dat dit een persoonlijke build is.
-- **API-sleutels altijd in Windows Credential Manager**: elke release-build gebruikt onvoorwaardelijk de systeemkluis van Windows (`KeychainCredentialsProvider`) en schrijft nooit sleutels in platte tekst naar `development_credentials` of `settings.json`.
+- **Geen vervanging door officiële Zed-updates of telemetrie**: updates komen alleen uit de releases van `J3vb/zed`, nooit van `zed.dev`. Telemetrie naar `zed.dev` is uitgeschakeld en `auto_update_helper.exe` wordt niet meegeleverd.
+- **API-sleutels altijd in Windows Credential Manager (ook voor lokale `llama-server`)**: elke release-build gebruikt onvoorwaardelijk de systeemkluis van Windows (`KeychainCredentialsProvider`) en schrijft nooit sleutels in platte tekst naar `development_credentials` of `settings.json`. Wanneer Zed zelf een lokale `llama-server` start, wordt deze zonder browser-WebUI (`--no-webui`) gestart en automatisch voorzien van een willekeurige 256-bit API-sleutel in Windows Credential Manager zodat websites in je browser niet mee kunnen praten op `127.0.0.1`.
 
 ## 5. Updaten en verwijderen
 
-- **Updaten**: start de workflow **Build personal Windows release** opnieuw op GitHub, download de nieuwe `Zed-Personal-Setup-<arch>.exe` en voer die uit. Je instellingen in `%APPDATA%\Zed Personal` en je gewone Zed blijven behouden.
+- **Updaten**: Zed Personal kijkt bij het starten en daarna elk uur of er een nieuwe release is, downloadt die en controleert het SHA-256 controlegetal van GitHub. Daarna staat bovenin een updateknop. Klik erop: Zed sluit, installeert de update en opent opnieuw. Klik je niet, dan verandert er niets.
+  - Zelf controleren kan met **Check for Updates** in het menu.
+  - Uitzetten kan met `"auto_update": false` in je instellingen.
+  - Dit werkt vanaf de eerste versie met de updater. Een oudere versie vervang je nog één keer zelf met de installer.
 - **Verwijderen**: ga naar Windows **Instellingen → Apps → Geïnstalleerde apps**, zoek **Zed Personal** en kies **Verwijderen**. Wil je daarna ook alle eigen instellingen en gedownloade bestanden opruimen, verwijder dan handmatig `%APPDATA%\Zed Personal` en `%LOCALAPPDATA%\Zed Personal`.
 
 ## Zelf lokaal bouwen (optioneel)

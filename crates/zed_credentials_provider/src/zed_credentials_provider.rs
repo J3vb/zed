@@ -39,6 +39,11 @@ pub fn global(cx: &App) -> Arc<dyn CredentialsProvider> {
         .unwrap_or_else(|| new(cx))
 }
 
+/// Network identities must never fall back to the development plaintext file.
+pub fn system_keychain() -> Arc<dyn CredentialsProvider> {
+    Arc::new(KeychainCredentialsProvider)
+}
+
 fn should_use_development_provider(
     release_channel: Option<ReleaseChannel>,
     is_debug_build: bool,
@@ -139,8 +144,26 @@ impl DevelopmentCredentialsProvider {
     }
 
     fn save_credentials(&self, credentials: &HashMap<String, (String, Vec<u8>)>) -> Result<()> {
+        use std::io::Write as _;
+
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let json = serde_json::to_string(credentials)?;
-        std::fs::write(&self.path, json)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&self.path)?;
+        file.write_all(json.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
+        }
 
         Ok(())
     }
@@ -225,5 +248,37 @@ mod tests {
             false
         ));
         assert!(!should_use_development_provider(None, true, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn development_credentials_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "zed-dev-creds-test-{}-{unique}",
+            std::process::id()
+        ));
+        let path = dir.join("development_credentials");
+        let provider = DevelopmentCredentialsProvider { path: path.clone() };
+        let mut map = HashMap::new();
+        map.insert(
+            "http://localhost:8080".to_string(),
+            ("Bearer".to_string(), b"<token>".to_vec()),
+        );
+        provider
+            .save_credentials(&map)
+            .expect("save development credentials");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(mode, 0o600);
     }
 }

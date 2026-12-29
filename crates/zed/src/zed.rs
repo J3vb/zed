@@ -43,8 +43,8 @@ use gpui::{
     Action, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent,
     Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement,
     PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, actions,
+    image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -86,7 +86,6 @@ use std::{
     borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
-    sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
@@ -495,7 +494,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
                     multi_workspace.close_window(&CloseWindow, window, cx);
                     false
                 })
-                .unwrap_or(true)
+                .log_err();
+            false
         });
 
         let window_handle = window.window_handle();
@@ -683,7 +683,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
                     cx.open_url("https://zed.dev/docs/linux#could-not-start-inotify");
-                    cx.quit();
+                    quit(&Quit, cx);
                 });
             }
         })
@@ -714,7 +714,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
                     cx.open_url("https://zed.dev/docs/windows");
-                    cx.quit()
+                    quit(&Quit, cx)
                 });
             }
         })
@@ -764,7 +764,7 @@ fn show_software_emulation_warning_if_needed(
             if prompt.await == Ok(1) {
                 cx.update(|cx| {
                     cx.open_url(open_url);
-                    cx.quit();
+                    quit(&Quit, cx);
                 });
             }
         })
@@ -1776,58 +1776,13 @@ fn install_cli(
     install_cli::install_cli_binary(window, cx)
 }
 
-static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
 fn quit(_: &Quit, cx: &mut App) {
-    if WAITING_QUIT_CONFIRMATION.load(atomic::Ordering::Acquire) {
-        return;
-    }
-
-    let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
     cx.spawn(async move |cx| {
-        let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect::<Vec<_>>()
-        });
-
-        // If multiple windows have unsaved changes, and need a save prompt,
-        // prompt in the active window before switching to a different window.
-        cx.update(|cx| {
-            workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-        });
-
-        if should_confirm && let Some(multi_workspace) = workspace_windows.first() {
-            let answer = multi_workspace
-                .update(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Info,
-                        "Are you sure you want to quit?",
-                        None,
-                        &["Quit", "Cancel"],
-                        cx,
-                    )
-                })
-                .log_err();
-
-            if let Some(answer) = answer {
-                WAITING_QUIT_CONFIRMATION.store(true, atomic::Ordering::Release);
-                let answer = answer.await.ok();
-                WAITING_QUIT_CONFIRMATION.store(false, atomic::Ordering::Release);
-                if answer != Some(0) {
-                    return Ok(());
-                }
-            }
+        if workspace::shutdown::prepare_to_quit(workspace::shutdown::Reason::Quit, cx).await {
+            cx.update(|cx| cx.quit());
         }
-
-        if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
-            return Ok(());
-        }
-
-        cx.update(|cx| cx.quit());
-        anyhow::Ok(())
     })
-    .detach_and_log_err(cx);
+    .detach();
 }
 
 fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2912,6 +2867,8 @@ pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut A
 
 #[cfg(test)]
 mod tests {
+    mod personal_network;
+
     use super::*;
     use assets::Assets;
     use collections::HashSet;

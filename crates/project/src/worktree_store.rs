@@ -1146,7 +1146,7 @@ impl WorktreeStore {
         self.send_project_updates(cx);
     }
 
-    pub(crate) fn is_via_collab(&self) -> bool {
+    pub fn is_via_collab(&self) -> bool {
         matches!(&self.state, WorktreeStoreState::Remote { upstream_client, .. } if upstream_client.is_via_collab())
     }
 

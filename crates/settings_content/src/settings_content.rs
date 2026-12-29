@@ -488,6 +488,9 @@ pub struct SettingsContent {
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
+    /// Settings for talking with an agent.
+    pub voice_chat: Option<VoiceChatSettingsContent>,
+
     /// Settings related to Vim mode in Zed.
     pub vim: Option<VimSettingsContent>,
 
@@ -580,7 +583,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
-        title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
+        title_bar, vim_mode, calls, which_key, voice_chat, vim, modeline_lines, feature_flags,
         instrumentation,
     },
     // A malformed permission policy must not be dropped in favor of default allowances.
@@ -1706,6 +1709,73 @@ pub struct TabSwitcherSettingsContent {
     ///
     /// Default: true
     pub show_file_preview: Option<bool>,
+}
+
+/// Settings for talking with an agent.
+#[with_fallible_options]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct VoiceChatSettingsContent {
+    /// Whether answers are read aloud during a voice chat.
+    ///
+    /// Default: true
+    pub spoken_answers: Option<bool>,
+    /// Whether a spoken message is sent as soon as you pause. When false, it
+    /// stays in the message box until you send it.
+    ///
+    /// Default: true
+    pub send_after_pause: Option<bool>,
+    /// Which voice reads the answers.
+    ///
+    /// Default: voice_7
+    pub voice: Option<SpokenVoice>,
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+pub enum SpokenVoice {
+    #[serde(rename = "voice_1")]
+    #[strum(serialize = "Voice 1")]
+    Voice1,
+    #[serde(rename = "voice_2")]
+    #[strum(serialize = "Voice 2")]
+    Voice2,
+    #[serde(rename = "voice_3")]
+    #[strum(serialize = "Voice 3")]
+    Voice3,
+    #[serde(rename = "voice_4")]
+    #[strum(serialize = "Voice 4")]
+    Voice4,
+    #[serde(rename = "voice_5")]
+    #[strum(serialize = "Voice 5")]
+    Voice5,
+    #[serde(rename = "voice_6")]
+    #[strum(serialize = "Voice 6")]
+    Voice6,
+    #[default]
+    #[serde(rename = "voice_7")]
+    #[strum(serialize = "Voice 7")]
+    Voice7,
+    #[serde(rename = "voice_8")]
+    #[strum(serialize = "Voice 8")]
+    Voice8,
+    #[serde(rename = "voice_9")]
+    #[strum(serialize = "Voice 9")]
+    Voice9,
+    #[serde(rename = "voice_10")]
+    #[strum(serialize = "Voice 10")]
+    Voice10,
 }
 
 /// Settings for configuring the which-key popup behaviour.

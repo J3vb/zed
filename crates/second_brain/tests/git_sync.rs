@@ -889,3 +889,199 @@ fn concurrent_sync_now_calls_are_strictly_serialized() {
     sync_b.shutdown();
     drop(sync_a);
 }
+
+#[test]
+fn git_sync_ignores_repo_hooks_blocks_inline_secret_override_and_rejects_symlinks() {
+    let fixture = TwoPcGitFixture::new();
+
+    // Plant a pre-commit hook that creates a marker file if Git executes `.git/hooks`.
+    let hook_marker = fixture.pc_a_dir.join("hook-executed-marker");
+    let hooks_dir = fixture.pc_a_dir.join(".git").join("hooks");
+    fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+    let pre_commit = hooks_dir.join("pre-commit");
+    fs::write(
+        &pre_commit,
+        format!(
+            "#!/bin/sh\necho ran > \"{}\"\nexit 1\n",
+            hook_marker.display()
+        ),
+    )
+    .expect("write pre-commit hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o755))
+            .expect("chmod pre-commit");
+    }
+
+    // Write an externally dropped file attempting to bypass secret scan via inline marker.
+    let fake_pat = ["ghp_", "overridefake1234567890abcdefghijklmn"].concat();
+    let inline_override_note = fixture
+        .pc_a_dir
+        .join("notes")
+        .join("shared")
+        .join("notes")
+        .join("override-attempt.md");
+    fs::write(
+        &inline_override_note,
+        format!("---\ntitle: Override Attempt\n---\n\n{fake_pat} <!-- sb-allow-nonsecret -->\n"),
+    )
+    .expect("write override note");
+
+    #[cfg(unix)]
+    {
+        let symlink_note = fixture
+            .pc_a_dir
+            .join("notes")
+            .join("shared")
+            .join("notes")
+            .join("symlinked.md");
+        std::os::unix::fs::symlink(
+            fixture.pc_a_dir.join("_meta").join("projects.yaml"),
+            &symlink_note,
+        )
+        .expect("create symlink in notes");
+    }
+
+    // Also write one legitimate note to confirm commits still succeed while hooks are disabled.
+    fixture
+        .pc_a_brain
+        .write_note(WriteNoteRequest {
+            path: "shared/notes/hook-safe.md".to_string(),
+            title: "Hook Safe".to_string(),
+            tags: vec![],
+            content: "Committed with hooks disabled.\n".to_string(),
+            project: None,
+            expected_revision: None,
+            updated_by: Some("desktop-a".to_string()),
+            active_project: None,
+        })
+        .expect("write legitimate note");
+
+    let sync_a = start_git_sync(
+        fixture.pc_a_brain.clone(),
+        fast_sync_config("desktop-a", false),
+        None,
+    )
+    .expect("start sync_a");
+    let status = sync_a.sync_now().expect("run sync_now");
+
+    assert!(
+        !hook_marker.exists(),
+        ".git/hooks/pre-commit must never execute during Second Brain Git sync"
+    );
+    let blocked = match &status.state {
+        SyncState::BlockedSecret { blocked_notes } => blocked_notes,
+        other => panic!("expected BlockedSecret state, got {other:?}"),
+    };
+    assert!(
+        blocked
+            .iter()
+            .any(|item| item.path == "notes/shared/notes/override-attempt.md"),
+        "inline allow marker must not bypass pre-commit secret check"
+    );
+    #[cfg(unix)]
+    assert!(
+        blocked
+            .iter()
+            .any(|item| item.path == "notes/shared/notes/symlinked.md"),
+        "symlink inside notes/ must be blocked from Git sync"
+    );
+
+    let committed_files = run_git(&fixture.pc_a_dir, &["ls-files"]);
+    assert!(committed_files.contains("notes/shared/notes/hook-safe.md"));
+    assert!(!committed_files.contains("override-attempt.md"));
+    assert!(!committed_files.contains("symlinked.md"));
+
+    sync_a.shutdown();
+}
+
+#[path = "git_sync/personal_server.rs"]
+mod personal_server;
+
+#[test]
+fn shared_settings_sync_and_other_settings_never_get_merge_markers() {
+    let fixture = TwoPcGitFixture::new();
+    let write = |directory: &Path, path: &str, text: &str| {
+        let path = directory.join(path);
+        fs::create_dir_all(path.parent().expect("parent folder")).expect("create folder");
+        fs::write(path, text).expect("write file");
+    };
+    let read = |directory: &Path, path: &str| {
+        // Git for Windows can check files out with other line endings.
+        fs::read_to_string(directory.join(path))
+            .expect("read file")
+            .replace("\r\n", "\n")
+    };
+
+    // A settings file of another tool, committed by hand and then changed on both PCs.
+    write(
+        &fixture.pc_a_dir,
+        "settings/other.json",
+        "{\"from\": \"start\"}\n",
+    );
+    run_git(&fixture.pc_a_dir, &["add", "settings/other.json"]);
+    run_git(&fixture.pc_a_dir, &["commit", "-m", "other tool"]);
+    run_git(&fixture.pc_a_dir, &["push"]);
+    run_git(&fixture.pc_b_dir, &["pull"]);
+    write(
+        &fixture.pc_a_dir,
+        "settings/other.json",
+        "{\"from\": \"a\"}\n",
+    );
+    run_git(&fixture.pc_a_dir, &["commit", "-am", "change on a"]);
+    write(
+        &fixture.pc_b_dir,
+        "settings/other.json",
+        "{\"from\": \"b\"}\n",
+    );
+    run_git(&fixture.pc_b_dir, &["commit", "-am", "change on b"]);
+
+    write(
+        &fixture.pc_a_dir,
+        "settings/pcs/a.json",
+        "{\"tab_size\": 2}\n",
+    );
+    write(
+        &fixture.pc_b_dir,
+        "settings/pcs/b.json",
+        "{\"tab_size\": 4}\n",
+    );
+
+    let sync_a = start_git_sync(
+        fixture.pc_a_brain.clone(),
+        fast_sync_config("desktop-a", false),
+        None,
+    )
+    .expect("start sync_a");
+    let sync_b = start_git_sync(
+        fixture.pc_b_brain.clone(),
+        fast_sync_config("laptop-b", false),
+        None,
+    )
+    .expect("start sync_b");
+    for sync in [&sync_a, &sync_b, &sync_a] {
+        let status = sync.sync_now().expect("sync_now");
+        assert_eq!(status.state, SyncState::UpToDate, "{status:?}");
+        assert_eq!(status.last_error, None);
+    }
+
+    for directory in [&fixture.pc_a_dir, &fixture.pc_b_dir] {
+        assert_eq!(
+            read(directory, "settings/pcs/a.json"),
+            "{\"tab_size\": 2}\n"
+        );
+        assert_eq!(
+            read(directory, "settings/pcs/b.json"),
+            "{\"tab_size\": 4}\n"
+        );
+        assert!(!read(directory, "settings/other.json").contains("<<<<"));
+    }
+    assert_eq!(
+        read(&fixture.pc_b_dir, "settings/other.json"),
+        "{\"from\": \"b\"}\n"
+    );
+
+    sync_a.shutdown();
+    sync_b.shutdown();
+}

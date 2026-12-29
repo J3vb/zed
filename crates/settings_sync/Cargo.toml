@@ -1,0 +1,39 @@
+[package]
+name = "settings_sync"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/settings_sync.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+fs.workspace = true
+gpui.workspace = true
+log.workspace = true
+paths.workspace = true
+second_brain.workspace = true
+second_brain_ui.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+settings.workspace = true
+settings_json = { workspace = true, features = ["editing"] }
+ui.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+smol.workspace = true
+tempfile.workspace = true
+theme.workspace = true
+theme_settings.workspace = true

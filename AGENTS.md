@@ -9,6 +9,7 @@ This is Jeroen's personal fork of Zed (`J3vb/zed`). These rules win over the ups
 * If a secret does get committed, stop and tell Jeroen so the key can be revoked. Deleting it in a later commit is not enough.
 * Open pull requests against `J3vb/zed` only. Never open pull requests or issues on, or push to, `zed-industries/zed`.
 * `main` is a clean copy of Zed's own `main`: never commit to it or open a pull request against it. Our version lives on `dev`: branch from `dev` and open pull requests against `dev`.
+* `release` holds what is installed on Jeroen's PCs. Only merge `dev` into it, through a pull request with a merge commit, once `dev` is green. Each merge builds Zed Personal and publishes a release, which the installed apps then offer as an update. Never commit to `release` directly.
 * Bring in a new Zed version only when Jeroen asks:
   1. Update `main` with **Sync fork** on GitHub. If GitHub offers to discard commits, stop and tell Jeroen: something was committed to `main` by mistake.
   2. Create a branch from `dev`, run `git merge origin/main`, fix conflicts there and run the tests of the crates we changed.
