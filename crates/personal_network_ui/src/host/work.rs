@@ -88,6 +88,9 @@ impl Hosting {
             return Task::ready(Response::Error(Problem::Denied));
         };
         match query {
+            Query::Coordinator { view, .. } => {
+                crate::coordinator::read_host(self.source(id).cloned(), view, cx)
+            }
             Query::Files { .. } | Query::Document { .. } => {
                 project.files.update(cx, |files, cx| files.query(query, cx))
             }
@@ -171,7 +174,9 @@ impl Hosting {
             origin,
             failure_event: match &action {
                 Action::CreateNote { .. } => personal_network::Event::Notes,
-                Action::Prompt { .. } | Action::Decision { .. } => personal_network::Event::Agent,
+                Action::Prompt { .. } | Action::Decision { .. } | Action::Coordinate(_) => {
+                    personal_network::Event::Agent
+                }
                 _ => personal_network::Event::Project,
             },
             progress: Progress::new(Phase::Running, ""),
@@ -201,6 +206,9 @@ impl Hosting {
         // A crash beyond this point may leave real effects, even before a result is available.
         self.server.registry().publish(id, job.progress.clone())?;
         let task = match action {
+            Action::Coordinate(operation) => {
+                crate::coordinator::submit_host(local.source.clone(), id, operation, cx)
+            }
             Action::Prompt { thread, text } => local.start_prompt(id, thread, text, cx)?,
             Action::Decision {
                 thread,

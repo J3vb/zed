@@ -8,6 +8,7 @@ mod projects_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
+use personal_orchestrator_ui::UsagePage;
 use second_brain_ui::SecondBrainPage;
 use settings_ui::SettingsWindow;
 use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
@@ -25,6 +26,8 @@ actions!(
         OpenNewThread,
         /// Opens the page with all projects.
         OpenProjects,
+        /// Opens subscription limits and the local model's usage.
+        OpenUsage,
         /// Opens the page with all remaining menu commands.
         OpenMore,
     ]
@@ -43,6 +46,9 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &OpenProjects, window, cx| {
                 ProjectsPage::open(workspace, window, cx);
+            })
+            .register_action(|workspace, _: &OpenUsage, window, cx| {
+                UsagePage::open(workspace, window, cx);
             })
             .register_action(|workspace, _: &OpenMore, window, cx| {
                 MorePage::open(workspace, window, cx);
@@ -165,6 +171,14 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             local_agents_open,
             update_workspace(workspace, LocalAgentsPage::open_in_workspace),
         ))
+        .child(menu_item(
+            "left-menu-usage",
+            "Usage",
+            IconName::CountdownTimer,
+            workspace.read(cx).page::<UsagePage>().is_some(),
+            update_workspace(workspace, UsagePage::open),
+        ))
+        .child(personal_orchestrator_ui::project_links(workspace))
         .into_any_element()
 }
 

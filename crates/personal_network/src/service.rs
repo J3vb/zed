@@ -343,6 +343,9 @@ impl Server {
                                 |rights| match &query {
                                     Query::Notes { .. } | Query::Note { .. } => rights.notes,
                                     Query::Thread { .. } | Query::Threads => rights.agent,
+                                    Query::Coordinator { .. } => {
+                                        self.gate.can_coordinate(&session, &project)
+                                    }
                                     Query::Files { .. } | Query::Document { .. } => true,
                                 },
                             );

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod coordinator;
 mod registry;
 pub use registry::{Admission, Device, Gate, Pending, Registry, Session};
 
@@ -55,6 +56,7 @@ pub struct Command {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    Coordinate(coordinator::Operation),
     Prompt {
         thread: Option<String>,
         text: String,
@@ -134,6 +136,10 @@ pub const MAX_VISIBLE_ENTRIES: usize = 100;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Query {
+    Coordinator {
+        id: Uuid,
+        view: coordinator::View,
+    },
     Files {
         search: String,
     },
@@ -166,6 +172,7 @@ pub enum Request {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Response {
+    Coordinator(Box<coordinator::Report>),
     Connected {
         hostname: String,
         projects: Vec<SharedProject>,

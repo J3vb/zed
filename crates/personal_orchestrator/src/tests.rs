@@ -7,6 +7,7 @@ use tempfile::{TempDir, tempdir};
 mod brain;
 mod desktop;
 mod models;
+mod presentation;
 mod recovery;
 mod worktrees;
 

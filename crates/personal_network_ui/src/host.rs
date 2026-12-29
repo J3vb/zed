@@ -26,6 +26,7 @@ use crate::{Controller, LocalProject, machine_name};
 
 struct ProjectHost {
     files: Entity<PersonalProject>,
+    source: Option<personal_orchestrator_host::Source>,
     agent: Option<Entity<PersonalHost>>,
     info: SharedProject,
 }
@@ -93,12 +94,21 @@ impl Hosting {
         let mut projects = BTreeMap::new();
         for (info, local) in selected {
             let files = PersonalProject::new(local.entity.clone(), cx)?;
+            let source = crate::coordinator::source(&info, &local, files.clone(), true, cx);
             let agent = info
                 .rights
                 .agent
                 .then(|| PersonalHost::new(local.entity, cx))
                 .transpose()?;
-            projects.insert(info.id.clone(), ProjectHost { files, agent, info });
+            projects.insert(
+                info.id.clone(),
+                ProjectHost {
+                    files,
+                    agent,
+                    info,
+                    source,
+                },
+            );
         }
         let shares = projects
             .values()
@@ -181,7 +191,8 @@ impl Hosting {
                             personal_network::Query::Note { .. }
                             | personal_network::Query::Notes { .. } => Event::Notes,
                             personal_network::Query::Thread { .. }
-                            | personal_network::Query::Threads => Event::Agent,
+                            | personal_network::Query::Threads
+                            | personal_network::Query::Coordinator { .. } => Event::Agent,
                             _ => Event::Project,
                         };
                         let response = self.read(&project, query, cx);
@@ -273,10 +284,11 @@ impl Hosting {
                 }
             }
         }
-        let working = self
-            .jobs
-            .values()
-            .any(|job| job.progress.phase == Phase::Running)
+        let working = personal_orchestrator_host::Host::running(cx)
+            || self
+                .jobs
+                .values()
+                .any(|job| job.progress.phase == Phase::Running)
             || self
                 .projects
                 .values()
@@ -293,6 +305,20 @@ impl Hosting {
             cx.notify();
         }
         Ok(())
+    }
+}
+
+impl Hosting {
+    pub(super) fn sources(
+        &self,
+    ) -> impl Iterator<Item = (&SharedProject, &personal_orchestrator_host::Source)> {
+        self.projects
+            .values()
+            .filter_map(|project| Some((&project.info, project.source.as_ref()?)))
+    }
+
+    pub(super) fn source(&self, id: &str) -> Option<&personal_orchestrator_host::Source> {
+        self.projects.get(id)?.source.as_ref()
     }
 }
 

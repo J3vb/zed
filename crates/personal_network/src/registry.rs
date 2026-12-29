@@ -27,7 +27,7 @@ enum Capability {
 impl Capability {
     fn for_action(action: &Action) -> Self {
         match action {
-            Action::Prompt { .. } | Action::Decision { .. } => Self::Agent,
+            Action::Prompt { .. } | Action::Decision { .. } | Action::Coordinate(_) => Self::Agent,
             Action::Edit { .. } => Self::Edit,
             Action::Terminal { .. } => Self::Terminal,
             Action::CreateNote { .. } => Self::Notes,
@@ -168,7 +168,10 @@ impl Registry {
     ) -> Result<Admission, Problem> {
         let rights = gate.rights(session, &command.project)?;
         let capability = Capability::for_action(&command.action);
-        if !capability.allowed(rights) {
+        if !capability.allowed(rights)
+            || (matches!(command.action, Action::Coordinate(_))
+                && !gate.can_coordinate(session, &command.project))
+        {
             return Err(Problem::Denied);
         }
         let bytes = serde_json::to_vec(command).map_err(|_| Problem::Invalid)?;

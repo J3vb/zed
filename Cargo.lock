@@ -10216,6 +10216,7 @@ dependencies = [
  "language_model",
  "menu",
  "personal_network_ui",
+ "personal_orchestrator_ui",
  "project",
  "recent_projects",
  "remote",
@@ -13586,6 +13587,7 @@ dependencies = [
  "paths",
  "personal_backup",
  "personal_network",
+ "personal_orchestrator_host",
  "personal_power",
  "personal_project",
  "personal_transport",
@@ -13597,6 +13599,7 @@ dependencies = [
  "settings",
  "sha2 0.10.9",
  "tempfile",
+ "terminal",
  "ui",
  "util",
  "uuid",
@@ -13628,6 +13631,63 @@ dependencies = [
  "tempfile",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "personal_orchestrator_host"
+version = "0.1.0"
+dependencies = [
+ "agent_servers",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "dunce",
+ "futures 0.3.34",
+ "git",
+ "gpui",
+ "language_model",
+ "log",
+ "personal_network",
+ "personal_orchestrator",
+ "personal_project",
+ "personal_quota",
+ "project",
+ "second_brain",
+ "second_brain_ui",
+ "tempfile",
+ "util",
+ "uuid",
+ "which",
+ "workspace",
+]
+
+[[package]]
+name = "personal_orchestrator_ui"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "editor",
+ "fs",
+ "gpui",
+ "language_model",
+ "menu",
+ "personal_network",
+ "personal_network_ui",
+ "personal_orchestrator",
+ "personal_orchestrator_host",
+ "personal_quota",
+ "project",
+ "second_brain_ui",
+ "serde_json",
+ "tempfile",
+ "ui",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -17595,6 +17655,7 @@ dependencies = [
  "menu",
  "paths",
  "personal_network_ui",
+ "personal_orchestrator_ui",
  "picker",
  "platform_title_bar",
  "pretty_assertions",

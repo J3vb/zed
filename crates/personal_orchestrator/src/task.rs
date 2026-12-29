@@ -43,6 +43,9 @@ pub enum Category {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tool {
+    ListFiles {
+        search: String,
+    },
     ReadFile {
         path: String,
     },
@@ -70,7 +73,7 @@ pub enum Tool {
 impl Tool {
     pub fn action(&self) -> Action {
         match self {
-            Self::ReadFile { .. } => Action::ReadFile,
+            Self::ListFiles { .. } | Self::ReadFile { .. } => Action::ReadFile,
             Self::WriteFile { .. } => Action::WriteFile,
             Self::DeleteFile { .. } => Action::DeleteFile,
             Self::RunCommand { .. } => Action::RunCommand,
@@ -87,6 +90,10 @@ impl Tool {
                 ensure!(*pull_request > 0, "Invalid pull request number")
             }
             Self::RunCommand { command } => check_text(command, 4096)?,
+            Self::ListFiles { search } => ensure!(
+                search.len() <= 256 && !search.contains(char::is_control),
+                "Choose a short file name or folder to search for"
+            ),
             Self::Remember { text, .. } => {
                 check_text(text, 2000)?;
                 ensure!(
@@ -151,6 +158,7 @@ pub enum Step {
 pub enum Question {
     Permission { model: Option<Model> },
     Input { text: String },
+    Unavailable { reason: String },
     Unknown { attempt: Uuid, model: Option<Model> },
 }
 
@@ -198,6 +206,8 @@ pub struct Task {
     pub completed_steps: u32,
     pub last_model: Option<Model>,
     pub needs_review: bool,
+    #[serde(default)]
+    pub(crate) follow_up: bool,
     pub(crate) delegated: bool,
     pub(crate) approval: Option<Approval>,
 }
@@ -232,13 +242,16 @@ impl Task {
             completed_steps: 0,
             last_model: None,
             needs_review: false,
+            follow_up: false,
             delegated: false,
             approval: None,
         }
     }
 
     pub fn can_delegate(&self) -> bool {
-        !self.delegated && (self.parent.is_none() || self.parent == Some(self.root))
+        !self.follow_up
+            && !self.delegated
+            && (self.parent.is_none() || self.parent == Some(self.root))
     }
 
     pub(crate) fn validate_reply(&self, reply: &Reply) -> Result<()> {

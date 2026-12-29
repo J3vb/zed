@@ -39,13 +39,7 @@ impl Engine {
         })
     }
 
-    pub fn answer(
-        &mut self,
-        project: &str,
-        id: Uuid,
-        question_id: Uuid,
-        answer: Answer,
-    ) -> Result<()> {
+    pub fn answer(&self, project: &str, id: Uuid, question_id: Uuid, answer: Answer) -> Result<()> {
         let mut task = self.task(project, id)?;
         let State::Waiting {
             id: pending,
@@ -73,14 +67,16 @@ impl Engine {
                     check_text(&text, MAX_TEXT)?;
                     text
                 }
-                (Question::Unknown { .. }, Answer::Retry) => "Retry requested".to_owned(),
+                (Question::Unknown { .. } | Question::Unavailable { .. }, Answer::Retry) => {
+                    "Retry requested".to_owned()
+                }
                 (Question::Unknown { attempt, .. }, Answer::AlreadyDone(result)) => {
                     check_text(&result, MAX_TEXT)?;
                     self.store
                         .message(&task, MessageKind::Answer, "Confirmed complete")?;
                     task.completed_steps += 1;
                     if task.step == Step::Model {
-                        if task.parent.is_some() {
+                        if task.parent.is_some() && !task.follow_up {
                             self.store.db.exec_bound(
                                 "UPDATE usage SET completed=1 WHERE attempt=? AND task=?",
                             )?((attempt, task.id))?;
@@ -117,6 +113,9 @@ impl Engine {
             match completion.outcome {
                 Outcome::Unknown => {
                     return self.ask(&mut task, Question::Unknown { attempt, model });
+                }
+                Outcome::NotStarted(reason) if task.step == Step::Model => {
+                    return self.ask(&mut task, Question::Unavailable { reason });
                 }
                 Outcome::Failed(text) | Outcome::NotStarted(text) => {
                     return self.finish_task(&mut task, false, &text);
@@ -170,7 +169,7 @@ impl Engine {
         }
     }
 
-    fn split(&self, parent: &mut Task, assignments: Vec<Assignment>) -> Result<()> {
+    pub(crate) fn split(&self, parent: &mut Task, assignments: Vec<Assignment>) -> Result<()> {
         if let Err(error) = self.store.check_capacity(u32::try_from(assignments.len())?) {
             return self.finish_task(parent, false, &error.to_string());
         }
@@ -222,7 +221,9 @@ impl Engine {
             MessageKind::Error
         };
         self.store.message(task, kind, text)?;
-        if let Some(parent) = task.parent {
+        if let Some(parent) = task.parent
+            && !task.follow_up
+        {
             self.join(parent)?;
         }
         Ok(())
@@ -264,15 +265,20 @@ impl Question {
     pub(crate) fn title(&self, task: &Task) -> Result<String> {
         let model = match self {
             Self::Input { text } => return Ok(text.clone()),
+            Self::Unavailable { reason } => {
+                return Ok(format!(
+                    "{} — No model request was sent. {reason}. Check the model on the laptop, then retry.",
+                    task.title
+                ));
+            }
             Self::Permission { model } | Self::Unknown { model, .. } => model,
         };
         let details = match (&task.step, model) {
-            (Step::Model, Some(model)) => format!(
-                "Send task context to {}/{}",
-                model.provider.0, model.model.0
-            ),
+            (Step::Model, Some(model)) => format!("Send task context to {}", model.label()),
             (Step::Checkout, _) => "Create a branch and worktree".to_owned(),
             (Step::Tool(tool), _) => match tool {
+                Tool::ListFiles { search } if search.is_empty() => "List project files".to_owned(),
+                Tool::ListFiles { search } => format!("Find project files matching {search}"),
                 Tool::ReadFile { path } => format!("Read {path}"),
                 Tool::WriteFile { path, content } => format!("Edit {path}\n{content}"),
                 Tool::DeleteFile { path } => format!("Delete {path}"),

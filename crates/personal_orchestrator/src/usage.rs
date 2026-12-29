@@ -83,6 +83,7 @@ impl Store {
         outcome: &Outcome,
     ) -> Result<()> {
         let finished = task.parent.is_some()
+            && !task.follow_up
             && matches!(outcome,
             Outcome::Model(reply @ Reply::Complete { .. }) if task.validate_reply(reply).is_ok());
         // A malformed usage event must not prevent a completed step from being saved.
@@ -122,6 +123,15 @@ impl Store {
 
 impl Engine {
     pub fn usage(&self, period: Range<u64>, task: Option<Uuid>) -> Result<Usage> {
+        self.usage_for(period, task, None)
+    }
+
+    pub(crate) fn usage_for(
+        &self,
+        period: Range<u64>,
+        task: Option<Uuid>,
+        project: Option<&str>,
+    ) -> Result<Usage> {
         ensure!(
             period.start < period.end && period.end <= i64::MAX as u64,
             "Invalid usage period"
@@ -133,8 +143,9 @@ impl Engine {
                 "SELECT provider,model,sum(completed),count(*),sum(1-reported),
              sum(input),sum(output),sum(cache_write),sum(cache_read) FROM usage
              WHERE recorded>=? AND recorded<? AND (? IS NULL OR task=?)
+             AND (? IS NULL OR task IN (SELECT id FROM tasks WHERE project=?))
              GROUP BY provider,model ORDER BY sum(completed) DESC,provider,model",
-            )?((period.start, period.end, task, task))?;
+            )?((period.start, period.end, task, task, project, project))?;
         let mut report = Usage::default();
         let mut total_tokens = 0u64;
         for (

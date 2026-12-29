@@ -112,7 +112,31 @@ impl PersonalProject {
             return Err(Problem::Invalid);
         }
         self.require_trust(cx)?;
-        self.launch_terminal(id, command, cx)
+        let (_, root) = self.folders.first().ok_or(Problem::Denied)?;
+        self.launch_terminal(id, command, root.clone(), cx)
+    }
+
+    pub fn start_worktree_terminal(
+        &mut self,
+        id: Uuid,
+        command: String,
+        root: Arc<Path>,
+        rights: Rights,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Problem> {
+        if !rights.agent
+            || !rights.edit
+            || !rights.terminal
+            || !root.is_absolute()
+            || command.trim().is_empty()
+            || command.contains('\0')
+            || self.terminals.contains_key(&id)
+            || self.conflicts.contains_key(&id)
+        {
+            return Err(Problem::Denied);
+        }
+        self.require_trust(cx)?;
+        self.launch_terminal(id, command, root, cx)
     }
 
     pub fn terminal(&self, id: Uuid) -> Option<Entity<Terminal>> {

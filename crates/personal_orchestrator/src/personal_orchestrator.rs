@@ -1,7 +1,9 @@
+mod commands;
 mod desktop;
 mod execution;
 mod memory;
 mod policy;
+mod presentation;
 mod project;
 mod store;
 mod task;
@@ -14,11 +16,12 @@ use anyhow::{Context as _, Result, ensure};
 use language_model::LanguageModelId;
 use uuid::Uuid;
 
+pub use commands::Active;
 pub use desktop::{Group, Slots, TaskSummary};
 pub use execution::{Completion, Job, Laptop, ToolCall, ToolExecutor, ToolResult};
 pub use memory::Memory;
 pub use policy::{Action, LOCAL_PROVIDER, Model, Permission, Routing, Settings, WhenBusy};
-pub use project::{Checkout, Project};
+pub use project::{Checkout, Project, Revision};
 use store::Store;
 pub use task::{
     Answer, Assignment, Category, Kind, Message, MessageKind, Question, Reply, State, Step, Task,
@@ -72,6 +75,11 @@ impl Engine {
         self.projects.remove(project);
     }
 
+    pub fn suspend_all(&mut self) -> Result<()> {
+        self.projects.clear();
+        self.recover()
+    }
+
     fn project(&self, id: &str) -> Result<&Project> {
         self.projects
             .get(id)
@@ -82,13 +90,7 @@ impl Engine {
         self.enqueue(project, id, prompt, false)
     }
 
-    fn enqueue(
-        &mut self,
-        project: &str,
-        id: Uuid,
-        prompt: String,
-        local_only: bool,
-    ) -> Result<Uuid> {
+    fn enqueue(&self, project: &str, id: Uuid, prompt: String, local_only: bool) -> Result<Uuid> {
         let source = self.project(project)?;
         check_text(&prompt, MAX_TEXT)?;
         ensure!(!id.is_nil(), "Missing command ID");
@@ -142,7 +144,7 @@ impl Engine {
     pub fn route(&mut self, project: &str, id: Uuid, routing: Routing) -> Result<()> {
         routing.validate()?;
         let mut task = self.task(project, id)?;
-        ensure!(!task.state.finished(), "Task already finished");
+        ensure!(task.state != State::Failed, "This task has stopped");
         ensure!(
             !task.local_only
                 || (routing.when_busy == WhenBusy::Wait
@@ -200,15 +202,16 @@ impl Engine {
                     step: task.completed_steps,
                     model: model.clone(),
                 });
-            match self
+            let permission = self
                 .settings
-                .check(&task.step, model.as_ref(), ask_for_notes)
-            {
+                .check(&task.step, model.as_ref(), ask_for_notes);
+            let laptop_confirmation = task.needs_laptop_confirmation();
+            match permission {
                 Permission::Deny => {
                     self.fail(&mut task, "Action denied by laptop settings")?;
                     continue;
                 }
-                Permission::Confirm if !approved => {
+                _ if !approved && (permission == Permission::Confirm || laptop_confirmation) => {
                     self.ask(&mut task, Question::Permission { model })?;
                     continue;
                 }

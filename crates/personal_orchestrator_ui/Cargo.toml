@@ -1,0 +1,45 @@
+[package]
+name = "personal_orchestrator_ui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/personal_orchestrator_ui.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+editor.workspace = true
+gpui.workspace = true
+menu.workspace = true
+personal_network.workspace = true
+personal_network_ui.workspace = true
+personal_orchestrator.workspace = true
+personal_orchestrator_host.workspace = true
+personal_quota.workspace = true
+second_brain_ui.workspace = true
+ui.workspace = true
+util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+workspace.workspace = true
+zed_actions.workspace = true
+
+[dev-dependencies]
+agent = { workspace = true, features = ["test-support"] }
+agent_ui = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+language_model = { workspace = true, features = ["test-support"] }
+personal_network_ui = { workspace = true, features = ["test-support"] }
+personal_orchestrator_host = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+tempfile.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

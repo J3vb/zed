@@ -1,4 +1,5 @@
 mod backup;
+pub mod coordinator;
 mod desktop;
 mod host;
 mod lifecycle;
@@ -120,6 +121,11 @@ pub fn init(cx: &mut App) {
     install(paths::data_dir().join("personal_network"), cx);
 }
 
+#[cfg(feature = "test-support")]
+pub fn init_test(directory: PathBuf, cx: &mut App) {
+    install(directory, cx);
+}
+
 fn install(directory: PathBuf, cx: &mut App) {
     if cx.has_global::<Network>() {
         return;
@@ -148,16 +154,23 @@ fn install(directory: PathBuf, cx: &mut App) {
         start_generation: 0,
     });
     cx.set_global(Network(controller.clone()));
+    personal_orchestrator_host::Host::install(
+        controller.read(cx).directory.join("orchestrator"),
+        cx,
+    );
+    coordinator::watch_workspaces(cx);
     controller.update(cx, |state, cx| state.update_backup_timer(cx));
     shutdown::install_async(
         |reason, cx| {
             let state = Controller::global(cx);
-            state
+            let mut active = state
                 .read(cx)
                 .hosting
                 .as_ref()
                 .map(|host| host.active(reason, cx))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            active.extend(personal_orchestrator_host::Host::active(cx));
+            active
         },
         |reason, approved, cx| {
             Controller::global(cx).update(cx, |state, cx| {

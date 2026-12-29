@@ -2,6 +2,15 @@ use super::*;
 
 #[gpui::test]
 async fn personal_network_title_action_opens_the_user_subpage(cx: &mut gpui::TestAppContext) {
+    open_user_page(cx, personal_network_ui::SETTINGS_PATH, "Server & Client").await;
+}
+
+#[gpui::test]
+async fn coordinator_action_opens_the_user_subpage(cx: &mut gpui::TestAppContext) {
+    open_user_page(cx, personal_orchestrator_ui::SETTINGS_PATH, "Coordinator").await;
+}
+
+async fn open_user_page(cx: &mut gpui::TestAppContext, path: &'static str, title: &'static str) {
     cx.update(|cx| {
         test::register_settings(cx);
         release_channel::init("0.0.0".parse().expect("version"), cx);
@@ -57,7 +66,7 @@ async fn personal_network_title_action_opens_the_user_subpage(cx: &mut gpui::Tes
     multi_workspace.update_in(cx, |_, window, cx| {
         window.dispatch_action(
             Box::new(OpenSettingsAt {
-                path: personal_network_ui::SETTINGS_PATH.into(),
+                path: path.into(),
                 target: Some(OpenSettingsAtTarget::User),
             }),
             cx,
@@ -73,15 +82,9 @@ async fn personal_network_title_action_opens_the_user_subpage(cx: &mut gpui::Tes
         .expect("settings window should open");
     settings
         .read_with(cx, |settings, _| {
-            let subpage = settings
-                .sub_page_stack
-                .last()
-                .expect("Server & Client subpage");
-            assert_eq!(
-                subpage.link.json_path,
-                Some(personal_network_ui::SETTINGS_PATH)
-            );
-            assert_eq!(subpage.link.title.to_string(), "Server & Client");
+            let subpage = settings.sub_page_stack.last().expect("Settings subpage");
+            assert_eq!(subpage.link.json_path, Some(path));
+            assert_eq!(subpage.link.title.to_string(), title);
             assert!(matches!(settings.current_file, SettingsUiFile::User));
         })
         .expect("read settings");

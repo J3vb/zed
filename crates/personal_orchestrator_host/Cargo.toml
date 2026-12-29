@@ -1,0 +1,40 @@
+[package]
+name = "personal_orchestrator_host"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/personal_orchestrator_host.rs"
+doctest = false
+
+[features]
+test-support = ["language_model/test-support"]
+
+[dependencies]
+agent_servers.workspace = true
+agent_ui.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+dunce.workspace = true
+futures.workspace = true
+git.workspace = true
+gpui.workspace = true
+language_model.workspace = true
+log.workspace = true
+personal_network.workspace = true
+personal_orchestrator.workspace = true
+personal_project = { path = "../personal_project" }
+personal_quota.workspace = true
+project.workspace = true
+second_brain.workspace = true
+second_brain_ui.workspace = true
+tempfile.workspace = true
+util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+which.workspace = true
+workspace.workspace = true

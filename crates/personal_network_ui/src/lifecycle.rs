@@ -137,6 +137,7 @@ impl Controller {
                     state.journal()?.record(Event::Started, None, None)?;
                     LocalAgentsPage::set_personal_server_running(true, cx)?;
                     state.hosting = Some(hosting);
+                    crate::coordinator::bind_shared(state, cx);
                     state.preferences.checkpoint_before_share = false;
                     state.schedule(cx);
                     state.save(cx);
@@ -269,13 +270,15 @@ impl Controller {
             .hosting
             .as_ref()
             .is_some_and(|host| !shutdown::covers(approved, &host.active(reason, cx)))
+            || !shutdown::covers(approved, &personal_orchestrator_host::Host::active(cx))
         {
             return Ok(None);
         }
         self.start_generation += 1;
         self.desktop.disconnect(self.journal.as_ref())?;
+        let coordinator = personal_orchestrator_host::Host::stop(cx);
         let Some(mut hosting) = self.hosting.take() else {
-            return Ok(Some(Task::ready(Ok(()))));
+            return Ok(Some(coordinator));
         };
         self.busy = true;
         hosting.server.suspend();
@@ -283,6 +286,7 @@ impl Controller {
         cx.notify();
         Ok(Some(cx.spawn(async move |this, cx| {
             let (mut hosting, result) = stop.await;
+            let result = result.and(coordinator.await);
             if let Err(error) = result {
                 hosting.notice = Some(
                     "Sharing paused. Check task status and storage before stopping again.".into(),

@@ -290,6 +290,17 @@ impl Gate {
         self.sessions.get(session.device()) == Some(session)
     }
 
+    pub(crate) fn can_coordinate(&self, session: &Session, project: &str) -> bool {
+        // A conversation may contain output from any tool enabled for this share.
+        self.rights(session, project).is_ok_and(|rights| {
+            rights.agent
+                && self
+                    .projects
+                    .iter()
+                    .any(|entry| entry.id == project && rights.contains(entry.rights))
+        })
+    }
+
     pub fn projects(&self, session: &Session) -> Result<&[SharedProject], Problem> {
         self.sessions
             .get(session.device())

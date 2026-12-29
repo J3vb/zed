@@ -53,10 +53,9 @@ impl PersonalProject {
         &mut self,
         id: Uuid,
         command: String,
+        root: std::sync::Arc<std::path::Path>,
         cx: &mut Context<Self>,
     ) -> Result<(), Problem> {
-        let (_, root) = self.folders.first().ok_or(Problem::Denied)?;
-        let root = root.clone();
         let fs = self.project.read(cx).fs().clone();
         let completion = cx
             .spawn(async move |host, cx| {
@@ -66,7 +65,7 @@ impl PersonalProject {
                     .is_ok_and(|path| path == root.as_ref())
                     && fs.is_dir(&root).await
                 {
-                    run(&host, id, command, cx).await
+                    run(&host, id, command, &root, cx).await
                 } else {
                     failed(Problem::Denied)
                 };
@@ -112,6 +111,7 @@ async fn run(
     host: &WeakEntity<PersonalProject>,
     id: Uuid,
     command: String,
+    root: &std::path::Path,
     cx: &mut AsyncApp,
 ) -> Progress {
     let launch = host.update(cx, |host, cx| {
@@ -123,7 +123,6 @@ async fn run(
             return Ok(None);
         }
         host.require_trust(cx)?;
-        let (_, root) = host.folders.first().ok_or(Problem::Denied)?;
         let shell = Shell::Program(util::get_default_system_shell());
         let (program, mut args) = ShellBuilder::new(&shell, cfg!(windows))
             .non_interactive()

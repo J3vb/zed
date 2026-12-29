@@ -12,6 +12,9 @@ workspace = true
 path = "src/personal_network_ui.rs"
 doctest = false
 
+[features]
+test-support = []
+
 [dependencies]
 acp_thread.workspace = true
 agent.workspace = true
@@ -28,6 +31,7 @@ log.workspace = true
 paths.workspace = true
 personal_backup = { path = "../personal_backup" }
 personal_network.workspace = true
+personal_orchestrator_host.workspace = true
 personal_power = { path = "../personal_power" }
 personal_project = { path = "../personal_project" }
 personal_transport.workspace = true
@@ -53,7 +57,9 @@ editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language_model = { workspace = true, features = ["test-support"] }
+personal_orchestrator_host = { workspace = true, features = ["test-support"] }
 personal_transport = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+terminal = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

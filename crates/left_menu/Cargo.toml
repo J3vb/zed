@@ -21,6 +21,7 @@ itertools.workspace = true
 language_model.workspace = true
 menu.workspace = true
 personal_network_ui.workspace = true
+personal_orchestrator_ui.workspace = true
 project.workspace = true
 recent_projects.workspace = true
 remote.workspace = true

@@ -307,14 +307,32 @@ async fn bad_model(cx: &mut TestAppContext) -> Result<()> {
     )?;
     let job = next(&mut engine)?;
     engine.finish(job.run(&NoTools, &cx.to_async()).await)?;
-    assert_eq!(engine.task(PROJECT, id)?.state, State::Failed);
+    let pending = question(&engine, id)?;
+    assert!(matches!(
+        engine.task(PROJECT, id)?.state,
+        State::Waiting {
+            question: Question::Unavailable { .. },
+            ..
+        }
+    ));
+    assert!(
+        engine
+            .answer(PROJECT, id, pending, Answer::AlreadyDone("Not sent".into()))
+            .is_err()
+    );
+    assert!(engine.claim()?.is_none());
     assert!(local.provider.pending_completions().is_empty());
     assert_eq!(
         engine.usage(0..i64::MAX as u64, Some(id))?,
         Usage::default()
     );
-    let id = submit(&mut engine, "Parse plan")?;
+    drop(engine);
+    let mut engine = open(&directory)?;
+    engine.route(PROJECT, id, Routing::default())?;
+    assert!(engine.claim()?.is_none());
+    engine.answer(PROJECT, id, pending, Answer::Retry)?;
     let job = next(&mut engine)?;
+    assert_eq!(job.task().id, id);
     let request = cx.spawn(async move |cx| job.run(&NoTools, &cx).await);
     cx.run_until_parked();
     local.only_request()?;

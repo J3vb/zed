@@ -15,6 +15,35 @@ use super::*;
 
 mod access;
 
+#[test]
+fn coordinator_requires_the_full_current_project_grant() -> Result<()> {
+    let directory = tempdir()?;
+    let registry = Registry::open(directory.path(), Uuid::new_v4(), true)?;
+    let mut shared = project();
+    shared.rights.edit = true;
+    let mut gate = Gate::new(vec![shared]);
+    let restricted = request(&mut gate, &registry, "ab")?;
+    gate.configure(restricted, "local", Some(project().rights))?;
+    let session = gate.allow(&registry, restricted, Instant::now(), true)?;
+    assert!(!gate.can_coordinate(&session, "local"));
+    let mut request = command();
+    request.action = Action::Coordinate(coordinator::Operation::Start {
+        text: "Test".into(),
+    });
+    assert!(matches!(
+        registry.admit(&gate, &session, &request),
+        Err(Problem::Denied)
+    ));
+    let fresh = approve(&mut gate, &registry, "ab")?;
+    assert!(gate.can_coordinate(&fresh, "local"));
+    assert!(!gate.can_coordinate(&session, "local"));
+    assert!(matches!(
+        registry.admit(&gate, &fresh, &request)?,
+        Admission::Start(_)
+    ));
+    Ok(())
+}
+
 pub(crate) fn project() -> SharedProject {
     SharedProject {
         id: "local".into(),

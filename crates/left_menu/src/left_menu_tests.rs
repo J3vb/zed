@@ -45,6 +45,13 @@ async fn test_pages_replace_each_other(cx: &mut TestAppContext) {
         workspace.page::<ProjectsPage>().is_some()
     }));
 
+    cx.dispatch_action(OpenUsage);
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.page::<ProjectsPage>().is_none());
+        assert!(workspace.page::<UsagePage>().is_some());
+    });
+
     cx.dispatch_action(OpenMore);
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {

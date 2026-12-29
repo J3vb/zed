@@ -63,12 +63,13 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    pub coordinator: crate::coordinator::remote::Requests,
     pub connection: Option<Client>,
     pub connected: bool,
     pub hostname: String,
     pub device_id: String,
     pub session: Option<Uuid>,
-    server: String,
+    pub server: String,
     pub last_seen: Option<u64>,
     pub projects: Vec<SharedProject>,
     pub selection: Selection,
@@ -198,6 +199,7 @@ impl Controller {
 
 impl Desktop {
     pub fn disconnect(&mut self, journal: Option<&Journal>) -> Result<()> {
+        self.coordinator = Default::default();
         self.connection = None;
         self.connected = false;
         self.status = "Disconnected".into();
@@ -400,7 +402,11 @@ impl Desktop {
                 }
                 ClientEvent::Received(request, response) => {
                     self.last_seen = Some(timestamp());
-                    self.received(request, response);
+                    if self.coordinator.handles(&request) {
+                        self.coordinator.received(request, response);
+                    } else {
+                        self.received(request, response);
+                    }
                 }
                 ClientEvent::Closed(message) => {
                     let event = if self.connected {
@@ -424,6 +430,9 @@ impl Desktop {
         }
         if !self.connected {
             return Ok(());
+        }
+        if let Some(client) = &self.connection {
+            self.coordinator.tick(client)?;
         }
         if self.pending_requests.is_empty()
             && !self.checking()

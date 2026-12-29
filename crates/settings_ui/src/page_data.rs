@@ -9385,6 +9385,16 @@ fn ai_page(cx: &App) -> SettingsPage {
 
         items.extend([
             SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Coordinator".into(),
+                r#type: Default::default(),
+                json_path: Some(personal_orchestrator_ui::SETTINGS_PATH),
+                description: Some("Choose task models, local slots, permissions and API prices.".into()),
+                search_aliases: &["orchestrator", "local agents", "usage", "heavy work", "permissions", "API prices"],
+                in_json: false,
+                files: USER,
+                render: |_, scroll, window, cx| personal_orchestrator_ui::settings(scroll, window, cx),
+            }),
+            SettingsPageItem::SubPageLink(SubPageLink {
                 title: "Skills".into(),
                 r#type: Default::default(),
                 json_path: Some(zed_actions::AGENT_SKILLS_SETTINGS_PATH),

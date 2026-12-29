@@ -113,7 +113,7 @@ impl Engine {
         self.store.save(&task)
     }
 
-    fn describe(&self, task: &Task, occupied: u32) -> Result<(Group, String)> {
+    pub(crate) fn describe(&self, task: &Task, occupied: u32) -> Result<(Group, String)> {
         Ok(match &task.state {
             State::Running { .. } => (
                 Group::Working,
@@ -121,6 +121,7 @@ impl Engine {
                     Step::Model => "Waiting for model output",
                     Step::Checkout => "Creating worktree",
                     Step::Tool(tool) => match tool {
+                        Tool::ListFiles { .. } => "Finding project files",
                         Tool::ReadFile { .. } => "Reading files",
                         Tool::WriteFile { .. } => "Editing files",
                         Tool::DeleteFile { .. } => "Deleting a file",
@@ -220,6 +221,7 @@ impl Engine {
             let (value, label) = match question {
                 Question::Permission { .. } => ("allow_once", "Allow once"),
                 Question::Input { .. } => ("answer", "Answer"),
+                Question::Unavailable { .. } => ("retry", "Retry"),
                 Question::Unknown { .. } => {
                     options.push(("retry".to_owned(), "Retry".to_owned()));
                     ("done", "Already done")

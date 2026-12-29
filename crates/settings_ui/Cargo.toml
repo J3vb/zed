@@ -54,6 +54,7 @@ picker.workspace = true
 regex.workspace = true
 platform_title_bar.workspace = true
 personal_network_ui.workspace = true
+personal_orchestrator_ui.workspace = true
 project.workspace = true
 release_channel.workspace = true
 rodio.workspace = true

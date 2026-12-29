@@ -35,7 +35,7 @@ impl Store {
         db.exec("PRAGMA synchronous = FULL")?()?;
         let version = db.select_row::<u32>("PRAGMA user_version")?()?;
         ensure!(
-            matches!(version, Some(0 | 1)),
+            matches!(version, Some(0..=2)),
             "Unsupported coordinator database"
         );
         if version == Some(0) {
@@ -74,6 +74,37 @@ impl Store {
                 ] {
                     db.exec(statement)?()?;
                 }
+                Ok(())
+            })?;
+        }
+        if version != Some(2) {
+            db.with_savepoint("task_sections", || {
+                // Older profiles kept successes, pending reviews and failures in a single phase.
+                let mut cursor = 0i64;
+                loop {
+                    let rows = db.select_bound::<_, (i64, String)>(
+                        "SELECT rowid, data FROM tasks WHERE rowid > ? AND phase='finished'
+                         ORDER BY rowid LIMIT 64",
+                    )?(cursor)?;
+                    if rows.is_empty() {
+                        break;
+                    }
+                    for (row, data) in rows {
+                        cursor = row;
+                        let task: Task = serde_json::from_str(&data)?;
+                        let phase = match task.state {
+                            State::Failed => "failed",
+                            State::Complete if task.needs_review => "review",
+                            _ => continue,
+                        };
+                        db.exec_bound("UPDATE tasks SET phase=? WHERE rowid=?")?((phase, row))?;
+                    }
+                }
+                db.exec(
+                    "CREATE INDEX IF NOT EXISTS task_sections ON tasks(project,phase,position)
+                     WHERE parent IS NOT NULL",
+                )?()?;
+                db.exec("PRAGMA user_version=2")?()?;
                 Ok(())
             })?;
         }
@@ -133,10 +164,9 @@ impl Store {
     }
 
     pub fn check_capacity(&self, additional: u32) -> Result<()> {
-        let active = self
-            .db
-            .select_row::<u32>("SELECT count(*) FROM tasks WHERE phase!='finished'")?(
-        )?
+        let active = self.db.select_row::<u32>(
+            "SELECT count(*) FROM tasks WHERE phase IN ('queued','running','joining','waiting')",
+        )?()?
         .context("Missing task count")?;
         ensure!(
             active.saturating_add(additional) <= MAX_ACTIVE,
@@ -188,7 +218,9 @@ impl Store {
             State::Waiting { .. } => ("waiting", false),
             State::Joining => ("joining", false),
             State::Queued => ("queued", false),
-            State::Complete | State::Failed => ("finished", false),
+            State::Complete if task.needs_review => ("review", false),
+            State::Failed => ("failed", false),
+            State::Complete => ("finished", false),
         };
         self.db.exec_bound(
             "INSERT INTO tasks (id,project,root,parent,phase,local,data,position)
@@ -208,7 +240,7 @@ impl Store {
 
     pub fn message(&self, task: &Task, kind: MessageKind, text: &str) -> Result<()> {
         let visible = match kind {
-            MessageKind::Request | MessageKind::Result => task.parent.is_none(),
+            MessageKind::Request | MessageKind::Result => task.parent.is_none() || task.follow_up,
             MessageKind::Step => false,
             MessageKind::Question | MessageKind::Answer | MessageKind::Error => true,
         };

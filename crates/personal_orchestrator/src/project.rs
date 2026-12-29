@@ -7,7 +7,7 @@ use personal_network::SharedProject;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Memory, Step, Task, Tool, task::check_text};
+use crate::{Engine, Laptop, Memory, Step, Task, Tool, task::check_text};
 
 #[derive(Clone)]
 pub struct Project {
@@ -69,7 +69,7 @@ impl Project {
             Step::Tool(tool) => {
                 tool.validate()?;
                 match tool {
-                    Tool::ReadFile { .. } => {}
+                    Tool::ListFiles { .. } | Tool::ReadFile { .. } => {}
                     Tool::WriteFile { .. }
                     | Tool::DeleteFile { .. }
                     | Tool::PushToGitHub
@@ -131,14 +131,7 @@ impl Worktrees {
                 && !directory.starts_with(dunce::canonicalize(&repository.common_dir)?),
             "Choose a separate worktree folder outside the repository"
         );
-        let base = repository
-            .head_sha()
-            .await
-            .context("A committed base revision is required")?;
-        ensure!(
-            matches!(base.len(), 40 | 64) && base.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "Expected a full Git object ID"
-        );
+        let base = base_revision(&repository).await?;
         Ok(Self {
             repository,
             preparation: Arc::new(futures::lock::Mutex::new(())),
@@ -206,6 +199,68 @@ impl Worktrees {
                 "Checkout started from an unexpected commit"
             );
         }
+        Ok(())
+    }
+}
+
+async fn base_revision(repository: &RealGitRepository) -> Result<String> {
+    let base = repository
+        .head_sha()
+        .await
+        .context("A committed base revision is required")?;
+    ensure!(
+        matches!(base.len(), 40 | 64) && base.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Expected a full Git object ID"
+    );
+    Ok(base)
+}
+
+pub struct Revision {
+    project: String,
+    repository: Arc<RealGitRepository>,
+    base: String,
+}
+
+impl Laptop {
+    pub async fn current_revision(
+        &self,
+        project: String,
+        cx: &gpui::AsyncApp,
+    ) -> Result<Option<Revision>> {
+        let id = project.clone();
+        let repository = self
+            .access(cx, move |engine| {
+                Ok(engine
+                    .project(&id)?
+                    .git
+                    .as_ref()
+                    .map(|git| git.repository.clone()))
+            })
+            .await?;
+        let Some(repository) = repository else {
+            return Ok(None);
+        };
+        let base = base_revision(&repository).await?;
+        Ok(Some(Revision {
+            project,
+            repository,
+            base,
+        }))
+    }
+}
+
+impl Engine {
+    pub fn select_revision(&mut self, revision: Revision) -> Result<()> {
+        let repository = self
+            .projects
+            .get_mut(&revision.project)
+            .and_then(|project| project.git.as_mut())
+            .context("Reopen the Git project")?;
+        ensure!(
+            Arc::ptr_eq(&revision.repository, &repository.repository),
+            "The repository changed"
+        );
+        repository.base = revision.base;
         Ok(())
     }
 }

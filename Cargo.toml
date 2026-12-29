@@ -157,6 +157,8 @@ members = [
     "crates/personal_network",
     "crates/personal_network_ui",
     "crates/personal_orchestrator",
+    "crates/personal_orchestrator_host",
+    "crates/personal_orchestrator_ui",
     "crates/personal_power",
     "crates/personal_project",
     "crates/personal_quota",
@@ -432,6 +434,9 @@ paths = { path = "crates/paths" }
 perf = { path = "tooling/perf", default-features = false }
 personal_network = { path = "crates/personal_network" }
 personal_network_ui = { path = "crates/personal_network_ui" }
+personal_orchestrator = { path = "crates/personal_orchestrator" }
+personal_orchestrator_host = { path = "crates/personal_orchestrator_host" }
+personal_orchestrator_ui = { path = "crates/personal_orchestrator_ui" }
 personal_quota = { path = "crates/personal_quota" }
 personal_transport = { path = "crates/personal_transport" }
 picker = { path = "crates/picker" }

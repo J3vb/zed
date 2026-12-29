@@ -85,6 +85,15 @@ impl Fixture {
     }
 
     async fn with_notes(notes: bool, cx: &mut TestAppContext) -> Result<Self> {
+        let root = Path::new(if cfg!(windows) {
+            "C:/isolated"
+        } else {
+            "/isolated"
+        });
+        Self::with_project(root, notes, cx).await
+    }
+
+    async fn with_project(root: &Path, notes: bool, cx: &mut TestAppContext) -> Result<Self> {
         let directory = tempdir()?;
         init_test(cx);
         let model = cx.update(|cx| {
@@ -107,11 +116,6 @@ impl Fixture {
                 .await?;
         }
         let fs = FakeFs::new(cx.executor());
-        let root = Path::new(if cfg!(windows) {
-            "C:/isolated"
-        } else {
-            "/isolated"
-        });
         fs.insert_tree(root, json!({"main.txt":"before"})).await;
         let entity = Project::test_with_worktree_trust(fs, [root], cx).await;
         cx.run_until_parked();
@@ -414,5 +418,6 @@ async fn agent_probe(cx: &mut TestAppContext, offline: Duration) {
 }
 
 mod access;
+mod coordinator;
 mod files;
 mod two_clients;

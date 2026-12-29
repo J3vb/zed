@@ -49,7 +49,7 @@ impl Sidebar {
                 .when(show_threads, |this| {
                     this.child(
                         div().px_3().pt_2().pb_1().child(
-                            Label::new("Threads")
+                            Label::new("Other chats")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
