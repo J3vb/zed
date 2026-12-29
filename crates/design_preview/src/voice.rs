@@ -268,8 +268,8 @@ pub fn voice_strip(cx: &App) -> Option<AnyElement> {
             .child(question("In which project?", "Say the name"))
             .child(buttons([
                 side_button("voice-zed", "zed"),
-                side_button("voice-promod", names::GAME_PROJECT),
-                side_button("voice-rustle", names::APP_PROJECT),
+                side_button("voice-game", names::GAME_PROJECT),
+                side_button("voice-app", names::APP_PROJECT),
                 side_button("voice-cancel", "Cancel"),
             ])),
         "confirm" => v_flex()
