@@ -94,6 +94,7 @@ jobs:
 
       # Updates run the installer like this, so a broken one must never reach a release.
       - name: Check that the installer updates and reopens the app
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP "Zed Personal"
@@ -101,7 +102,10 @@ jobs:
           Copy-Item "$env:SystemRoot\System32\cmd.exe" $relaunch
           $setup = "target/personal-windows/${{ matrix.arch }}/Zed-Personal-Setup-${{ matrix.arch }}.exe"
           foreach ($attempt in 1..2) {
-            $process = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "`"/SILENT`" `"/SUPPRESSMSGBOXES`" `"/NORESTART`" `"/DIR=$installDir`" `"/RELAUNCH=$relaunch`""
+            # -Wait would also wait for the app that the installer reopens.
+            $process = Start-Process -FilePath $setup -PassThru -ArgumentList "`"/SILENT`" `"/SUPPRESSMSGBOXES`" `"/NORESTART`" `"/DIR=$installDir`" `"/RELAUNCH=$relaunch`""
+            $null = $process.Handle
+            $process.WaitForExit()
             if ($process.ExitCode -ne 0) { throw "The installer exited with code $($process.ExitCode)" }
             foreach ($file in "ZedPersonal.exe", "unins000.exe") {
               if (-not (Test-Path (Join-Path $installDir $file))) { throw "The installer did not create $file" }
@@ -110,6 +114,11 @@ jobs:
             if (-not $relaunched) { throw "The installer did not reopen the app" }
             $relaunched | Stop-Process -Force
           }
+          # Prints and quits without a window, but fails if a library is missing.
+          $app = Start-Process -FilePath (Join-Path $installDir "ZedPersonal.exe") -ArgumentList "--system-specs" -PassThru
+          $null = $app.Handle
+          $app.WaitForExit()
+          if ($app.ExitCode -ne 0) { throw "The installed app does not start: exit code $($app.ExitCode)" }
 
       - name: Upload downloadable release artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
