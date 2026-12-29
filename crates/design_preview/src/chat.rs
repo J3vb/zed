@@ -6,8 +6,8 @@ use ui::{
 
 use crate::{
     Connection, Pc, SETTINGS_PATH,
-    parts::{main_button, note, side_button},
-    preview,
+    parts::{main_button, note, side_button, working_color},
+    preview, scheduled_tasks,
 };
 
 /// The other PC, at the far right of the title bar.
@@ -63,6 +63,9 @@ pub fn title_bar_button(cx: &App) -> Option<AnyElement> {
 
 /// Before the PCs are connected, each one only lists its own chats.
 pub fn is_unknown_thread(title: &str, cx: &App) -> bool {
+    if scheduled_tasks::is_hidden(title, cx) {
+        return true;
+    }
     preview(cx).is_some_and(|preview| {
         let place = if title == "Simple greeting" {
             Pc::Laptop
@@ -84,14 +87,16 @@ pub fn thread_line(
     if preview.connection == Connection::NotSetUp {
         return None;
     }
-    if let Some((line, color)) = crate::voice::task_line(title, cx) {
+    if let Some((line, color)) =
+        crate::voice::task_line(title, cx).or_else(|| scheduled_tasks::thread_line(title, cx))
+    {
         return Some((line.into(), color));
     }
     let laptop_works = preview.pc == Pc::Laptop && status == AgentThreadStatus::Running;
     Some(if laptop_works {
-        ("Working on the laptop".into(), Color::Accent)
+        ("Working on the laptop".into(), working_color(cx))
     } else if status == AgentThreadStatus::Running {
-        ("Working on the desktop".into(), Color::Accent)
+        ("Working on the desktop".into(), working_color(cx))
     } else if title == "Add an export test" {
         ("Desktop, not synced yet".into(), Color::Warning)
     } else {
@@ -117,7 +122,11 @@ pub fn project_badge(project: &str, cx: &App) -> Option<AnyElement> {
 
 pub fn runs_on_selector(cx: &App) -> Option<AnyElement> {
     let preview = preview(cx)?;
-    let selected = preview.pc;
+    let selected = if scheduled_tasks::is_open_chat(cx) {
+        Pc::Laptop
+    } else {
+        preview.pc
+    };
     Some(
         PopoverMenu::new("runs-on-menu")
             .trigger_with_tooltip(
@@ -133,45 +142,51 @@ pub fn runs_on_selector(cx: &App) -> Option<AnyElement> {
             )
             .anchor(gpui::Anchor::BottomRight)
             .menu(move |window, cx| {
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    menu = menu.header("Run tools and tests on");
-                    for (pc, description) in [
-                        (Pc::Desktop, "Stops when this PC is off"),
-                        (Pc::Laptop, "Goes on when this PC is off"),
-                    ] {
-                        menu = menu.custom_entry(
-                            move |_, _| {
-                                h_flex()
-                                    .w(rems(15.))
-                                    .py_1()
-                                    .justify_between()
-                                    .child(
-                                        v_flex()
-                                            .child(Label::new(pc.label()))
-                                            .child(note(description)),
-                                    )
-                                    .when(pc == selected, |this| {
-                                        this.child(
-                                            Icon::new(IconName::Check)
-                                                .size(IconSize::Small)
-                                                .color(Color::Accent),
-                                        )
-                                    })
-                                    .into_any_element()
-                            },
-                            |_, _| {},
-                        );
-                    }
-                    menu
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    pc_choices(menu.header("Run tools and tests on"), selected)
                 }))
             })
             .into_any_element(),
     )
 }
 
+pub(crate) fn pc_choices(mut menu: ContextMenu, selected: Pc) -> ContextMenu {
+    for (pc, description) in [
+        (Pc::Desktop, "Stops when this PC is off"),
+        (Pc::Laptop, "Goes on when this PC is off"),
+    ] {
+        menu = menu.custom_entry(
+            move |_, _| {
+                h_flex()
+                    .w(rems(15.))
+                    .py_1()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .child(Label::new(pc.label()))
+                            .child(note(description)),
+                    )
+                    .when(pc == selected, |this| {
+                        this.child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Small)
+                                .color(Color::Accent),
+                        )
+                    })
+                    .into_any_element()
+            },
+            |_, _| {},
+        );
+    }
+    menu
+}
+
 /// Shown right below the last message of the person.
 pub fn chat_step(cx: &App) -> Option<AnyElement> {
     let preview = preview(cx)?;
+    if scheduled_tasks::is_open_chat(cx) {
+        return Some(scheduled_tasks::chat_step(cx));
+    }
     (preview.chat == "moved").then(|| {
         v_flex()
             .px_5()
@@ -186,13 +201,13 @@ pub fn chat_step(cx: &App) -> Option<AnyElement> {
                     .child(
                         Icon::new(IconName::LoadCircle)
                             .size(IconSize::Small)
-                            .color(Color::Accent)
+                            .color(working_color(cx))
                             .with_rotate_animation(2),
                     )
                     .child(
                         Label::new("Running the tests on the laptop")
                             .size(LabelSize::Small)
-                            .color(Color::Accent),
+                            .color(working_color(cx)),
                     ),
             )
             .into_any_element()
@@ -202,6 +217,9 @@ pub fn chat_step(cx: &App) -> Option<AnyElement> {
 /// Shown above the message box.
 pub fn chat_banner(cx: &App) -> Option<AnyElement> {
     let preview = preview(cx)?;
+    if scheduled_tasks::is_open_chat(cx) {
+        return Some(scheduled_tasks::chat_banner(cx));
+    }
     (preview.chat == "model_off").then(|| {
         Callout::new()
             .severity(Severity::Warning)

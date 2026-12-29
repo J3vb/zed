@@ -96,3 +96,47 @@ pub(crate) fn line(cx: &App) -> AnyElement {
         .bg(cx.theme().colors().border_variant)
         .into_any_element()
 }
+
+/// The color of everything that is working, the same in every list.
+pub(crate) fn working_color(cx: &App) -> Color {
+    Color::Custom(cx.theme().colors().terminal_ansi_cyan)
+}
+
+pub(crate) fn picker(id: impl Into<ElementId>, value: impl Into<SharedString>) -> Button {
+    side_button(id, value).end_icon(
+        Icon::new(IconName::ChevronDown)
+            .size(IconSize::XSmall)
+            .color(Color::Muted),
+    )
+}
+
+/// A picker as wide as the field above or below it.
+pub(crate) fn wide_picker(value: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .h_8()
+        .px_2()
+        .justify_between()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().colors().border)
+        .bg(cx.theme().colors().editor_background)
+        .child(Label::new(value))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
+}
+
+pub(crate) fn text_area(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .w_full()
+        .min_h_16()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().colors().border)
+        .bg(cx.theme().colors().editor_background)
+        .child(Label::new(text).buffer_font(cx))
+}

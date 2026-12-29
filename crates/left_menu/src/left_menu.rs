@@ -166,6 +166,11 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             local_agents_open,
             update_workspace(workspace, LocalAgentsPage::open_in_workspace),
         ))
+        .children(
+            design_preview::left_menu_items(cx)
+                .into_iter()
+                .map(|(id, label, icon, open)| menu_item(id, label, icon, open, |_, _, _| {})),
+        )
         .into_any_element()
 }
 

@@ -9157,6 +9157,19 @@ fn ai_page(cx: &App) -> SettingsPage {
                         design_preview::voice_settings_page(scroll, window, cx)
                     },
                 }),
+                SettingsPageItem::SectionHeader("Coordinator"),
+                SettingsPageItem::SubPageLink(SubPageLink {
+                    title: "Coordinator".into(),
+                    r#type: Default::default(),
+                    json_path: Some(design_preview::COORDINATOR_SETTINGS_PATH),
+                    description: Some("Which model does what, and what needs your yes.".into()),
+                    search_aliases: &["orchestrator", "tasks", "permissions"],
+                    in_json: false,
+                    files: USER,
+                    render: |_, scroll, window, cx| {
+                        design_preview::coordinator_settings_page(scroll, window, cx)
+                    },
+                }),
             ];
         }
         vec![

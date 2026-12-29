@@ -6,7 +6,10 @@ mod chat;
 mod dialogs;
 mod my_pcs;
 mod names;
+mod orchestrator;
+mod page;
 mod parts;
+mod scheduled_tasks;
 mod second_brain;
 mod voice;
 
@@ -23,6 +26,9 @@ pub use chat::{
     thread_line, title_bar_button,
 };
 pub use my_pcs::{SETTINGS_PATH, VOICE_SETTINGS_PATH, settings_page, voice_settings_page};
+pub use orchestrator::{COORDINATOR_SETTINGS_PATH, coordinator_settings_page};
+pub use page::{left_menu_items, project_threads};
+pub use scheduled_tasks::read_only_button;
 pub use second_brain::{
     note_group, note_line, note_subtitle, second_brain_banner, second_brain_note,
     second_brain_page, second_brain_status,
@@ -98,6 +104,8 @@ pub struct Preview {
     pub second_brain: String,
     pub chat: String,
     pub voice: String,
+    /// A whole page of its own. `none` only shows the new items in the left menu.
+    pub page: String,
 }
 
 struct GlobalPreview(Preview);
@@ -141,8 +149,9 @@ fn show(preview: Preview, cx: &mut App) {
     let previous = std::mem::replace(&mut cx.global_mut::<GlobalPreview>().0, preview.clone());
     cx.refresh_windows();
     let Some(window) = cx
-        .windows()
+        .active_window()
         .into_iter()
+        .chain(cx.windows())
         .find_map(|window| window.downcast::<MultiWorkspace>())
     else {
         return;
@@ -154,6 +163,9 @@ fn show(preview: Preview, cx: &mut App) {
                 dialogs::close(workspace, window, cx);
                 if preview.open != previous.open {
                     open_place(&preview.open, workspace, window, cx);
+                }
+                if preview.page != previous.page {
+                    page::show(&preview.page, workspace, window, cx);
                 }
                 if !preview.dialog.is_empty() {
                     let name = SharedString::from(preview.dialog.clone());

@@ -2466,7 +2466,7 @@ impl Sidebar {
                     *has_notifications,
                     *is_active_group,
                     is_selected,
-                    *has_threads,
+                    *has_threads || design_preview::project_threads(label, cx).is_some(),
                     // has_active_draft,
                     cx,
                 )
@@ -2475,6 +2475,19 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+        };
+
+        let preview_threads = match entry {
+            ListEntry::ProjectHeader { label, .. } => design_preview::project_threads(label, cx),
+            _ => None,
+        };
+        let rendered = match preview_threads {
+            Some(threads) => v_flex()
+                .w_full()
+                .child(rendered)
+                .child(threads)
+                .into_any_element(),
+            None => rendered,
         };
 
         if is_group_header_after_first {

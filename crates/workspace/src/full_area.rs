@@ -22,6 +22,7 @@ pub(crate) struct FullArea {
     chat_panel_name: &'static str,
     chat_open: bool,
     page: Option<FullAreaPage>,
+    status_bar_below_page: bool,
 }
 
 impl Workspace {
@@ -32,6 +33,7 @@ impl Workspace {
             chat_panel_name: T::persistent_name(),
             chat_open: false,
             page: None,
+            status_bar_below_page: false,
         });
         cx.notify();
     }
@@ -69,6 +71,19 @@ impl Workspace {
         self.full_area
             .as_ref()
             .is_some_and(|full_area| full_area.page.is_some())
+    }
+
+    /// For pages that stand in for a chat, which has the status bar below it.
+    pub fn show_status_bar_below_page(&mut self, show: bool) {
+        if let Some(full_area) = &mut self.full_area {
+            full_area.status_bar_below_page = show;
+        }
+    }
+
+    pub(crate) fn page_hides_status_bar(&self) -> bool {
+        self.full_area
+            .as_ref()
+            .is_some_and(|full_area| full_area.page.is_some() && !full_area.status_bar_below_page)
     }
 
     pub fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {

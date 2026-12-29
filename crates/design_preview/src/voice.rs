@@ -3,7 +3,7 @@ use ui::{Indicator, ProgressBar, TintColor, Tooltip, prelude::*};
 
 use crate::{
     names,
-    parts::{buttons, main_button, note, side_button},
+    parts::{buttons, main_button, note, side_button, working_color},
     preview,
 };
 
@@ -96,15 +96,17 @@ pub(crate) fn task_line(title: &str, cx: &App) -> Option<(&'static str, Color)> 
         return None;
     }
     match preview(cx)?.voice.as_str() {
-        "started" => Some(("Working", Color::Accent)),
+        "started" => Some(("Working", working_color(cx))),
         "needs_input" => Some(("Needs your input", Color::Warning)),
-        "ready_for_review" => Some(("Ready for review", Color::Success)),
+        "ready_for_review" => Some(("Ready for review", Color::Accent)),
         _ => None,
     }
 }
 
 pub fn thread_icon(title: &str, cx: &App) -> Option<IconName> {
-    task_line(title, cx).map(|_| IconName::AiClaude)
+    task_line(title, cx)
+        .map(|_| IconName::AiClaude)
+        .or_else(|| crate::scheduled_tasks::thread_icon(title))
 }
 
 fn dot_and_label(label: &'static str, color: Color) -> Div {
@@ -308,7 +310,7 @@ pub fn voice_strip(cx: &App) -> Option<AnyElement> {
         "ready_for_review" => row(
             message(
                 format!("{TASK} is ready for review"),
-                Color::Success,
+                Color::Accent,
                 "2 files changed",
             ),
             [

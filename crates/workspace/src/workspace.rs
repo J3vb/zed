@@ -3012,7 +3012,7 @@ impl Workspace {
     }
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
-        StatusBarSettings::get_global(cx).show && !self.has_page()
+        StatusBarSettings::get_global(cx).show && !self.page_hides_status_bar()
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {

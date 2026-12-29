@@ -5968,7 +5968,10 @@ impl ThreadView {
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
                                     .children(design_preview::runs_on_selector(cx))
-                                    .children(self.profile_selector.clone())
+                                    .map(|this| match design_preview::read_only_button(cx) {
+                                        Some(button) => this.child(button),
+                                        None => this.children(self.profile_selector.clone()),
+                                    })
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
                                         None => {
