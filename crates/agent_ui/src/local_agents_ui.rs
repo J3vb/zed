@@ -131,6 +131,22 @@ impl LocalAgentsPage {
         }
     }
 
+    pub fn uses_local_models(
+        host: &agent::personal_host::PersonalHost,
+        thread: &str,
+        cx: &App,
+    ) -> bool {
+        host.uses_provider(thread, &PROVIDER_ID, cx)
+    }
+
+    pub fn preflight_personal_server(cx: &mut App) -> Task<anyhow::Result<()>> {
+        LocalModelStore::preflight_personal_server(cx)
+    }
+
+    pub fn set_personal_server_running(running: bool, cx: &mut App) -> anyhow::Result<()> {
+        LocalModelStore::set_personal_server_running(running, cx)
+    }
+
     pub fn refresh(cx: &mut App) {
         LocalModelStore::global(cx).update(cx, |store, cx| {
             store.detect_hardware(cx);
@@ -612,6 +628,7 @@ impl LocalAgentsPage {
                         .child(hint("llama.cpp restarts to use this."))
                         .child(
                             Button::new("apply-model-settings", "Apply and Restart")
+                                .disabled(self.store.read(cx).connection_locked())
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.update(cx, |store, cx| store.restart_engine(cx))
@@ -1372,6 +1389,10 @@ impl Item for LocalAgentsPage {
 }
 
 #[cfg(test)]
+#[path = "local_personal_access_tests.rs"]
+mod personal_access_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use credentials_provider::test_support::FakeCredentialsProvider;
@@ -1383,17 +1404,17 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
 
-    const MODEL: &str = "acme/Tiny-1B-GGUF:Q4_K_M";
+    pub(super) const MODEL: &str = "acme/Tiny-1B-GGUF:Q4_K_M";
 
     /// The models of a pretend llama.cpp router, with their status.
     #[derive(Default)]
-    struct FakeServer {
-        models: Vec<(String, &'static str)>,
-        requests: Vec<String>,
-        offline: bool,
-        refuse_actions: bool,
-        single_model: bool,
-        api_key: Option<&'static str>,
+    pub(super) struct FakeServer {
+        pub(super) models: Vec<(String, &'static str)>,
+        pub(super) requests: Vec<String>,
+        pub(super) offline: bool,
+        pub(super) refuse_actions: bool,
+        pub(super) single_model: bool,
+        pub(super) api_key: Option<&'static str>,
     }
 
     fn serve(server: &Mutex<FakeServer>, method: Method, uri: &str, body: &str) -> (u16, String) {
@@ -1449,7 +1470,7 @@ mod tests {
         json(json!({ "success": true }))
     }
 
-    fn open_page<'a>(
+    pub(super) fn open_page<'a>(
         server: &Arc<Mutex<FakeServer>>,
         hardware: Option<Hardware>,
         cx: &'a mut TestAppContext,
@@ -1669,12 +1690,12 @@ mod tests {
         });
     }
 
-    fn user_server_settings(cx: &mut VisualTestContext) -> LlamaCppServerSettings {
+    pub(super) fn user_server_settings(cx: &mut VisualTestContext) -> LlamaCppServerSettings {
         cx.run_until_parked();
         cx.update(|_, cx| LlamaCppLanguageModelProvider::settings(cx).server.clone())
     }
 
-    async fn stored_key(url: &str, cx: &mut VisualTestContext) -> Option<String> {
+    pub(super) async fn stored_key(url: &str, cx: &mut VisualTestContext) -> Option<String> {
         let credentials = cx.update(|_, cx| zed_credentials_provider::global(cx));
         let url = url.to_string();
         let stored = cx
@@ -1685,7 +1706,7 @@ mod tests {
     }
 
     /// Lets writes to the settings file reach the settings.
-    async fn use_settings_file(cx: &mut TestAppContext) {
+    pub(super) async fn use_settings_file(cx: &mut TestAppContext) {
         let fs = fs::FakeFs::new(cx.executor());
         fs.create_dir(paths::config_dir()).await.expect("folder");
         fs.insert_file(paths::settings_file(), b"{}".to_vec()).await;
@@ -1920,7 +1941,8 @@ mod tests {
     #[gpui::test]
     async fn opens_as_full_area_page_when_enabled(cx: &mut TestAppContext) {
         let server = Arc::new(Mutex::new(FakeServer::default()));
-        let (_, cx) = open_page(&server, None, cx);
+        // A known CPU-only machine keeps nvidia-smi subprocesses off the GPUI test scheduler.
+        let (_, cx) = open_page(&server, hardware(32), cx);
         let fs = fs::FakeFs::new(cx.executor());
         cx.update(|_, cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
         let project = project::Project::test(fs, [], cx).await;

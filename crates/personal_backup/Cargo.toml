@@ -1,0 +1,32 @@
+[package]
+name = "personal_backup"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/personal_backup.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+dunce.workspace = true
+hex.workspace = true
+ring = "0.17.14"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+sqlez.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+walkdir.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

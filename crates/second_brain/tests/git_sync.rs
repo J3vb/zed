@@ -995,3 +995,6 @@ fn git_sync_ignores_repo_hooks_blocks_inline_secret_override_and_rejects_symlink
 
     sync_a.shutdown();
 }
+
+#[path = "git_sync/personal_server.rs"]
+mod personal_server;
