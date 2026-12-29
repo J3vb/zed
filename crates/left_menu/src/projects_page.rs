@@ -45,7 +45,6 @@ impl ProjectsPage {
         let weak_workspace = cx.weak_entity();
         let fs = workspace.app_state().fs.clone();
         let projects_page = cx.new(|cx| {
-            personal_network_ui::observe_client_mode(cx);
             let search = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
                 editor.set_placeholder_text("Search projects…", window, cx);
@@ -313,12 +312,6 @@ impl Render for ProjectsPage {
             .map(|multi_workspace| self.entries(multi_workspace.read(cx), cx))
             .unwrap_or_default();
         let is_empty = entries.is_empty();
-        let laptop = personal_network_ui::remote_projects(self.search.clone(), window, cx);
-        let empty_message = if laptop.is_some() {
-            "No local projects found."
-        } else {
-            "No projects found."
-        };
         let cards = entries
             .into_iter()
             .enumerate()
@@ -359,10 +352,9 @@ impl Render for ProjectsPage {
                             },
                         )),
                 )
-                .children(laptop)
                 .child(v_flex().gap_2().children(cards))
                 .when(is_empty, |this| {
-                    this.child(Label::new(empty_message).color(Color::Muted))
+                    this.child(Label::new("No projects found.").color(Color::Muted))
                 }),
         )
     }

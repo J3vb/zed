@@ -532,13 +532,9 @@ impl SecondBrainPage {
         let Some(status) = self.store.read(cx).sync_status().cloned() else {
             return h_flex()
                 .child(
-                    Label::new(if self.store.read(cx).server_mode() {
-                        "Server mode · Git sync paused"
-                    } else {
-                        "On this PC only"
-                    })
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    Label::new("On this PC only")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
                 )
                 .into_any_element();
         };

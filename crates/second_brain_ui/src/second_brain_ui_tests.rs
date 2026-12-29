@@ -9,8 +9,6 @@ use tempfile::TempDir;
 use super::*;
 use crate::notes_tab::highlight_matches;
 
-mod server;
-
 struct Fixture {
     directory: TempDir,
     workspace: Entity<Workspace>,
