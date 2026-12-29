@@ -331,11 +331,7 @@ impl Render for Panel {
                         "personal-windows-builds",
                         format!("All releases · Zed-Personal-Setup-{architecture}"),
                     )
-                    .on_click(|_, _, cx| {
-                        cx.open_url(
-                            "https://github.com/J3vb/zed/releases",
-                        )
-                    }),
+                    .on_click(|_, _, cx| cx.open_url("https://github.com/J3vb/zed/releases")),
                 )
             })
             .child(caption(format!(
