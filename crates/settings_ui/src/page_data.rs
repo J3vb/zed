@@ -9916,21 +9916,9 @@ fn ai_page(cx: &App) -> SettingsPage {
 }
 
 fn network_page() -> SettingsPage {
-    fn network_section() -> [SettingsPageItem; 4] {
+    fn network_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Network"),
-            SettingsPageItem::SubPageLink(SubPageLink {
-                title: "Server & Client".into(),
-                r#type: Default::default(),
-                json_path: Some(personal_network_ui::SETTINGS_PATH),
-                description: Some(
-                    "Share projects from this laptop or connect to a private server.".into(),
-                ),
-                search_aliases: &["personal", "laptop", "desktop", "pair", "backup", "devices"],
-                in_json: false,
-                files: USER,
-                render: |_, scroll, window, cx| personal_network_ui::settings(scroll, window, cx),
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Proxy",
                 description: "The proxy to use for network requests.",

@@ -109,14 +109,6 @@ impl EngineConfig {
         })
     }
 
-    pub fn allows_network(&self) -> bool {
-        self.allow_network
-    }
-
-    pub fn matches_connection(&self, port: u16, key: Option<&str>) -> bool {
-        self.port == port && self.api_key.as_deref() == key
-    }
-
     pub fn context_size(&self, model: &str) -> Option<u64> {
         self.context_sizes.get(model).copied()
     }
@@ -432,9 +424,6 @@ pub(crate) fn is_program_path(path: &Path) -> bool {
             name.eq_ignore_ascii_case(PROGRAM_NAME) || name.eq_ignore_ascii_case("llama-server.exe")
         })
 }
-
-mod model_listener;
-pub(crate) use model_listener::{ListenerCheck, ModelListener};
 
 #[cfg(test)]
 mod tests {

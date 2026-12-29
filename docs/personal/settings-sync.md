@@ -14,7 +14,6 @@ Je thema, lettertypes, indeling, editorvoorkeuren, sneltoetsen, eigen thema's en
 
 - Een wijziging blijft op de pc waar je ze maakt, tot je op **Share with all my PCs** klikt. Andere pc's nemen ze dan vanzelf over.
 - Heb je iets op een pc anders gezet, dan blijft dat zo. De pagina toont wat verschilt.
-- In Server mode staat de sync van die pc stil.
 - De kopie staat in de datamap van Zed, in `settings_sync/before-using-shared`.
 
 ## Wat nooit meegaat

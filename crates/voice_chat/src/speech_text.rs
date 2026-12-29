@@ -18,12 +18,6 @@ impl Language {
         }
     }
 
-    pub fn from_code(code: &str) -> Option<Self> {
-        [Self::Dutch, Self::English]
-            .into_iter()
-            .find(|language| language.code() == code)
-    }
-
     /// `None` when the text has too little to go on, such as a file name.
     pub fn detect(text: &str) -> Option<Self> {
         const DUTCH: &[&str] = &[

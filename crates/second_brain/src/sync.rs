@@ -19,9 +19,6 @@ use crate::storage::{
     render_markdown_note, title_fallback_from_path,
 };
 
-mod gate;
-pub use gate::GitSyncGate;
-
 const SYNC_ROOTS: &[&str] = &["notes", "_meta", SHARED_SETTINGS_DIR];
 /// Every PC only writes its own file in here, so these files never conflict.
 pub const SHARED_SETTINGS_DIR: &str = "settings/pcs";
@@ -146,15 +143,6 @@ impl GitSyncCoordinator {
         config: GitSyncConfig,
         on_status: Option<SyncStatusCallback>,
     ) -> Result<Self, SecondBrainError> {
-        Self::start_with_gate(brain, config, on_status, Arc::default())
-    }
-
-    pub fn start_with_gate(
-        brain: Arc<SecondBrain>,
-        config: GitSyncConfig,
-        on_status: Option<SyncStatusCallback>,
-        gate: Arc<GitSyncGate>,
-    ) -> Result<Self, SecondBrainError> {
         let repo_root = brain.root_dir().to_path_buf();
         if !repo_root.join(".git").exists() {
             return Err(SecondBrainError::Sync(format!(
@@ -189,11 +177,8 @@ impl GitSyncCoordinator {
 
         // Automatically trigger debounced commit+push on writes/appends/creates/moves.
         let notifier_sender = command_sender.clone();
-        let notifier_gate = gate.clone();
         brain.set_sync_notifier(Some(Arc::new(move || {
-            if !notifier_gate.is_paused()
-                && let Err(error) = notifier_sender.send(SyncCommand::LocalChange)
-            {
+            if let Err(error) = notifier_sender.send(SyncCommand::LocalChange) {
                 log::debug!("Git sync coordinator channel closed: {error}");
             }
         })));
@@ -213,7 +198,6 @@ impl GitSyncCoordinator {
                     on_status,
                     command_receiver,
                     worker_stop,
-                    gate,
                 );
             })
             .map_err(|error| SecondBrainError::Sync(error.to_string()))?;
@@ -296,7 +280,6 @@ fn run_sync_loop(
     on_status: Option<SyncStatusCallback>,
     command_receiver: mpsc::Receiver<SyncCommand>,
     stop_flag: Arc<AtomicBool>,
-    gate: Arc<GitSyncGate>,
 ) {
     let engine = SyncEngine {
         brain,
@@ -310,9 +293,7 @@ fn run_sync_loop(
     let mut push_due: Option<Instant> = None;
     let mut offline_failures: u32 = 0;
 
-    if config.initial_fetch
-        && let Some(_permit) = gate.enter()
-    {
+    if config.initial_fetch {
         let initial = engine.run_full_sync();
         if matches!(initial.state, SyncState::Offline { .. }) {
             offline_failures = 1;
@@ -330,24 +311,7 @@ fn run_sync_loop(
             .unwrap_or(now + Duration::from_secs(1));
         let wait_duration = next_deadline.saturating_duration_since(now);
 
-        let command = command_receiver.recv_timeout(wait_duration);
-        let Some(_permit) = gate.enter() else {
-            commit_due = None;
-            push_due = None;
-            next_fetch_due = Instant::now() + compute_next_fetch_delay(&config, 0);
-            match command {
-                Ok(SyncCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Ok(SyncCommand::SyncNow(reply)) => {
-                    let error = SecondBrainError::Sync("Git sync is paused in server mode".into());
-                    if reply.send(Err(error)).is_err() {
-                        log::debug!("Caller dropped sync_now receiver");
-                    }
-                }
-                Ok(SyncCommand::LocalChange) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            continue;
-        };
-        match command {
+        match command_receiver.recv_timeout(wait_duration) {
             Ok(SyncCommand::Shutdown) => break,
             Ok(SyncCommand::LocalChange) => {
                 commit_due = Some(Instant::now() + config.commit_debounce);

@@ -11,11 +11,9 @@ use futures::{
 use gpui::{App, Context, Entity, EventEmitter, Global, Task, prelude::*};
 use second_brain::{
     AgentWrite, AgentWrites, GitSyncConfig, GitSyncCoordinator, NoteWatcher, SecondBrain,
-    SecondBrainConfig, SyncStatus, agent_writes_path, sync::GitSyncGate,
+    SecondBrainConfig, SyncStatus, agent_writes_path, start_git_sync,
 };
 use util::ResultExt as _;
-
-mod server;
 
 use crate::{
     agent_link::{self, AgentServer},
@@ -63,8 +61,6 @@ pub struct SecondBrainStore {
     opened: Option<SharedTask<OpenedBrain>>,
     server: Option<SharedTask<AgentServer>>,
     sync_status: Option<SyncStatus>,
-    sync_gate: Arc<GitSyncGate>,
-    server_access: Option<Arc<()>>,
     generation: u64,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
     /// Text that was not saved yet, kept while another page is shown.
@@ -102,8 +98,6 @@ impl SecondBrainStore {
             opened: None,
             server: None,
             sync_status: None,
-            sync_gate: Arc::default(),
-            server_access: None,
             generation: 0,
             events_tx,
             draft: None,
@@ -138,13 +132,10 @@ impl SecondBrainStore {
     }
 
     pub fn sync_status(&self) -> Option<&SyncStatus> {
-        self.sync_status.as_ref().filter(|_| !self.server_mode())
+        self.sync_status.as_ref()
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) -> Task<Result<SyncStatus>> {
-        if self.server_mode() {
-            return Task::ready(Err(anyhow!("Git sync is paused in server mode")));
-        }
         let work = self.run(cx, |opened| {
             let sync = opened
                 .sync
@@ -194,8 +185,6 @@ impl SecondBrainStore {
 
     /// Creates the folder when needed, and uses it on this PC from now on.
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        // Existing approvals must never follow the user to a different notebook.
-        self.stop_sharing();
         let previous_folder = self.folder.replace(folder.clone());
         let previous_generation = self.generation;
         self.generation = self.generation.wrapping_add(1);
@@ -247,14 +236,11 @@ impl SecondBrainStore {
         let ask_first = self.ask_first;
         let generation = self.generation;
         let events_tx = self.events_tx.clone();
-        let sync_gate = self.sync_gate.clone();
         let opened = cx
             .background_spawn(async move {
-                open_brain(
-                    folder, &state_dir, ask_first, generation, events_tx, sync_gate,
-                )
-                .map(Arc::new)
-                .map_err(Arc::new)
+                open_brain(folder, &state_dir, ask_first, generation, events_tx)
+                    .map(Arc::new)
+                    .map_err(Arc::new)
             })
             .shared();
         self.opened = Some(opened.clone());
@@ -346,7 +332,6 @@ fn open_brain(
     ask_first: bool,
     generation: u64,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
-    sync_gate: Arc<GitSyncGate>,
 ) -> Result<OpenedBrain> {
     let folder = folder.context("no folder for the notes was chosen")?;
     check_not_inside_repository(&folder)?;
@@ -376,7 +361,7 @@ fn open_brain(
     ));
     let sync = if is_git_repository {
         let sync_events_tx = events_tx.clone();
-        match GitSyncCoordinator::start_with_gate(
+        match start_git_sync(
             brain.clone(),
             GitSyncConfig::default(),
             Some(Arc::new(move |status| {
@@ -387,7 +372,6 @@ fn open_brain(
                     })
                     .ok();
             })),
-            sync_gate,
         ) {
             Ok(coordinator) => {
                 events_tx
