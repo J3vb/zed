@@ -7830,6 +7830,9 @@ pub mod test {
 }
 
 #[cfg(test)]
+mod personal_network_tests;
+
+#[cfg(test)]
 mod project_settings_update_tests {
     use super::*;
     use fs::{FakeFs, Fs as _};
