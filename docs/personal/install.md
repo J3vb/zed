@@ -31,7 +31,7 @@ Met de handmatige GitHub-workflow **Build personal Windows release** (`.github/w
 1. Download het artifact **`Zed-Personal-windows-arm64`** (kies op een ARM64-pc altijd de `arm64`-versie, niet de `x64`-versie) en pak het zip-bestand uit.
 2. Dubbelklik op **`Zed-Personal-Setup-arm64.exe`**.
    - Klik bij de eenmalige SmartScreen-melding op **Meer informatie** → **Toch uitvoeren**.
-3. Volg dezelfde stappen als bij x64. De installer controleert automatisch dat hij op ARM64 draait en installeert de native ARM64-binaries (`ZedPersonal.exe`, `bin\zed-personal.exe`, `conpty.dll` en `arm64\OpenConsole.exe`).
+3. Volg dezelfde stappen als bij x64. De installer controleert automatisch dat hij op ARM64 draait en installeert de native ARM64-binaries (`ZedPersonal.exe`, `bin\zed-personal.exe`, `conpty.dll`, `onnxruntime.dll`, `sherpa-onnx-c-api.dll` en `arm64\OpenConsole.exe`).
 
 ### `llama.cpp` installeren op x64 en ARM64
 

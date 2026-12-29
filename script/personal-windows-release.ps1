@@ -29,6 +29,10 @@ $archConfig = switch ($Architecture) {
             OpenConsoleArch = "x64"
             SdkArch = "x64"
             VsArch = "amd64"
+            SpeechDlls = @{
+                "onnxruntime.dll" = "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+                "sherpa-onnx-c-api.dll" = "31e8f5556639c8688dee865499f7684f40751bf4b7ffbc506bfdd5d1181991e4"
+            }
         }
     }
     "arm64" {
@@ -40,6 +44,10 @@ $archConfig = switch ($Architecture) {
             OpenConsoleArch = "arm64"
             SdkArch = "arm64"
             VsArch = "arm64"
+            SpeechDlls = @{
+                "onnxruntime.dll" = "968d081836cad9af537105f59e34d4997bca2ce6d78ff39d3e47660620e8a642"
+                "sherpa-onnx-c-api.dll" = "e5f294adf0ebbf12792d07cab130425d59dbc720cb5da6d36c3d3e16334bd918"
+            }
         }
     }
 }
@@ -204,6 +212,16 @@ New-Item -Path "$stagingDir\$($archConfig.OpenConsoleArch)" -ItemType Directory 
 
 Copy-Item -Path $zedExe -Destination "$stagingDir\ZedPersonal.exe" -Force
 Copy-Item -Path $cliExe -Destination "$stagingDir\bin\zed-personal.exe" -Force
+
+# The voice chat's speech engine. The hashes belong to the sherpa-onnx version in Cargo.toml.
+foreach ($speechDll in $archConfig.SpeechDlls.GetEnumerator()) {
+    $speechDllPath = Join-Path $cargoOutDir $speechDll.Key
+    if ((Get-Sha256Hex $speechDllPath) -ne $speechDll.Value) {
+        throw "$($speechDll.Key) SHA-256 checksum mismatch"
+    }
+    Assert-PeMachine $speechDllPath $archConfig.ExpectedMachine
+    Copy-Item -Path $speechDllPath -Destination $stagingDir -Force
+}
 
 $conptyUrl = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
 $conptyHash = "2d4f846e9b59ab85977d4d15022c696b36e5400f6320608be1c75d3d0195fee7"
