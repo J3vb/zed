@@ -5,6 +5,7 @@ mod commands;
 mod engine;
 mod models;
 mod speech_text;
+mod task_request;
 
 use std::{
     collections::VecDeque,
@@ -29,6 +30,10 @@ use speech_text::{Language, SentenceSplitter};
 pub use commands::is_stop_command;
 pub use models::{DOWNLOAD_BYTES, VoiceModels};
 pub use speech_text::without_markup;
+pub use task_request::{
+    MentionedProject, Names, TaskReply, TaskRequest, find_project, parse_task_reply,
+    parse_task_request,
+};
 
 /// For `zed_actions::OpenSettingsAt`.
 pub const SETTINGS_PATH: &str = "voice_chat";
@@ -38,8 +43,12 @@ const SOUND_BARS: usize = 24;
 /// Height of a bar when it is silent and when it is loud.
 const BAR_HEIGHT: std::ops::RangeInclusive<u8> = 2..=20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
+#[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct VoiceChatSettings {
+    pub ask_before_starting_tasks: bool,
+    /// The id of an agent, or `None` for the one that was used last.
+    pub agent_for_tasks: Option<String>,
+    pub tell_about_tasks: bool,
     pub spoken_answers: bool,
     pub voice: SpokenVoice,
     /// `None` keeps the microphone on.
@@ -48,9 +57,12 @@ pub struct VoiceChatSettings {
 
 impl Settings for VoiceChatSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let content = content.voice_chat.unwrap_or_default();
+        let content = content.voice_chat.clone().unwrap_or_default();
         let minutes = content.stop_after_silence_minutes.unwrap_or(5);
         Self {
+            ask_before_starting_tasks: content.ask_before_starting_tasks.unwrap_or(true),
+            agent_for_tasks: content.agent_for_tasks,
+            tell_about_tasks: content.tell_about_tasks.unwrap_or(true),
             spoken_answers: content.spoken_answers.unwrap_or(true),
             voice: content.voice.unwrap_or_default(),
             stop_after_silence: (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60)),
@@ -292,6 +304,16 @@ impl VoiceSession {
             device.player().clear();
         }
         cx.notify();
+    }
+
+    /// Says something that is not part of an answer, in the language of the
+    /// person.
+    pub fn tell(&mut self, dutch: String, english: String, cx: &mut Context<Self>) {
+        let sentence = match self.language {
+            Language::Dutch => dutch,
+            Language::English => english,
+        };
+        self.say(vec![sentence], cx);
     }
 
     fn say(&mut self, sentences: Vec<String>, cx: &mut Context<Self>) {

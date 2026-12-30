@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use audio::AudioSettings;
 use fs::Fs;
-use gpui::{AnyElement, App, PromptLevel, ScrollHandle, Window, prelude::*};
+use gpui::{AnyElement, App, Context, PromptLevel, ScrollHandle, Window, prelude::*};
+use itertools::Itertools as _;
 use settings::{AudioInputDeviceName, Settings as _, SpokenVoice, VoiceChatSettingsContent};
 use strum::{VariantArray, VariantNames};
 use ui::{
@@ -12,18 +13,53 @@ use ui::{
 use util::ResultExt as _;
 use voice_chat::{VoiceChatSettings, VoiceModels, VoiceSample};
 
+use crate::SettingsWindow;
+
 use super::audio_input_output_setup::render_audio_device_dropdown;
 
 const SILENCE_MINUTES: [u32; 5] = [1, 5, 15, 30, 0];
 
 pub(crate) fn render_voice_page(
+    settings_window: &SettingsWindow,
     scroll: &ScrollHandle,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
-    let settings = *VoiceChatSettings::get_global(cx);
+    let settings = VoiceChatSettings::get_global(cx).clone();
     let models_installed = VoiceModels::in_data_dir().is_installed();
+    let agents = agents(settings_window, cx);
     let rows = [
+        (
+            "Ask before starting a task",
+            "Shows the task first. Say yes or no.",
+            Switch::new(
+                "voice-ask-first",
+                ToggleState::from(settings.ask_before_starting_tasks),
+            )
+            .on_click(|state, _, cx| {
+                let ask = Some(state.selected());
+                update(cx, move |voice| voice.ask_before_starting_tasks = ask);
+            })
+            .into_any_element(),
+        ),
+        (
+            "Agent for new tasks",
+            "Used when you do not name one.",
+            agent_picker(settings.agent_for_tasks, agents, window, cx),
+        ),
+        (
+            "Tell me about tasks",
+            "Says when a task is ready or needs you, while you are talking.",
+            Switch::new(
+                "voice-tell-about-tasks",
+                ToggleState::from(settings.tell_about_tasks),
+            )
+            .on_click(|state, _, cx| {
+                let tell = Some(state.selected());
+                update(cx, move |voice| voice.tell_about_tasks = tell);
+            })
+            .into_any_element(),
+        ),
         (
             "Spoken answers",
             "Reads answers aloud during a voice chat.",
@@ -107,7 +143,7 @@ fn side_button(id: &'static str, label: &'static str) -> Button {
         .style(ButtonStyle::Outlined)
 }
 
-fn picker<T: Copy + PartialEq + 'static>(
+fn picker<T: Clone + PartialEq + 'static>(
     id: &'static str,
     label: &'static str,
     current: T,
@@ -124,12 +160,13 @@ fn picker<T: Copy + PartialEq + 'static>(
     let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
         for (option, label) in options {
             let on_select = on_select.clone();
+            let is_current = option == current;
             menu = menu.toggleable_entry(
                 label,
-                option == current,
+                is_current,
                 IconPosition::Start,
                 None,
-                move |_, cx| on_select(option, cx),
+                move |_, cx| on_select(option.clone(), cx),
             );
         }
         menu
@@ -138,6 +175,50 @@ fn picker<T: Copy + PartialEq + 'static>(
         .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Medium)
         .aria_label(label)
+}
+
+/// The ids and names of the agents a task can be started with.
+fn agents(settings_window: &SettingsWindow, cx: &App) -> Vec<(String, SharedString)> {
+    let zed_agent = (
+        agent::ZED_AGENT_ID.0.to_string(),
+        agent::ZED_AGENT_ID.0.clone(),
+    );
+    let Some(project) = settings_window.active_project(cx) else {
+        return vec![zed_agent];
+    };
+    let store = project.read(cx).agent_server_store().read(cx);
+    let external_agents = store
+        .external_agents()
+        .map(|id| {
+            let name = store.agent_display_name(id).unwrap_or_else(|| id.0.clone());
+            (id.0.to_string(), name)
+        })
+        .sorted_unstable_by_key(|(_, name)| name.to_lowercase());
+    std::iter::once(zed_agent).chain(external_agents).collect()
+}
+
+fn agent_picker(
+    current: Option<String>,
+    agents: Vec<(String, SharedString)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut options = vec![(None, SharedString::from("Same as last time"))];
+    options.extend(agents.into_iter().map(|(id, name)| (Some(id), name)));
+    if !options.iter().any(|(option, _)| *option == current) {
+        let name = current.clone().unwrap_or_default().into();
+        options.push((current.clone(), name));
+    }
+    picker(
+        "voice-agent-picker",
+        "Agent for new tasks",
+        current,
+        options,
+        |agent, cx| update(cx, move |settings| settings.agent_for_tasks = agent),
+        window,
+        cx,
+    )
+    .into_any_element()
 }
 
 fn voice_picker(

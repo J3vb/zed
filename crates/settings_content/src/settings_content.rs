@@ -1713,8 +1713,22 @@ pub struct TabSwitcherSettingsContent {
 
 /// Settings for talking with an agent.
 #[with_fallible_options]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct VoiceChatSettingsContent {
+    /// Whether a task that is started by voice is shown first, to say yes or no.
+    ///
+    /// Default: true
+    pub ask_before_starting_tasks: Option<bool>,
+    /// The id of the agent for tasks that are started by voice without naming
+    /// one, such as "codex-acp" or "Zed Agent". `null` is the agent that was
+    /// used last.
+    ///
+    /// Default: null
+    pub agent_for_tasks: Option<String>,
+    /// Whether a voice chat says when a task is ready or needs you.
+    ///
+    /// Default: true
+    pub tell_about_tasks: Option<bool>,
     /// Whether answers are read aloud during a voice chat.
     ///
     /// Default: true
