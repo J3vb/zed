@@ -128,7 +128,8 @@ pub struct PairedPc {
     pub id: PcId,
     pub name: String,
     pub kind: PcKind,
-    last_address: Option<Ipv4Addr>,
+    /// Where it was the last time that the PCs were connected.
+    pub last_address: Option<Ipv4Addr>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

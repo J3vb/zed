@@ -44,6 +44,28 @@ PC shows it live: you can send messages, choose the model, answer questions and 
 - The project list shows how many files are not in Git, and Zed asks about them before it closes.
 - On the PC that only shows the thread you can not edit earlier messages or choose Write or Ask.
 
+## Keep the laptop reachable
+
+These choices are on the My PCs page of the laptop.
+
+- "Stay awake" says when the laptop may not go to sleep, apart for plugged in and on battery.
+  "During tasks" also counts a Zed Agent thread that works on the desktop, because it may use the
+  model of the laptop. With 15% battery left the laptop may always sleep. Closing the lid still does
+  what Windows is set to do.
+- Some laptops with Windows let no program keep them awake for long on battery. Then "Always" only
+  works while plugged in.
+- "Open Zed when Windows starts" goes on together with "Use this PC as the server".
+
+## The model of the laptop
+
+The desktop uses it through Settings, LLM Providers, llama.cpp, like before.
+
+- When the laptop gets a new IP address, Zed puts it in the llama.cpp settings, with the same port
+  and key. It does not change the Windows firewall: a rule on the laptop that lets in one address
+  has to be changed when the desktop gets another one.
+- When the laptop is off, a thread with that model asks before it goes on with another model. That
+  choice is only for that thread.
+
 ## How it works
 
 - `crates/pc_link` holds the connection, `crates/my_pcs_ui` the page and the icon.

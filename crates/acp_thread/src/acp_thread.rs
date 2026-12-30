@@ -3978,6 +3978,11 @@ pub struct AcpThread {
     claimed_entry_count: usize,
 }
 
+/// Whether working agents may keep this PC awake, on top of the user's settings.
+pub struct MayStayAwake(pub bool);
+
+impl gpui::Global for MayStayAwake {}
+
 enum IdleSleepPrevention {
     Inactive,
     Acquiring { _task: Task<()> },
@@ -4230,6 +4235,9 @@ impl AcpThread {
         let idle_sleep_settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
             this.update_idle_sleep_prevention(cx);
         });
+        let may_stay_awake_subscription = cx.observe_global::<MayStayAwake>(|this, cx| {
+            this.update_idle_sleep_prevention(cx);
+        });
         let idle_sleep_event_subscription =
             cx.subscribe_self(|this, event: &AcpThreadEvent, cx| match event {
                 AcpThreadEvent::StatusChanged
@@ -4326,6 +4334,7 @@ impl AcpThread {
             _observe_prompt_capabilities: task,
             _idle_sleep_subscriptions: vec![
                 idle_sleep_settings_subscription,
+                may_stay_awake_subscription,
                 idle_sleep_event_subscription,
             ],
             terminals: HashMap::default(),
@@ -8229,7 +8238,9 @@ impl AcpThread {
     }
 
     fn update_idle_sleep_prevention(&mut self, cx: &mut Context<Self>) {
+        let may_stay_awake = cx.try_global::<MayStayAwake>().is_none_or(|may| may.0);
         if !AgentSettings::get_global(cx).prevent_idle_sleep
+            || !may_stay_awake
             || self.foreground_activity() != ForegroundActivity::Running
         {
             self.idle_sleep_prevention = IdleSleepPrevention::Inactive;

@@ -1447,6 +1447,15 @@ impl PcSync {
         self.working_there.contains(&chat_id(agent_id, &session.0))
     }
 
+    /// Whether the Zed Agent is busy on the other PC. It may use the model of
+    /// the laptop.
+    pub fn zed_agent_works_there(&self) -> bool {
+        let prefix = chat_id(agent::ZED_AGENT_ID.as_ref(), "");
+        self.working_there
+            .iter()
+            .any(|chat| chat.starts_with(&prefix))
+    }
+
     /// Whether the messages of an open chat go to the other PC.
     pub fn runs_elsewhere(thread: &AcpThread) -> bool {
         is_elsewhere(thread)

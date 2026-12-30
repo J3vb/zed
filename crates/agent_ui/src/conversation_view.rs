@@ -889,6 +889,19 @@ pub fn set_message_box_button(
     cx.set_global(MessageBoxButton(Rc::new(button)));
 }
 
+struct ChatBanner(Rc<ChatButton>);
+
+impl gpui::Global for ChatBanner {}
+
+/// Shows something above the message box of a chat.
+pub fn set_chat_banner(
+    banner: impl Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ChatBanner(Rc::new(banner)));
+}
+
 pub struct ConversationView {
     agent: Rc<dyn AgentServer>,
     connection_store: Entity<AgentConnectionStore>,

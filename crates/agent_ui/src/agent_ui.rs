@@ -82,11 +82,13 @@ pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
 pub use conversation_view::open_markdown_in_workspace;
 pub use conversation_view::{
-    ConversationView, StateChange, set_connections_elsewhere, set_message_box_button,
+    ConversationView, StateChange, set_chat_banner, set_connections_elsewhere,
+    set_message_box_button,
 };
 pub use external_source_prompt::ExternalSourcePrompt;
 pub(crate) use mode_selector::ModeSelector;
 pub(crate) use model_selector::ModelSelector;
+pub use model_selector::set_model_note;
 pub(crate) use model_selector_popover::ModelSelectorPopover;
 pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,

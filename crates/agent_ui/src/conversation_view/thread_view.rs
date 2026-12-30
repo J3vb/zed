@@ -14830,6 +14830,11 @@ impl Render for ThreadView {
                 |this, version| this.child(self.render_new_version_callout(&version, cx)),
             )
             .children(self.render_token_limit_callout(cx))
+            .children(cx.try_global::<super::ChatBanner>().and_then(|banner| {
+                (!self.is_subagent())
+                    .then(|| banner.0(&self.server_view, &self.thread, cx))
+                    .flatten()
+            }))
             .children(self.render_request_elicitations(cx))
             .child(self.render_message_editor(window, cx))
     }

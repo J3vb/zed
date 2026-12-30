@@ -1,8 +1,12 @@
 //! The "My PCs" settings page and the icon of the other PC in the title bar.
 
+mod local_model;
 mod parts;
+mod power;
 mod question;
 mod runs_on;
+mod start_with_windows;
+mod stay_awake;
 
 pub use runs_on::project_badge;
 
@@ -32,6 +36,8 @@ pub fn init(cx: &mut App) {
     };
     cx.observe(&link, |_, cx| cx.refresh_windows()).detach();
     runs_on::init(cx);
+    stay_awake::init(&link, cx);
+    local_model::init(&link, cx);
     if let Some(sync) = PcSync::global(cx) {
         cx.observe(&sync, |_, cx| cx.refresh_windows()).detach();
     }
@@ -235,6 +241,8 @@ fn server_card(link_entity: &Entity<PcLink>, cx: &App) -> AnyElement {
                     move |state, _, cx| {
                         let is_on = *state == ToggleState::Selected;
                         link.update(cx, |link, cx| link.set_is_server(is_on, cx));
+                        // After a restart the desktop can only find it when Zed is open.
+                        start_with_windows::set(is_on).log_err();
                     }
                 })),
         )
@@ -466,6 +474,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             )
             .child(line(cx))
             .child(sync_row(other.kind, status, cx))
+            .children(local_model::status(status.is_connected(), cx))
             .child(status_row(
                 IconName::Lock,
                 Color::Muted,
@@ -482,7 +491,35 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
     );
     content.extend(problems_card(cx));
     content.extend(projects_card(cx));
+    if link_entity.read(cx).is_server() {
+        content.extend(stay_awake::stay_awake_card(cx));
+        content.extend(start_card(cx));
+    }
     content
+}
+
+fn start_card(cx: &App) -> Option<AnyElement> {
+    if !start_with_windows::IS_SUPPORTED {
+        return None;
+    }
+    let state = ToggleState::from(start_with_windows::is_on());
+    Some(
+        card(cx)
+            .child(
+                h_flex()
+                    .child(title_and_note(
+                        "Open Zed when Windows starts",
+                        "So your desktop finds the laptop after a restart.",
+                    ))
+                    .child(
+                        Switch::new("open-with-windows", state).on_click(|state, _, cx| {
+                            start_with_windows::set(*state == ToggleState::Selected).log_err();
+                            cx.refresh_windows();
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 fn sync_row(other: PcKind, link_status: Status, cx: &App) -> Div {
