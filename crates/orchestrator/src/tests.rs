@@ -654,7 +654,7 @@ fn test_a_moved_task_goes_on_with_what_it_was_told() {
     let mut moving = here.to_move(id).unwrap();
     assert_eq!(moving.state, State::Waiting);
     // The chat did not get this message yet.
-    assert_eq!(moving.next_message.as_deref(), Some("Search"));
+    assert_eq!(moving.next_message.as_deref(), Some("Do Search"));
     moving.worktree = None;
     there.take(moving.clone()).unwrap();
     there.take(moving).unwrap();

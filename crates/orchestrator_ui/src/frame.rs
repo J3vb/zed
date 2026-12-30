@@ -72,7 +72,10 @@ impl Frame {
             cx.observe_in(workspace, window, |this, _, window, cx| {
                 this.make_room(window, cx)
             }),
-            cx.observe(&orchestrator, |_, _, cx| cx.notify()),
+            cx.observe_in(&orchestrator, window, |this, _, window, cx| {
+                this.make_room(window, cx);
+                cx.notify();
+            }),
             cx.observe(&panel, |_, _, cx| cx.notify()),
             cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 if matches!(event, AgentPanelEvent::ActiveViewChanged) {

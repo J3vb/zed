@@ -83,7 +83,7 @@ pub fn is_in_task_list(chat: &ThreadMetadata, cx: &App) -> bool {
     };
     let Some(session) = &chat.session_id else {
         // Zed knows no session for a chat without messages.
-        return chat.title.as_deref() == Some(coordinator::TITLE);
+        return chat.title_override.as_deref() == Some(coordinator::TITLE);
     };
     let orchestrator = orchestrator.read(cx);
     frame::page_of_chat(orchestrator, chat.agent_id.as_ref(), session.0.as_ref()).is_some()

@@ -9,7 +9,10 @@ use my_pcs_ui::question::{self, Question, Row, RowKind};
 use orchestrator::{Chat, State, Task as Work, TaskId, worktree};
 use pc_link::PcKind;
 use pc_sync::{PcSync, ProjectFolder, other_pc};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::{MultiWorkspace, Workspace};
 
@@ -154,10 +157,18 @@ async fn ask_about_tasks(
     })
     .await?;
     let mut result = Ok(true);
+    let coordinators = orchestrator.read_with(cx, |orchestrator, cx| {
+        orchestrator.coordinators_of(&moving, cx)
+    });
     for id in moving {
         if let Err(error) = move_away(orchestrator, id, cx).await {
             result = Err(error);
             break;
+        }
+    }
+    if result.is_ok() {
+        for chat in coordinators {
+            hand_over(&chat, cx).await.log_err();
         }
     }
     window
@@ -212,6 +223,20 @@ impl Orchestrator {
             .cloned()
     }
 
+    /// The coordinators of these tasks that run here.
+    fn coordinators_of(&self, tasks: &[TaskId], cx: &App) -> Vec<Chat> {
+        let projects: BTreeSet<&str> = tasks
+            .iter()
+            .filter_map(|id| Some(self.queue.task(*id).ok()?.project.as_str()))
+            .collect();
+        projects
+            .into_iter()
+            .filter_map(|project| self.queue.coordinator(project))
+            .filter(|chat| runs_on(chat, cx) == Some(self.this_pc(cx)))
+            .cloned()
+            .collect()
+    }
+
     /// The tasks that work or wait here and can go on there.
     fn tasks_to_move(&self, cx: &App) -> Vec<TaskId> {
         if !self.is_connected(cx) {
@@ -240,6 +265,11 @@ impl Orchestrator {
     }
 }
 
+fn runs_on(chat: &Chat, cx: &App) -> Option<PcKind> {
+    let session = acp::SessionId::new(chat.session.clone());
+    PcSync::global(cx)?.read(cx).place(&chat.agent, &session)
+}
+
 async fn move_away(
     orchestrator: &Entity<Orchestrator>,
     id: TaskId,
@@ -254,6 +284,18 @@ async fn move_away(
         orchestrator.changed(cx);
     });
     result
+}
+
+async fn hand_over(chat: &Chat, cx: &mut AsyncApp) -> Result<()> {
+    if chat.agent != ZED_AGENT_ID.as_ref() {
+        return Ok(());
+    }
+    let Some(sync) = cx.update(|cx| PcSync::global(cx)) else {
+        return Ok(());
+    };
+    let session = acp::SessionId::new(chat.session.clone());
+    sync.update(cx, |sync, cx| sync.hand_over(&chat.agent, &session, cx))
+        .await
 }
 
 async fn try_to_move(
@@ -285,6 +327,10 @@ async fn try_to_move(
         cx.background_spawn(async move { worktree::send(&project, &worktree, &title).await })
             .await
             .with_context(|| format!("{} stays on this PC", task.title))?;
+    }
+    if let Some(chat) = &task.chat {
+        // The task can also go on in a new chat.
+        hand_over(chat, cx).await.log_err();
     }
     orchestrator
         .update(cx, |orchestrator, cx| {
@@ -399,6 +445,10 @@ fn use_chat(chat: &Chat, worktree: &str, cx: &mut AsyncApp) -> bool {
         return false;
     }
     cx.update(|cx| {
+        let this_pc = PcSync::global(cx).and_then(|sync| sync.read(cx).this_pc(cx));
+        if this_pc.is_none() || runs_on(chat, cx) != this_pc {
+            return false;
+        }
         let Some(store) = ThreadMetadataStore::try_global(cx) else {
             return false;
         };

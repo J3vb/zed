@@ -32,6 +32,8 @@ use crate::{
 const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(120);
 const TERMINAL_CHECK: Duration = Duration::from_millis(500);
 const MAX_OPENING_TIME: Duration = Duration::from_secs(90);
+/// The person waits for this before Zed closes.
+const MAX_HANDING_OVER_TIME: Duration = Duration::from_secs(20);
 /// Short breaks in the home network should not be seen in a chat.
 const BEFORE_GOING_ON_HERE: Duration = Duration::from_secs(8);
 
@@ -1575,6 +1577,33 @@ impl PcSync {
                 this_pc,
             };
             let result = moving.run(&sync, files, cx).await;
+            sync.update(cx, |sync, cx| {
+                sync.moving.remove(&chat);
+                cx.notify();
+            });
+            result
+        })
+    }
+
+    /// Lets a chat run on the other PC, without looking at its files.
+    pub fn hand_over(
+        &mut self,
+        agent_id: &str,
+        session: &acp::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let chat = chat_id(agent_id, &session.0);
+        let place = other_pc(self.link.read(cx).this_pc());
+        self.moving.insert(chat.clone(), place);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sync = this.upgrade().context("Zed is closing")?;
+            let timer = cx.background_executor().timer(MAX_HANDING_OVER_TIME);
+            let moving = move_when_ready(&sync, &chat, place, cx);
+            let result = futures::select_biased! {
+                result = moving.fuse() => result,
+                _ = timer.fuse() => Err(anyhow!("this chat still works")),
+            };
             sync.update(cx, |sync, cx| {
                 sync.moving.remove(&chat);
                 cx.notify();

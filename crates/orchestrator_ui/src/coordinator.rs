@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use agent::{AgentTool as _, ThreadRole, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentProfileId, AgentSettings};
-use agent_ui::{AgentPanel, AgentThreadSource, CreateThreadOptions};
+use agent_ui::{
+    AgentPanel, AgentThreadSource, CreateThreadOptions, thread_metadata_store::ThreadMetadataStore,
+};
 use anyhow::{Context as _, Result};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, WeakEntity, Window};
 use orchestrator::{Chat, Ending, Problem, Report, State, Task as Work};
@@ -158,6 +160,11 @@ async fn make(
             }
         });
         give_role(project, &native, orchestrator, cx);
+        if let Some(store) = ThreadMetadataStore::try_global(cx) {
+            store.update(cx, |store, cx| {
+                store.set_title_override(thread_id, TITLE.into(), cx)
+            });
+        }
         anyhow::Ok(())
     })??;
     let chat = Chat {

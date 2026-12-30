@@ -121,7 +121,9 @@ pub(crate) fn target(shown: &Shown) -> &str {
 
 /// At the top of the chat of a task.
 pub(crate) fn status(shown: &Shown, now: i64) -> Option<String> {
-    if let Some(since) = shown.off_since {
+    if let Some(since) = shown.off_since
+        && !matches!(shown.row.task.state, State::Done(_))
+    {
         return Some(format!(
             "{} off since {}",
             shown.pc.label(),
