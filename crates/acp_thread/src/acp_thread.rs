@@ -8,6 +8,7 @@ mod cursors;
 mod diff;
 pub mod elicitation;
 mod mention;
+pub mod mirror;
 pub mod notices;
 pub mod prompt_capabilities;
 pub mod subagents;
@@ -1364,6 +1365,7 @@ struct ToolCallPatch {
 enum ToolContentPatch {
     V1(Vec<acp_v1::ToolCallContent>),
     V2(Vec<acp_v2::ToolCallContent>),
+    Prepared(Vec<PreparedToolCallContent>),
 }
 
 #[derive(Clone, Copy)]
@@ -1410,6 +1412,7 @@ impl ToolContentPatch {
             Self::V2(content) => {
                 PreparedToolCallContent::prepare_v2(content, origin, terminals, cx)
             }
+            Self::Prepared(content) => Ok(content),
         }
     }
 }
@@ -2107,7 +2110,7 @@ pub enum RequestPermissionOutcome {
 }
 
 /// What a `WaitingForConfirmation` prompt represents semantically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthorizationKind {
     /// The user is granting or denying permission for the tool call to
     /// proceed. The selected `PermissionOptionKind` determines whether the
@@ -2122,7 +2125,7 @@ pub enum AuthorizationKind {
     ActionChoice,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolCallStatus {
     /// The tool call hasn't started running yet, but we start showing it to
     /// the user.

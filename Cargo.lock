@@ -11844,11 +11844,13 @@ checksum = "e5ce46fe64a9d73be07dcbe690a38ce1b293be448fd8ce1e6c1b8062c9f72c6a"
 name = "my_pcs_ui"
 version = "0.1.0"
 dependencies = [
+ "acp_thread",
  "agent_ui",
  "anyhow",
  "auto_update",
  "futures 0.3.34",
  "gpui",
+ "menu",
  "pc_link",
  "pc_sync",
  "ui",
@@ -13432,6 +13434,8 @@ dependencies = [
 name = "pc_sync"
 version = "0.1.0"
 dependencies = [
+ "acp_thread",
+ "action_log",
  "agent",
  "agent-client-protocol",
  "agent_servers",
@@ -13447,14 +13451,17 @@ dependencies = [
  "pc_link",
  "project",
  "rand 0.9.4",
+ "second_brain",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "smol",
  "tempfile",
+ "ui",
  "util",
  "uuid",
  "walkdir",
+ "watch",
  "workspace",
  "zstd 0.13.3",
 ]

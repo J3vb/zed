@@ -5,6 +5,8 @@
 //! desktop when something changed.
 
 mod decide;
+mod git_files;
+mod live_chat;
 mod pass;
 mod projects;
 mod record;
@@ -14,7 +16,7 @@ mod tests;
 mod this_pc;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -31,16 +33,22 @@ use gpui::{
     Subscription, Task, TaskExt as _, WeakEntity, WindowId,
 };
 use pc_link::{PcKind, PcLink, PcLinkEvent, Status};
+use project::git_store::{GitStore, GitStoreEvent};
 use serde::{Deserialize, Serialize};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::MultiWorkspace;
 
 use crate::{
     decide::Index,
+    live_chat::{ShownHere, ShownThere},
     pass::{Here, Outcome, Report, Side},
     projects::KnownFolders,
     record::{Item, pack, unpack},
     session_files::{SessionFileMap, SessionFiles},
+};
+pub use crate::{
+    git_files::{ChangedFile, Repository},
+    live_chat::{Files, Moved, other_pc},
 };
 
 const STORE_KEY: &str = "pc_sync";
@@ -50,9 +58,12 @@ const PUT: &str = "sync/put";
 const DELETE: &str = "sync/delete";
 const AGREED: &str = "sync/agreed";
 const CHANGED: &str = "sync/changed";
+const LIVE: &str = "sync/chat";
 
 const AFTER_A_CHANGE: Duration = Duration::from_secs(3);
 const WHILE_BUSY: Duration = Duration::from_secs(10);
+/// Git tells about every file that is saved.
+const AFTER_GIT_CHANGED: Duration = Duration::from_secs(2);
 /// For what Zed does not notice, such as Claude Code used outside of Zed.
 const NOW_AND_THEN: Duration = Duration::from_secs(300);
 
@@ -154,6 +165,20 @@ pub struct PcSync {
     last_round: Option<Instant>,
     wake: mpsc::UnboundedSender<()>,
     _looking: Task<()>,
+    /// Chats of this PC that the other one looks at, and the other way around.
+    shown_there: HashMap<String, ShownThere>,
+    shown_here: HashMap<String, ShownHere>,
+    /// Where chats run that are too new to have a row.
+    new_chats: HashMap<String, PcKind>,
+    moving: HashMap<String, PcKind>,
+    working_there: HashSet<String>,
+    told_working: BTreeSet<String>,
+    /// What Git has to say about the projects of this PC.
+    repositories: HashMap<PathList, Vec<Repository>>,
+    git_changed: mpsc::UnboundedSender<()>,
+    _watching_git: Task<()>,
+    /// Waits before chats of the other PC go on here.
+    going_on_here: Option<Task<()>>,
     save_task: Task<()>,
     saved: String,
     windows: HashMap<WindowId, Subscription>,
@@ -219,6 +244,7 @@ impl PcSync {
             weak.update(cx, |this, cx| {
                 let changes = cx.observe(&entity, |this, _, cx| this.changed(cx));
                 this.windows.insert(id, changes);
+                this.git_changed.unbounded_send(()).ok();
                 this.changed(cx);
             })
             .ok();
@@ -230,6 +256,7 @@ impl PcSync {
             PcLinkEvent::Disconnected => {
                 this.left = 0;
                 this.round = None;
+                this.connection_lost(cx);
                 cx.notify();
             }
             PcLinkEvent::Asked => {}
@@ -238,6 +265,22 @@ impl PcSync {
             ThreadMetadataStore::try_global(cx)
                 .map(|store| cx.observe(&store, |this, _, cx| this.changed(cx))),
         );
+        let (git_changed, git_woken) = mpsc::unbounded();
+        cx.observe_new::<GitStore>({
+            let git_changed = git_changed.clone();
+            move |_, _, cx| {
+                let git_changed = git_changed.clone();
+                let store = cx.entity();
+                cx.subscribe(&store, move |_, _, event, _| {
+                    if matches!(event, GitStoreEvent::RepositoryUpdated(..)) {
+                        // Only fails when Zed is closing.
+                        git_changed.unbounded_send(()).ok();
+                    }
+                })
+                .detach();
+            }
+        })
+        .detach();
         let (wake, woken) = mpsc::unbounded();
         let mut this = Self {
             link,
@@ -263,20 +306,38 @@ impl PcSync {
             last_round: None,
             wake,
             _looking: Self::keep_looking(woken, cx),
+            shown_there: HashMap::default(),
+            shown_here: HashMap::default(),
+            new_chats: HashMap::default(),
+            moving: HashMap::default(),
+            working_there: HashSet::default(),
+            told_working: BTreeSet::new(),
+            repositories: HashMap::default(),
+            git_changed,
+            _watching_git: Self::watch_git(git_woken, cx),
+            going_on_here: None,
             save_task: Task::ready(()),
             saved: String::new(),
             windows: HashMap::default(),
             _subscriptions: subscriptions,
         };
         this.answer_the_other_pc(cx);
+        Self::find_chats_elsewhere(cx);
         if this.is_connected(cx) {
             this.connected(cx);
         }
         this
     }
 
-    fn is_connected(&self, cx: &App) -> bool {
+    pub fn is_connected(&self, cx: &App) -> bool {
         self.link.read(cx).status() == Status::Connected
+    }
+
+    /// `None` without another PC.
+    pub fn this_pc(&self, cx: &App) -> Option<PcKind> {
+        let link = self.link.read(cx);
+        link.paired_pc()?;
+        Some(link.this_pc())
     }
 
     pub fn status(&self, cx: &App) -> SyncStatus {
@@ -305,11 +366,16 @@ impl PcSync {
             .is_none_or(|row| !row.is_to_sync())
     }
 
+    /// Whether a chat of this agent can go to the other PC.
+    pub fn can_sync_agent(agent_id: &str) -> bool {
+        this_pc::can_sync_agent(agent_id)
+    }
+
     /// The PC on which a chat runs.
     pub fn place(&self, agent_id: &str, session: &acp::SessionId) -> Option<PcKind> {
-        self.rows
-            .get(&this_pc::chat_id(agent_id, &session.0))
-            .and_then(|row| row.place)
+        let id = this_pc::chat_id(agent_id, &session.0);
+        let new = self.new_chats.get(&id).copied();
+        new.or_else(|| self.rows.get(&id)?.place)
     }
 
     pub fn problems(&self, cx: &App) -> Vec<Problem> {
@@ -468,6 +534,7 @@ impl PcSync {
         }
         self.project_problems.clear();
         self.failed.clear();
+        self.show_again(cx);
         self.start_round(cx);
         cx.notify();
     }
@@ -523,6 +590,8 @@ impl PcSync {
 
     fn after_refresh(&mut self, cx: &mut Context<Self>) {
         self.save(cx);
+        self.tell_what_works(cx);
+        self.open_in_the_right_place(cx);
         cx.notify();
         if self.is_waiting || self.rows.values().any(|row| row.is_busy) {
             self.look_again_in(WHILE_BUSY, cx);
@@ -613,10 +682,100 @@ impl PcSync {
             }
         };
         self.save(cx);
+        self.open_in_the_right_place(cx);
         if again {
             self.look_again_in(Duration::from_millis(200), cx);
         }
         cx.notify();
+    }
+
+    fn watch_git(mut woken: mpsc::UnboundedReceiver<()>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(looking) = this.update(cx, |this, cx| this.look_at_git(cx)) else {
+                    return;
+                };
+                looking.await;
+                let timer = cx.background_executor().timer(NOW_AND_THEN);
+                futures::select_biased! {
+                    event = woken.next() => if event.is_none() { return },
+                    _ = timer.fuse() => {}
+                }
+                cx.background_executor().timer(AFTER_GIT_CHANGED).await;
+                while woken.try_recv().is_ok() {}
+            }
+        })
+    }
+
+    /// Looks what the projects on this PC have that the other PC can not see.
+    pub fn look_at_git(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        if !self.is_paired(cx) {
+            self.repositories.clear();
+            return Task::ready(());
+        }
+        let projects: HashSet<PathList> = Self::listed_now(cx).into_values().flatten().collect();
+        let looking = cx.background_spawn(async move {
+            let mut result = HashMap::default();
+            for project in projects {
+                match git_files::look(project.paths()).await {
+                    Ok(repositories) => {
+                        result.insert(project, repositories);
+                    }
+                    Err(error) => log::debug!("my pcs: no answer from Git: {error:#}"),
+                }
+            }
+            result
+        });
+        cx.spawn(async move |this, cx| {
+            let repositories = looking.await;
+            this.update(cx, |this, cx| {
+                if this.repositories != repositories {
+                    this.repositories = repositories;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+    }
+
+    /// The repositories of a project with something that is not in Git yet.
+    pub fn not_in_git(&self, project: &PathList) -> Vec<Repository> {
+        self.repositories
+            .get(project)
+            .into_iter()
+            .flatten()
+            .filter(|repository| !repository.is_in_git())
+            .cloned()
+            .collect()
+    }
+
+    pub fn all_not_in_git(&self) -> Vec<Repository> {
+        let mut result: Vec<Repository> = Vec::new();
+        for repository in self.repositories.values().flatten() {
+            if !repository.is_in_git() && !result.contains(repository) {
+                result.push(repository.clone());
+            }
+        }
+        result.sort_by(|one, other| one.name.cmp(&other.name));
+        result
+    }
+
+    /// Commits and pushes everything of every project on this PC.
+    pub fn commit_and_push_all(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let from = self.link.read(cx).this_pc().lowercase();
+        let paths: Vec<PathBuf> = self
+            .repositories
+            .iter()
+            .filter(|(_, repositories)| repositories.iter().any(|one| !one.is_in_git()))
+            .flat_map(|(project, _)| project.paths().to_vec())
+            .collect();
+        let pushing =
+            cx.background_spawn(async move { git_files::commit_and_push(&paths, from).await });
+        cx.spawn(async move |this, cx| {
+            let result = pushing.await;
+            this.update(cx, |this, cx| this.look_at_git(cx))?.await;
+            result.map(|_| ())
+        })
     }
 
     fn answer_the_other_pc(&mut self, cx: &mut Context<Self>) {
@@ -701,12 +860,17 @@ impl PcSync {
                             this.rows
                                 .retain(|_, row| row.hash.is_some() || row.agreed.is_some());
                             this.save(cx);
+                            this.open_in_the_right_place(cx);
                             cx.notify();
                         });
                         Vec::new()
                     });
                     async move { result }.boxed_local()
                 }),
+            );
+            link.handle(
+                LIVE,
+                answer(|this, body, cx| live_chat::answer(this.0, body, cx)),
             );
             link.handle(
                 CHANGED,

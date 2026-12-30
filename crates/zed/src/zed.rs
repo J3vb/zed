@@ -1820,6 +1820,12 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        if let Some(window) = workspace_windows.first()
+            && !workspace::confirm_closing_zed(*window, cx).await
+        {
+            return Ok(());
+        }
+
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
             return Ok(());
         }

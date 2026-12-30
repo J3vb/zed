@@ -390,6 +390,18 @@ impl Diff {
         }
     }
 
+    /// The old and the new text.
+    pub(crate) fn texts(&self, cx: &App) -> (String, String) {
+        let new_text = match self {
+            Self::Pending(diff) => diff.new_buffer.read(cx).text(),
+            Self::Finalized(diff) => match &diff.state {
+                FinalizedDiffState::Resolved(resolved) => resolved.new_buffer.read(cx).text(),
+                FinalizedDiffState::Deferred(deferred) => deferred.new_text.clone(),
+            },
+        };
+        (self.base_text().to_string(), new_text)
+    }
+
     pub fn file_path(&self, cx: &App) -> Option<String> {
         match self {
             Self::Pending(PendingDiff { new_buffer, .. }) => new_buffer

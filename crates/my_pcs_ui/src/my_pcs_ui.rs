@@ -1,6 +1,10 @@
 //! The "My PCs" settings page and the icon of the other PC in the title bar.
 
 mod parts;
+mod question;
+mod runs_on;
+
+pub use runs_on::project_badge;
 
 use agent_ui::thread_metadata_store::ThreadMetadata;
 use futures::StreamExt as _;
@@ -16,6 +20,7 @@ use workspace::MultiWorkspace;
 
 use parts::{
     buttons, card, inset, line, main_button, note, side_button, status_row, title_and_note,
+    working_color,
 };
 
 /// For `zed_actions::OpenSettingsAt`.
@@ -26,6 +31,7 @@ pub fn init(cx: &mut App) {
         return;
     };
     cx.observe(&link, |_, cx| cx.refresh_windows()).detach();
+    runs_on::init(cx);
     if let Some(sync) = PcSync::global(cx) {
         cx.observe(&sync, |_, cx| cx.refresh_windows()).detach();
     }
@@ -129,14 +135,30 @@ fn sync_status(cx: &App) -> SyncStatus {
     PcSync::global(cx).map_or(SyncStatus::Waiting, |sync| sync.read(cx).status(cx))
 }
 
+/// Whether the agent of a chat is busy on the other PC.
+pub fn works_there(chat: &ThreadMetadata, cx: &App) -> bool {
+    let (Some(sync), Some(session)) = (PcSync::global(cx), &chat.session_id) else {
+        return false;
+    };
+    sync.read(cx).works_there(chat.agent_id.as_ref(), session)
+}
+
 /// Where a chat runs, for in the list of chats. `None` without another PC.
-pub fn thread_line(chat: &ThreadMetadata, time: &str, cx: &App) -> Option<(SharedString, Color)> {
+pub fn thread_line(
+    chat: &ThreadMetadata,
+    is_running: bool,
+    time: &str,
+    cx: &App,
+) -> Option<(SharedString, Color)> {
     let sync = PcSync::global(cx)?.read(cx);
     let link = PcLink::global(cx)?.read(cx);
     link.paired_pc()?;
-    let place = sync
-        .place(chat.agent_id.as_ref(), chat.session_id.as_ref()?)?
-        .label();
+    let place = sync.place(chat.agent_id.as_ref(), chat.session_id.as_ref()?)?;
+    if is_running && link.status().is_connected() {
+        let line = format!("Working on the {}", place.lowercase());
+        return Some((line.into(), working_color(cx)));
+    }
+    let place = place.label();
     let is_synced = sync.is_synced(chat.agent_id.as_ref(), chat.session_id.as_ref()?);
     // While they are connected it only takes a few seconds.
     Some(if is_synced || link.status().is_connected() {

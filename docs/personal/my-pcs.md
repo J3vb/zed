@@ -24,8 +24,25 @@ Projects and threads are the same on both PCs. With the other PC off, a changed 
   its name.
 - A deleted thread also goes away on the other PC, unless it was changed there.
 - Code goes through Git. A project that is only on one PC is cloned on the other one, into the
-  folder under "Your projects". Zed never commits, pushes or pulls by itself.
+  folder under "Your projects". Zed never commits, pushes or pulls unless you click for it.
 - A project without a Git address gets an empty folder on the other PC, for its threads.
+
+## Where a thread runs
+
+A thread runs on the PC where it was started. "Runs on" below the message box moves it. The other
+PC shows it live: you can send messages, choose the model, answer questions and stop it there too.
+
+- With the laptop, a thread goes on when the desktop is off.
+- When the other PC is off, a thread of that PC goes on here. If it was still working there, this PC
+  waits until the other one is back.
+- A thread that is working moves when it is done, or right away when you choose "Stop and move now".
+- Files go through Git. If some are not in Git yet, Zed asks first. "Commit, push and move" makes one
+  commit on the current branch; the other PC then pulls it. The other PC keeps its own changes: with
+  changes there, nothing is pulled.
+- Zed refuses to push something that looks like a password or key. Commit and push yourself when it
+  is not one.
+- The project list shows how many files are not in Git, and Zed asks about them before it closes.
+- On the PC that only shows the thread you can not edit earlier messages or choose Write or Ask.
 
 ## How it works
 
@@ -40,5 +57,8 @@ Projects and threads are the same on both PCs. With the other PC off, a changed 
 - `crates/pc_sync` compares and copies the projects and threads. Only the desktop decides, the
   laptop answers and tells when something changed. `PcSync::backup_items`, `export` and
   `restore_as_copy` are for backups.
+
+- `crates/pc_sync/src/live_chat.rs` shows a thread of the other PC: the PC where it runs sends what
+  changed, `acp_thread::mirror` puts that in a normal thread. `git_files.rs` does the Git part.
 
 Other features send data with `PcLink::request` and answer with `PcLink::handle`.

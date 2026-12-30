@@ -74,3 +74,8 @@ pub(crate) fn line(cx: &App) -> AnyElement {
         .bg(cx.theme().colors().border_variant)
         .into_any_element()
 }
+
+/// The color of everything that is working, the same in every list.
+pub(crate) fn working_color(cx: &App) -> Color {
+    Color::Custom(cx.theme().colors().terminal_ansi_cyan)
+}

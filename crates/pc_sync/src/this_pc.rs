@@ -37,7 +37,7 @@ pub fn chat_name(id: &str, cx: &App) -> Option<SharedString> {
     metadata_of(id, cx).map(|metadata| metadata.display_title())
 }
 
-fn metadata_of(id: &str, cx: &App) -> Option<ThreadMetadata> {
+pub(super) fn metadata_of(id: &str, cx: &App) -> Option<ThreadMetadata> {
     let (_, session) = id.strip_prefix(CHAT)?.rsplit_once(':')?;
     let session = acp::SessionId::new(session.to_string());
     ThreadMetadataStore::try_global(cx)?
@@ -55,16 +55,20 @@ fn can_sync(metadata: &ThreadMetadata) -> bool {
     metadata.session_id.is_some()
         && metadata.remote_connection.is_none()
         && !metadata.main_worktree_paths().is_empty()
-        && (agent_id == ZED_AGENT_ID.as_ref() || FileAgent::from_agent_id(agent_id).is_some())
+        && can_sync_agent(agent_id)
+}
+
+pub fn can_sync_agent(agent_id: &str) -> bool {
+    agent_id == ZED_AGENT_ID.as_ref() || FileAgent::from_agent_id(agent_id).is_some()
 }
 
 impl PcSync {
-    fn is_busy(&self, metadata: &ThreadMetadata, cx: &App) -> bool {
+    pub(super) fn is_busy(&self, metadata: &ThreadMetadata, cx: &App) -> bool {
         self.view_of(metadata, cx)
             .is_some_and(|(view, _)| view.read(cx).is_generating(cx))
     }
 
-    fn view_of(
+    pub(super) fn view_of(
         &self,
         metadata: &ThreadMetadata,
         cx: &App,
@@ -76,7 +80,7 @@ impl PcSync {
     }
 
     /// Projects per window. A window that is in use right now is left out.
-    fn listed_now(cx: &App) -> HashMap<WindowId, HashSet<PathList>> {
+    pub(super) fn listed_now(cx: &App) -> HashMap<WindowId, HashSet<PathList>> {
         cx.windows()
             .into_iter()
             .filter_map(|window| {
@@ -262,7 +266,7 @@ impl PcSync {
     }
 }
 
-fn read_chat(
+pub(super) fn read_chat(
     sync: &Entity<PcSync>,
     metadata: ThreadMetadata,
     with_project: bool,
@@ -344,7 +348,7 @@ fn read_chat(
 }
 
 /// The folders of a project on this PC. They exist when this is done, empty or not.
-async fn local_paths(
+pub(super) async fn local_paths(
     sync: &Entity<PcSync>,
     folders: Vec<ProjectFolder>,
     make_them: bool,
@@ -549,7 +553,9 @@ impl ThisPc {
         };
         let view = existing
             .as_ref()
-            .and_then(|existing| sync.read_with(cx, |sync, cx| sync.view_of(existing, cx)));
+            .and_then(|existing| sync.read_with(cx, |sync, cx| sync.view_of(existing, cx)))
+            // What is on the screen then comes from the other PC, and is newer.
+            .filter(|(view, _)| !cx.update(|cx| PcSync::is_shown_from_there(view, cx)));
         let write = {
             let sync = sync.clone();
             let metadata = metadata.clone();
@@ -569,6 +575,7 @@ impl ThisPc {
             None => cx.update(write).await?,
         }
         sync.update(cx, |sync, _| {
+            sync.saved_here(&id);
             sync.rows.insert(
                 id,
                 Row {

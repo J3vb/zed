@@ -5865,6 +5865,16 @@ impl ThreadView {
         #[cfg(not(feature = "audio"))]
         let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
 
+        let message_box_button = (!self.is_subagent())
+            .then(|| {
+                cx.try_global::<super::MessageBoxButton>()?.0.clone()(
+                    &self.server_view,
+                    &self.thread,
+                    cx,
+                )
+            })
+            .flatten();
+
         h_flex()
             .py_2()
             .bg(editor_bg_color)
@@ -5971,6 +5981,7 @@ impl ThreadView {
                                     .children(discard_draft_button)
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
+                                    .children(message_box_button)
                                     .children(self.profile_selector.clone())
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
