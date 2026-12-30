@@ -690,6 +690,17 @@ fn pre_commit_secret_check_blocks_only_suspicious_note_and_syncs_safe_notes() {
         "notes/shared/notes/blocked-secret.md"
     );
 
+    assert!(status_a.is_complete());
+    let away = fixture.remote_dir.with_extension("away");
+    fs::rename(&fixture.remote_dir, &away).expect("take the remote offline");
+    let offline_status = sync_a.sync_now().expect("sync_now without the remote");
+    assert!(matches!(
+        offline_status.state,
+        SyncState::BlockedSecret { .. }
+    ));
+    assert!(!offline_status.is_complete());
+    fs::rename(&away, &fixture.remote_dir).expect("bring the remote back");
+
     // Verify secret value NEVER leaks into SyncStatus or serialized JSON
     let serialized = serde_json::to_string(&status_a).expect("serialize SyncStatus");
     assert!(!serialized.contains(&fake_pat));

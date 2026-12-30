@@ -10,12 +10,9 @@ use futures::{
 };
 use gpui::{App, AsyncApp, Context, Entity, SharedString, Task, WeakEntity, prelude::*};
 use pc_link::{PcLink, PcLinkEvent, Status};
-use second_brain::{
-    SyncState,
-    note_sync::{
-        self, Choice, ConflictTexts, FirstLook, HeldNote, KeptVersion, NoteForBackup, Overview, Pc,
-        Request, Response, SyncOutcome,
-    },
+use second_brain::note_sync::{
+    self, Choice, ConflictTexts, FirstLook, HeldNote, KeptVersion, NoteForBackup, Overview, Pc,
+    Request, Response, SyncOutcome,
 };
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
@@ -362,19 +359,12 @@ impl SecondBrainStore {
         let this_pc = other_pc(cx).map(|other| other.pc.other());
         let work = self.run(cx, move |opened| {
             if let Some(git_sync) = opened.git_sync() {
-                match git_sync.sync_now() {
-                    Ok(status) if matches!(status.state, SyncState::Offline { .. }) => {
-                        if needs_git {
-                            return Ok(MoveOutcome::CanNotReachGitHub);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log::error!("The last sync with Git failed: {error}");
-                        if needs_git {
-                            return Ok(MoveOutcome::CanNotReachGitHub);
-                        }
-                    }
+                let status = git_sync.sync_now();
+                if let Err(error) = &status {
+                    log::error!("The last sync with Git failed: {error}");
+                }
+                if needs_git && !status.is_ok_and(|status| status.is_complete()) {
+                    return Ok(MoveOutcome::CanNotReachGitHub);
                 }
             }
             if let Some(pc) = this_pc {

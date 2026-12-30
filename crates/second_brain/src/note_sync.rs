@@ -64,10 +64,15 @@ pub enum Request {
         folder: String,
         changes: Vec<FileChange>,
     },
+    /// Both versions of one note, for the `conflicts` of `Finish`.
+    Conflict {
+        folder: String,
+        texts: Box<ConflictTexts>,
+    },
     Finish {
         folder: String,
         agreed: BTreeMap<String, Hash>,
-        conflicts: Vec<ConflictTexts>,
+        conflicts: BTreeMap<String, Conflict>,
         /// The `chosen_over` of the listing that this sync worked with.
         used_choices: BTreeMap<String, Hash>,
     },
@@ -80,6 +85,7 @@ pub enum Response {
     Listing(Listing),
     Files(Vec<(String, String)>),
     Changed(Vec<ChangeOutcome>),
+    Stored,
     Finished,
 }
 
@@ -176,7 +182,7 @@ pub struct NoteForBackup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Conflict {
+pub struct Conflict {
     before: Option<Hash>,
     laptop: Hash,
     desktop: Hash,
@@ -619,6 +625,7 @@ impl NoteSync {
             }
             Request::Get { folder, .. }
             | Request::Put { folder, .. }
+            | Request::Conflict { folder, .. }
             | Request::Finish { folder, .. }
                 if folder != own_folder =>
             {
@@ -656,16 +663,22 @@ impl NoteSync {
                     })
                     .collect(),
             )),
+            Request::Conflict { texts, .. } => {
+                self.store_conflict(&texts)?;
+                Ok(Response::Stored)
+            }
             Request::Finish {
                 agreed,
-                conflicts,
+                conflicts: mut stored,
                 used_choices,
                 ..
             } => {
-                let mut stored = BTreeMap::new();
-                for texts in conflicts {
-                    self.check_path(&texts.path)?;
-                    stored.insert(texts.path.clone(), self.store_conflict(&texts)?);
+                for (path, conflict) in &stored {
+                    self.check_path(path)?;
+                    ensure!(
+                        self.conflict_texts(path, conflict).is_some(),
+                        "The desktop did not send both versions of a note"
+                    );
                 }
                 self.change_state(|state| {
                     state
@@ -881,20 +894,31 @@ impl NoteSync {
         if round.changed_meanwhile {
             return Ok(Round::ChangedMeanwhile);
         }
-        let mut texts = Vec::new();
+        // One at a time, because together they can be too large for one message.
         for (path, conflict) in &conflicts {
-            texts.extend(self.conflict_texts(path, conflict));
+            let texts = self
+                .conflict_texts(path, conflict)
+                .context("a version of a note is not there anymore")?;
+            let request = Request::Conflict {
+                folder: listing.folder.clone(),
+                texts: Box::new(texts),
+            };
+            match ask(request).await? {
+                Response::Stored => {}
+                Response::Off => return Ok(Round::ChangedMeanwhile),
+                _ => bail!("The laptop gave an unexpected answer"),
+            }
         }
         let agreed = self.change_state(|state| {
             // A version may have been chosen here in the meantime.
             conflicts.retain(|path, conflict| state.agreed.get(path) != Some(&conflict.laptop));
-            state.conflicts = conflicts;
+            state.conflicts = conflicts.clone();
             state.agreed.clone()
         })?;
         match ask(Request::Finish {
             folder: listing.folder,
             agreed,
-            conflicts: texts,
+            conflicts,
             used_choices: listing.chosen_over,
         })
         .await?
@@ -2104,6 +2128,34 @@ mod tests {
         sync(&laptop, &desktop);
         assert_eq!(laptop.read(PATH).as_deref(), Some("two\n"));
         assert!(laptop.is_calm() && desktop.is_calm());
+    }
+
+    #[test]
+    fn many_conflicts_do_not_make_one_large_message() {
+        let (laptop, desktop) = pair();
+        let paths: Vec<_> = (0..5).map(|number| format!("shared/{number}.md")).collect();
+        let text = |first: &str| format!("{first}\n{}", "words\n".repeat(20_000));
+        let write = |pc: &TestPc, first: &str| {
+            for path in &paths {
+                pc.write(path, &text(first));
+            }
+        };
+        write(&laptop, "one");
+        sync(&laptop, &desktop);
+        write(&laptop, "on the laptop");
+        write(&desktop, "on the desktop");
+        let largest = std::cell::Cell::new(0);
+        smol::block_on(desktop.sync.sync(|request| {
+            let size = serde_json::to_vec(&request).map_or(usize::MAX, |bytes| bytes.len());
+            largest.set(largest.get().max(size));
+            let response = laptop.sync.answer(request);
+            async move { response }
+        }))
+        .expect("syncing");
+        for pc in [&laptop, &desktop] {
+            assert_eq!(pc.overview().conflicts.len(), paths.len());
+        }
+        assert!(largest.get() < 4 * text("one").len(), "{}", largest.get());
     }
 
     #[test]
