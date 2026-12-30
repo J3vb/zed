@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use util::ResultExt as _;
 
 pub const KEEP_SECONDS: i64 = 30 * 24 * 60 * 60;
 
@@ -193,18 +194,53 @@ impl BackupFolder {
         Ok(())
     }
 
-    /// Copies the days that `other` has and this folder does not.
+    /// Adds a day from another folder. Two laptops can each have made a backup on
+    /// the same day, for example when one replaces the other. What only the other
+    /// one has is then added to the day that is here. Returns the time of the day.
+    pub fn merge_day(&self, name: &str, bytes: &[u8]) -> Result<i64> {
+        let other = read_day(bytes)?;
+        let is_known = self.day_path(name)?.is_file();
+        let here = is_known.then(|| self.day(name).log_err()).flatten();
+        let Some(mut here) = here else {
+            self.add_day(name, bytes)?;
+            return Ok(other.made_at);
+        };
+        let known: BTreeSet<_> = here
+            .entries
+            .iter()
+            .map(|entry| (&entry.id, &entry.file))
+            .collect();
+        let mut entries: Vec<_> = other
+            .entries
+            .into_iter()
+            .filter(|entry| !known.contains(&(&entry.id, &entry.file)))
+            .collect();
+        if entries.is_empty() && other.made_at <= here.made_at {
+            return Ok(here.made_at);
+        }
+        // Last, because the next backup goes on with the last entry of an id.
+        entries.append(&mut here.entries);
+        let day = Day {
+            made_at: here.made_at.max(other.made_at),
+            entries,
+        };
+        self.add_day(name, &serde_json::to_vec(&day)?)?;
+        Ok(day.made_at)
+    }
+
+    /// Copies what `other` has and this folder does not.
     pub fn add_days_of(&self, other: &Self, now: i64) -> Result<()> {
         let known: BTreeSet<_> = self.days()?.into_iter().collect();
         let mut problem = None;
         let days = other.days()?;
         let newest = days.last().cloned();
         for name in days {
-            if known.contains(&name) {
-                continue;
-            }
+            let is_known = known.contains(&name);
             let result = (|| {
                 let bytes = other.day_bytes(&name)?;
+                if is_known && self.day_bytes(&name).is_ok_and(|here| here == bytes) {
+                    return Ok(());
+                }
                 let day = read_day(&bytes)?;
                 if day.made_at < now - KEEP_SECONDS && Some(&name) != newest.as_ref() {
                     return Ok(());
@@ -214,11 +250,15 @@ impl BackupFolder {
                         self.add_named_item(&entry.file, &other.item(&entry.file)?)?;
                     }
                 }
-                self.add_day(&name, &bytes)
+                self.merge_day(&name, &bytes).map(|_| ())
             })();
             // One damaged day must not stop the other days.
-            if let Err(error) = result {
-                problem = Some(error);
+            match result {
+                Err(error) if is_known => {
+                    log::error!("backups: can not compare {name}: {error:#}");
+                }
+                Err(error) => problem = Some(error),
+                Ok(()) => {}
             }
         }
         problem.map_or(Ok(()), Err)
@@ -437,6 +477,36 @@ mod tests {
         fs::write(&damaged, "one").expect("repairing");
         to.add_days_of(&from, 3 * DAY).expect("copying");
         assert_eq!(shown(&to), shown(&from));
+    }
+
+    #[test]
+    fn two_laptops_with_a_backup_on_the_same_day_lose_nothing() {
+        let (_directory, new) = folder();
+        let (_other_directory, nas) = folder();
+        add(
+            &nas,
+            "2026-12-01",
+            DAY,
+            &[("a", "old"), ("b", "only there")],
+        );
+        add(&new, "2026-12-01", DAY + 5, &[("a", "new")]);
+        new.add_days_of(&nas, DAY).expect("getting them back");
+        nas.add_days_of(&new, DAY).expect("copying");
+        let texts = |folder: &BackupFolder| {
+            let mut texts: Vec<_> = shown(folder).into_iter().map(|shown| shown.1).collect();
+            texts.sort();
+            texts
+        };
+        assert_eq!(texts(&new), ["new", "old", "only there"]);
+        assert_eq!(texts(&nas), texts(&new));
+        let newest = new.newest_day().expect("reading").expect("a day").1;
+        assert_eq!(newest.made_at, DAY + 5);
+        let last = newest.entries.iter().rfind(|entry| entry.id == "a");
+        assert_eq!(last.map(|entry| entry.version.as_str()), Some("new"));
+
+        let before = new.day_bytes("2026-12-01").expect("reading");
+        new.add_days_of(&nas, DAY).expect("again");
+        assert_eq!(new.day_bytes("2026-12-01").expect("reading"), before);
     }
 
     #[test]

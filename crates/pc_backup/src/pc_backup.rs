@@ -52,6 +52,13 @@ pub enum NasProblem {
     CanNotWrite,
 }
 
+/// Why the newest backup is older than it should be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupProblem {
+    OnThisPc,
+    OnTheLaptop,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
@@ -83,6 +90,7 @@ enum Message {
 struct Listing {
     days: Vec<String>,
     nas: Nas,
+    has_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +132,7 @@ pub struct PcBackup {
     folder: BackupFolder,
     stored: Stored,
     newest: Option<i64>,
+    problem: Option<BackupProblem>,
     versions: Arc<[OldVersion]>,
     working: Option<Task<()>>,
     work_again: bool,
@@ -172,6 +181,7 @@ impl PcBackup {
             folder,
             stored,
             newest: None,
+            problem: None,
             versions: Arc::default(),
             working: None,
             work_again: false,
@@ -194,6 +204,10 @@ impl PcBackup {
 
     pub fn newest(&self) -> Option<i64> {
         self.newest
+    }
+
+    pub fn problem(&self) -> Option<BackupProblem> {
+        self.problem
     }
 
     pub fn is_on_both_pcs(&self) -> bool {
@@ -278,9 +292,18 @@ impl PcBackup {
             } else {
                 work_on_desktop(&this, cx).await
             };
-            result.log_err();
             this.update(cx, |this, cx| {
                 this.working = None;
+                match result {
+                    Ok(problem) => this.problem = problem,
+                    Err(error) => {
+                        log::error!("backups: {error:#}");
+                        // A laptop that was turned off is not a problem.
+                        if is_laptop || this.link.read(cx).status() == Status::Connected {
+                            this.problem = Some(BackupProblem::OnThisPc);
+                        }
+                    }
+                }
                 this.refresh(cx);
                 if is_laptop {
                     this.tell_desktop(cx);
@@ -501,10 +524,16 @@ fn answer(this: &WeakEntity<PcBackup>, body: Vec<u8>, cx: &mut App) -> Task<Resu
         anyhow::Ok(match message {
             Message::List => {
                 let nas = this.stored.nas.clone();
+                let has_failed = this.problem.is_some();
                 cx.background_spawn(async move {
-                    folder.create()?;
-                    let days = folder.days()?;
-                    Ok(serde_json::to_vec(&Listing { days, nas })?)
+                    // The desktop has to hear about a problem with this folder too.
+                    let days = folder.create().and_then(|()| folder.days());
+                    let listing = Listing {
+                        has_failed: has_failed || days.is_err(),
+                        days: days.log_err().unwrap_or_default(),
+                        nas,
+                    };
+                    Ok(serde_json::to_vec(&listing)?)
                 })
             }
             Message::Day(name) => cx.background_spawn(async move { folder.day_bytes(&name) }),
@@ -538,7 +567,10 @@ fn answer(this: &WeakEntity<PcBackup>, body: Vec<u8>, cx: &mut App) -> Task<Resu
     }
 }
 
-async fn work_on_laptop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Result<()> {
+async fn work_on_laptop(
+    this: &WeakEntity<PcBackup>,
+    cx: &mut AsyncApp,
+) -> Result<Option<BackupProblem>> {
     let folder = this.read_with(cx, |this, _| this.folder.clone())?;
     let previous = cx
         .background_spawn({
@@ -584,7 +616,8 @@ async fn work_on_laptop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Resul
             this.stored.nas = nas;
             this.save(cx);
         }
-    })
+    })?;
+    Ok(None)
 }
 
 /// Everything there is now. What can not be read stays as it was in `previous`.
@@ -630,13 +663,18 @@ async fn entries(
         let known = previous.remove(&item.id);
         if let Some(mut known) = known.clone()
             && item.is_chat
-            && known.version == item.hash
+            && Some(&known.version) == item.hash.as_ref()
             && folder.has_item(&known.file)
         {
             known.name = item.name.to_string();
             entries.push(known);
             continue;
         }
+        let Some(hash) = item.hash else {
+            log::warn!("backups: {} can not be read now", item.id);
+            entries.extend(known);
+            continue;
+        };
         let exported = sync.update(cx, |sync, cx| sync.export(&item.id, cx)).await;
         let added = match exported {
             Ok(bytes) => {
@@ -660,11 +698,7 @@ async fn entries(
             name: item.name.to_string(),
             project: item.project.map(|project| project.to_string()),
             // The hash of a project is always the same.
-            version: if item.is_chat {
-                item.hash
-            } else {
-                added.clone()
-            },
+            version: if item.is_chat { hash } else { added.clone() },
             file: added,
         });
     }
@@ -731,7 +765,10 @@ fn copy_to_nas(here: &BackupFolder, mut nas: Nas, now: i64) -> Nas {
     nas
 }
 
-async fn work_on_desktop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Result<()> {
+async fn work_on_desktop(
+    this: &WeakEntity<PcBackup>,
+    cx: &mut AsyncApp,
+) -> Result<Option<BackupProblem>> {
     let folder = this.read_with(cx, |this, _| this.folder.clone())?;
     let ask = |message, cx: &mut AsyncApp| this.update(cx, |this, cx| this.ask(message, cx));
     let listing: Listing = serde_json::from_slice(&ask(Message::List, cx)?.await?)?;
@@ -739,6 +776,7 @@ async fn work_on_desktop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Resu
         this.stored.nas = listing.nas;
         this.save(cx);
     })?;
+    let mut problem = listing.has_failed.then_some(BackupProblem::OnTheLaptop);
     let known = cx
         .background_spawn({
             let folder = folder.clone();
@@ -753,10 +791,8 @@ async fn work_on_desktop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Resu
     let mut newest_made_at = None;
     for name in listing.days.into_iter().rev() {
         let is_newest = Some(&name) == newest.as_ref();
-        if known.contains(&name) {
-            if is_newest {
-                newest_made_at = folder.day(&name).log_err().map(|day| day.made_at);
-            }
+        // The newest day can still get something from the backups of an older laptop.
+        if known.contains(&name) && !is_newest {
             continue;
         }
         match get_day(&folder, &name, is_newest, now, &ask, cx).await {
@@ -770,6 +806,9 @@ async fn work_on_desktop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Resu
                     return Err(error);
                 }
                 log::error!("backups: could not get {name}: {error:#}");
+                if is_newest {
+                    problem = Some(BackupProblem::OnThisPc);
+                }
             }
         }
     }
@@ -782,6 +821,8 @@ async fn work_on_desktop(this: &WeakEntity<PcBackup>, cx: &mut AsyncApp) -> Resu
     }
     cx.background_spawn(async move { folder.clean_up(now) })
         .await
+        .log_err();
+    Ok(problem)
 }
 
 async fn get_day(
@@ -824,10 +865,9 @@ async fn get_day(
     cx.background_spawn({
         let folder = folder.clone();
         let name = name.to_string();
-        async move { folder.add_day(&name, &bytes) }
+        async move { folder.merge_day(&name, &bytes) }
     })
-    .await?;
-    Ok(day.made_at)
+    .await
 }
 
 /// "just now", "today, 09:00", "Sunday, 09:00" or "December 12, 09:00".

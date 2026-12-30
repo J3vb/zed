@@ -120,8 +120,9 @@ pub struct BackupItem {
     /// The project of a chat.
     pub project: Option<SharedString>,
     pub is_chat: bool,
-    /// Stays the same as long as there is nothing new to back up.
-    pub hash: String,
+    /// Stays the same as long as there is nothing new to back up. `None` for a
+    /// chat that is there but can not be read now.
+    pub hash: Option<String>,
 }
 
 struct OpenChat {
@@ -333,10 +334,11 @@ impl PcSync {
         ThreadMetadataStore::try_global(cx).is_some_and(|store| store.read(cx).is_loaded())
     }
 
-    /// Every project and chat of this PC that it can read.
+    /// Every project and chat of this PC.
     pub fn backup_items(&self, cx: &App) -> Vec<BackupItem> {
         self.rows
             .iter()
+            .filter(|(id, row)| row.hash.is_some() || (this_pc::is_chat(id) && !row.is_deleted))
             .filter_map(|(id, row)| {
                 let is_chat = this_pc::is_chat(id);
                 let name = if is_chat {
@@ -350,7 +352,7 @@ impl PcSync {
                     name,
                     project: this_pc::chat_project(id, cx),
                     is_chat,
-                    hash: row.hash.clone()?,
+                    hash: row.hash.clone(),
                 })
             })
             .collect()

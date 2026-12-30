@@ -55,6 +55,7 @@ are kept for 30 days.
   the laptop, and never asks for or keeps the password. Everyone who can open that folder can read the
   backups.
 - NAS off: the backups on both PCs go on, and Zed tries the NAS again every hour.
+- When a backup does not work, for example because the disk is full, My PCs says so.
 - Restore puts the old text of a note back on both PCs. A chat comes back as a new chat.
 - Not in the backup: project code, settings, the keys that Zed keeps, and notes with a possible password.
 - A new laptop gets the old backups back when you choose the same NAS folder.

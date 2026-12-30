@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use gpui::{AnyElement, App, Entity, SharedString, Subscription, Task, Window, prelude::*};
-use pc_backup::{NasProblem, OldContent, OldKind, OldVersion, PcBackup, day, when};
+use pc_backup::{BackupProblem, NasProblem, OldContent, OldKind, OldVersion, PcBackup, day, when};
 use ui::prelude::*;
 use ui_input::InputField;
 
@@ -33,6 +33,9 @@ pub(crate) struct BackupsView {
 /// For the row on the "My PCs" page.
 pub(crate) fn summary(cx: &App) -> Option<(SharedString, bool)> {
     let backup = PcBackup::global(cx)?.read(cx);
+    if let Some(problem) = problem_text(backup, cx) {
+        return Some((problem.into(), false));
+    }
     let Some(newest) = backup.newest() else {
         return Some(("The first one is made soon".into(), false));
     };
@@ -61,6 +64,20 @@ pub(crate) fn summary(cx: &App) -> Option<(SharedString, bool)> {
             false,
         ),
     })
+}
+
+fn problem_text(backup: &PcBackup, cx: &App) -> Option<String> {
+    let is_laptop = backup.is_laptop(cx);
+    let (what, pc) = match backup.problem()? {
+        BackupProblem::OnThisPc if !is_laptop => ("save the last backup on this desktop", "it"),
+        BackupProblem::OnThisPc => ("make a backup on this laptop", "it"),
+        BackupProblem::OnTheLaptop => ("make a backup on the laptop", "the laptop"),
+    };
+    let mut text = format!("Zed can not {what}. Check if {pc} has free space");
+    if let Some(newest) = backup.newest() {
+        text.push_str(&format!(". Last one here: {}", when(newest)));
+    }
+    Some(text)
 }
 
 fn start_with_capital(text: &str) -> String {
@@ -471,6 +488,14 @@ impl Render for BackupsView {
                          to keep.",
                     )),
             )
+            .children(problem_text(self.backup.read(cx), cx).map(|problem| {
+                card(cx).child(status_row(
+                    IconName::Warning,
+                    Color::Warning,
+                    "The last backup did not work",
+                    format!("{problem}. Zed tries again every hour."),
+                ))
+            }))
             .child(self.render_nas(cx))
             .child(match self.selected.clone() {
                 Some(selected) => h_flex()
