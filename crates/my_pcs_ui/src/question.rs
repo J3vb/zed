@@ -13,19 +13,19 @@ use crate::parts::{buttons, inset, main_button, note, side_button, working_color
 /// More does not fit nicely, and nobody reads it.
 const MAX_ROWS: usize = 8;
 
-pub(crate) enum RowKind {
+pub enum RowKind {
     Working,
     Project,
     File,
 }
 
-pub(crate) struct Row {
+pub struct Row {
     pub kind: RowKind,
     pub name: SharedString,
     pub state: SharedString,
 }
 
-pub(crate) struct Question {
+pub struct Question {
     pub title: SharedString,
     pub text: SharedString,
     pub rows: Vec<Row>,
@@ -48,13 +48,13 @@ impl Focusable for QuestionDialog {
     }
 }
 
-pub(crate) fn workspace_of(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+pub fn workspace_of(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
     let multi_workspace = window.root::<MultiWorkspace>().flatten()?;
     Some(multi_workspace.read(cx).workspace().clone())
 }
 
 /// Gives the number of the button. A dialog that is closed gives an error.
-pub(crate) fn ask(
+pub fn ask(
     question: Question,
     workspace: &Entity<Workspace>,
     window: &mut Window,
@@ -73,7 +73,7 @@ pub(crate) fn ask(
 }
 
 /// Shows that something takes a while. Gone after [`Workspace::hide_modal`].
-pub(crate) fn show_progress(
+pub fn show_progress(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
     workspace: &Entity<Workspace>,

@@ -16,11 +16,11 @@ use acp_thread::{
     },
 };
 use action_log::ActionLog;
-use agent_ui::{Agent, AgentPanel, CreateThreadOptions};
-use anyhow::{Context as _, anyhow};
+use agent_ui::{Agent, CreateThreadOptions};
+use anyhow::anyhow;
 use project::AgentId;
+use task_chats::{opened, panel_for};
 use ui::IconName;
-use workspace::{OpenMode, Workspace};
 
 use super::*;
 use crate::{
@@ -32,6 +32,8 @@ use crate::{
 const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(120);
 const TERMINAL_CHECK: Duration = Duration::from_millis(500);
 const MAX_OPENING_TIME: Duration = Duration::from_secs(90);
+/// The person waits for this before Zed closes.
+const MAX_HANDING_OVER_TIME: Duration = Duration::from_secs(20);
 /// Short breaks in the home network should not be seen in a chat.
 const BEFORE_GOING_ON_HERE: Duration = Duration::from_secs(8);
 
@@ -279,97 +281,6 @@ async fn open_here(
     let is_elsewhere = thread.read_with(cx, |thread, _| is_elsewhere(thread));
     anyhow::ensure!(!is_elsewhere, "this chat does not run here");
     Ok((view, thread))
-}
-
-async fn opened(view: &Entity<ConversationView>, cx: &mut AsyncApp) -> Result<Entity<AcpThread>> {
-    let give_up = cx.background_executor().now() + MAX_OPENING_TIME;
-    loop {
-        let (thread, error) =
-            view.read_with(cx, |view, cx| (view.root_thread(cx), view.load_error()));
-        if let Some(thread) = thread {
-            return Ok(thread);
-        }
-        if let Some(error) = error {
-            return Err(anyhow!("{error}"));
-        }
-        anyhow::ensure!(
-            cx.background_executor().now() < give_up,
-            "the agent did not start. It may need to sign in on that PC"
-        );
-        cx.background_executor()
-            .timer(Duration::from_millis(50))
-            .await;
-    }
-}
-
-async fn panel_for(
-    paths: PathList,
-    cx: &mut AsyncApp,
-) -> Result<(Entity<AgentPanel>, AnyWindowHandle)> {
-    let (workspace, window) = workspace_for(paths, cx).await?;
-    // Panels load after the project is there.
-    for _ in 0..400 {
-        let panel = workspace.read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx));
-        if let Some(panel) = panel {
-            return Ok((panel, window));
-        }
-        cx.background_executor()
-            .timer(Duration::from_millis(50))
-            .await;
-    }
-    Err(anyhow!("the agent panel did not open"))
-}
-
-async fn workspace_for(
-    paths: PathList,
-    cx: &mut AsyncApp,
-) -> Result<(Entity<Workspace>, AnyWindowHandle)> {
-    let opening = cx.update(|cx| {
-        let windows: Vec<_> = cx
-            .windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
-            .collect();
-        let mut with_project = None;
-        for window in &windows {
-            let multi_workspace = window.read(cx)?;
-            if let Some(workspace) = multi_workspace.workspace_for_paths(&paths, None, cx) {
-                return Ok((None, Some((workspace, (*window).into()))));
-            }
-            if multi_workspace
-                .project_group_keys()
-                .iter()
-                .any(|key| *key.path_list() == paths)
-            {
-                with_project = Some(*window);
-            }
-        }
-        let window = with_project.or_else(|| windows.first().copied());
-        let app_state = workspace::AppState::global(cx);
-        let mode = if window.is_some() {
-            OpenMode::Add
-        } else {
-            OpenMode::NewWindow
-        };
-        let opening = Workspace::new_local(
-            paths.ordered_paths().cloned().collect(),
-            app_state,
-            window,
-            None,
-            None,
-            mode,
-            cx,
-        );
-        anyhow::Ok((Some(opening), None))
-    })?;
-    match opening {
-        (_, Some(found)) => Ok(found),
-        (Some(opening), None) => {
-            let opened = opening.await?;
-            Ok((opened.workspace, opened.window.into()))
-        }
-        (None, None) => Err(anyhow!("the project did not open")),
-    }
 }
 
 async fn show_there(sync: Entity<PcSync>, chat: String, cx: &mut AsyncApp) -> Result<News> {
@@ -1666,6 +1577,33 @@ impl PcSync {
                 this_pc,
             };
             let result = moving.run(&sync, files, cx).await;
+            sync.update(cx, |sync, cx| {
+                sync.moving.remove(&chat);
+                cx.notify();
+            });
+            result
+        })
+    }
+
+    /// Lets a chat run on the other PC, without looking at its files.
+    pub fn hand_over(
+        &mut self,
+        agent_id: &str,
+        session: &acp::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let chat = chat_id(agent_id, &session.0);
+        let place = other_pc(self.link.read(cx).this_pc());
+        self.moving.insert(chat.clone(), place);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let sync = this.upgrade().context("Zed is closing")?;
+            let timer = cx.background_executor().timer(MAX_HANDING_OVER_TIME);
+            let moving = move_when_ready(&sync, &chat, place, cx);
+            let result = futures::select_biased! {
+                result = moving.fuse() => result,
+                _ = timer.fuse() => Err(anyhow!("this chat still works")),
+            };
             sync.update(cx, |sync, cx| {
                 sync.moving.remove(&chat);
                 cx.notify();

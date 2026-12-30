@@ -19,9 +19,11 @@ pub mod builtin_profiles {
     pub const WRITE: &str = "write";
     pub const ASK: &str = "ask";
     pub const MINIMAL: &str = "minimal";
+    /// For scheduled tasks: can only read. Not in the list to choose from.
+    pub const SCHEDULED: &str = "scheduled";
 
     pub fn is_builtin(profile_id: &AgentProfileId) -> bool {
-        profile_id.as_str() == WRITE || profile_id.as_str() == ASK || profile_id.as_str() == MINIMAL
+        matches!(profile_id.as_str(), WRITE | ASK | MINIMAL | SCHEDULED)
     }
 }
 
@@ -93,6 +95,9 @@ impl AgentProfile {
     pub fn available_profiles(cx: &App) -> AvailableProfiles {
         let mut profiles = AvailableProfiles::default();
         for (id, profile) in AgentSettings::get_global(cx).profiles.iter() {
+            if id.as_str() == builtin_profiles::SCHEDULED {
+                continue;
+            }
             profiles.insert(id.clone(), profile.name.clone());
         }
         profiles

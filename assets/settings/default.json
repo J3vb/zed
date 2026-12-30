@@ -662,13 +662,19 @@
   },
   // Talking with an agent
   "voice_chat": {
+    // Whether a task that is started by voice is shown first, to say yes or no.
+    "ask_before_starting_tasks": true,
+    // The id of the agent for tasks that are started by voice without naming
+    // one. null is the agent that was used last.
+    "agent_for_tasks": null,
+    // Whether a voice chat says when a task is ready or needs you.
+    "tell_about_tasks": true,
     // Whether answers are read aloud during a voice chat.
     "spoken_answers": true,
-    // Whether a spoken message is sent as soon as you pause. When false, it
-    // stays in the message box until you send it.
-    "send_after_pause": true,
     // Which voice reads the answers: "voice_1" to "voice_10".
     "voice": "voice_7",
+    // After how many minutes of silence the microphone turns off. 0 keeps it on.
+    "stop_after_silence_minutes": 5,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -1379,6 +1385,19 @@
           "search_web": true,
           "skill": true,
           "spawn_agent": true,
+        },
+      },
+      // For scheduled tasks. Nobody is there to answer, so it can only read.
+      "scheduled": {
+        "name": "Scheduled task",
+        "tools": {
+          "diagnostics": true,
+          "find_path": true,
+          "find_references": true,
+          "go_to_definition": true,
+          "grep": true,
+          "list_directory": true,
+          "read_file": true,
         },
       },
       "minimal": {

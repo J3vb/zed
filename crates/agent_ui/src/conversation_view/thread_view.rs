@@ -5858,22 +5858,20 @@ impl ThreadView {
         });
 
         #[cfg(feature = "audio")]
-        let (voice_bar, voice_button) = (
-            self.render_voice_bar(cx),
-            Some(self.render_voice_button(cx)),
-        );
+        let voice_buttons = Some(self.render_voice_buttons(cx));
         #[cfg(not(feature = "audio"))]
-        let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
+        let voice_buttons = None::<AnyElement>;
 
-        let message_box_button = (!self.is_subagent())
-            .then(|| {
-                cx.try_global::<super::MessageBoxButton>()?.0.clone()(
-                    &self.server_view,
-                    &self.thread,
-                    cx,
-                )
-            })
-            .flatten();
+        let profile_note = cx
+            .try_global::<super::ProfileNote>()
+            .and_then(|note| note.0(&self.thread, cx));
+        let message_box_buttons: Vec<AnyElement> = cx
+            .try_global::<super::MessageBoxButtons>()
+            .filter(|_| !self.is_subagent())
+            .into_iter()
+            .flat_map(|buttons| &buttons.0)
+            .filter_map(|button| button(&self.server_view, &self.thread, cx))
+            .collect();
 
         h_flex()
             .py_2()
@@ -5949,7 +5947,6 @@ impl ThreadView {
                                 )
                             }),
                     )
-                    .children(voice_bar)
                     .child(
                         h_flex()
                             .w_full()
@@ -5981,15 +5978,18 @@ impl ThreadView {
                                     .children(discard_draft_button)
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
-                                    .children(message_box_button)
-                                    .children(self.profile_selector.clone())
+                                    .children(message_box_buttons)
+                                    .map(|this| match profile_note {
+                                        Some(note) => this.child(note),
+                                        None => this.children(self.profile_selector.clone()),
+                                    })
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
                                         None => this
                                             .children(self.mode_selector.clone())
                                             .children(self.model_selector.clone()),
                                     })
-                                    .children(voice_button)
+                                    .children(voice_buttons)
                                     .child(self.render_send_button(cx)),
                             ),
                     ),
@@ -7865,7 +7865,14 @@ impl ThreadView {
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
-                    centered_container(rendered.into_any_element()).into_any_element()
+                    let note = (index == 0)
+                        .then(|| cx.try_global::<super::ChatStartNote>()?.0(&this.thread, cx))
+                        .flatten();
+                    centered_container(match note {
+                        Some(note) => v_flex().child(rendered).child(note).into_any_element(),
+                        None => rendered,
+                    })
+                    .into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
                         || this.has_pending_request_elicitation(cx);
@@ -13191,6 +13198,10 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        #[cfg(feature = "audio")]
+        if self.unreachable_voice_model(cx).is_some() {
+            return None;
+        }
         let callout = match self.thread_error.as_ref()? {
             ThreadError::Other {
                 message,
@@ -14444,6 +14455,11 @@ impl Render for ThreadView {
         // renders (settings, connection state, feature flags).
         self.sync_local_commands(cx);
 
+        #[cfg(feature = "audio")]
+        let voice_strip = self.render_voice_strip(cx);
+        #[cfg(not(feature = "audio"))]
+        let voice_strip = None::<AnyElement>;
+
         // Prompts that fit on screen, or come to fit after a resize, never emit
         // a scroll event, so check again once this frame has laid out the
         // message editor.
@@ -14830,12 +14846,16 @@ impl Render for ThreadView {
                 |this, version| this.child(self.render_new_version_callout(&version, cx)),
             )
             .children(self.render_token_limit_callout(cx))
-            .children(cx.try_global::<super::ChatBanner>().and_then(|banner| {
-                (!self.is_subagent())
-                    .then(|| banner.0(&self.server_view, &self.thread, cx))
-                    .flatten()
-            }))
+            .children(
+                cx.try_global::<super::ChatBanners>()
+                    .filter(|_| !self.is_subagent())
+                    .into_iter()
+                    .flat_map(|banners| &banners.0)
+                    .filter_map(|banner| banner(&self.server_view, &self.thread, cx))
+                    .collect::<Vec<_>>(),
+            )
             .children(self.render_request_elicitations(cx))
+            .children(voice_strip)
             .child(self.render_message_editor(window, cx))
     }
 }

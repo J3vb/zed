@@ -151,6 +151,8 @@ members = [
     "crates/openai_subscribed",
     "crates/opencode",
     "crates/outline",
+    "crates/orchestrator",
+    "crates/orchestrator_ui",
     "crates/outline_panel",
     "crates/path",
     "crates/paths",
@@ -158,6 +160,7 @@ members = [
     "crates/pc_link",
     "crates/pc_sync",
     "crates/personal_update",
+    "crates/personal_quota",
     "crates/picker",
     "crates/picker_preview",
     "crates/platform_title_bar",
@@ -182,6 +185,7 @@ members = [
     "crates/sandbox",
     "crates/sandbox_linux",
     "crates/sandbox_linux_test",
+    "crates/scheduled_tasks",
     "crates/schema_generator",
     "crates/screen_capture",
     "crates/search",
@@ -209,6 +213,7 @@ members = [
     "crates/tab_switcher",
     "crates/tabular_data_preview",
     "crates/task",
+    "crates/task_chats",
     "crates/tasks_ui",
     "crates/telemetry",
     "crates/telemetry_events",
@@ -424,6 +429,8 @@ open_router = { path = "crates/open_router", features = ["schemars"] }
 openai_subscribed = { path = "crates/openai_subscribed" }
 opencode = { path = "crates/opencode" }
 outline = { path = "crates/outline" }
+orchestrator = { path = "crates/orchestrator" }
+orchestrator_ui = { path = "crates/orchestrator_ui" }
 outline_panel = { path = "crates/outline_panel" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }
@@ -432,6 +439,7 @@ pc_backup = { path = "crates/pc_backup" }
 pc_link = { path = "crates/pc_link" }
 pc_sync = { path = "crates/pc_sync" }
 personal_update = { path = "crates/personal_update" }
+personal_quota = { path = "crates/personal_quota" }
 picker = { path = "crates/picker" }
 picker_preview = { path = "crates/picker_preview" }
 platform_title_bar = { path = "crates/platform_title_bar" }
@@ -455,6 +463,7 @@ rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
+scheduled_tasks = { path = "crates/scheduled_tasks" }
 screen_capture = { path = "crates/screen_capture" }
 second_brain = { path = "crates/second_brain" }
 second_brain_ui = { path = "crates/second_brain_ui" }
@@ -481,6 +490,7 @@ system_specs = { path = "crates/system_specs" }
 tab_switcher = { path = "crates/tab_switcher" }
 tabular_data_preview = { path = "crates/tabular_data_preview"}
 task = { path = "crates/task" }
+task_chats = { path = "crates/task_chats" }
 tasks_ui = { path = "crates/tasks_ui" }
 telemetry = { path = "crates/telemetry" }
 telemetry_events = { path = "crates/telemetry_events" }

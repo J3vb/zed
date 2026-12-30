@@ -18,7 +18,7 @@ use std::{
 use util::ResultExt;
 
 mod echo_canceller;
-use echo_canceller::EchoCanceller;
+pub(crate) use echo_canceller::EchoCanceller;
 mod rodio_ext;
 pub use crate::audio_settings::AudioSettings;
 pub use rodio_ext::RodioExt;

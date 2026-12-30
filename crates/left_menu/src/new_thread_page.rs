@@ -1,50 +1,21 @@
 use agent_client_protocol::v2::schema as acp;
-use agent_ui::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource, CreateThreadOptions};
+use agent_ui::{
+    AgentInitialContent, AgentPanel, AgentThreadSource, CreateThreadOptions, ThreadTarget,
+    VoiceMode,
+};
 use editor::Editor;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window,
     prelude::*,
 };
-use itertools::Itertools as _;
 use language_model::LanguageModelRegistry;
-use project::AgentRegistryStore;
-use ui::{TintColor, prelude::*};
+use ui::{TintColor, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::page::{card, page, section_label};
 
 const PAGE_WIDTH: Rems = rems(44.);
-const LOCAL_PROVIDERS: [&str; 3] = ["llama.cpp", "ollama", "lmstudio"];
-
-#[derive(Clone)]
-struct ThreadTarget {
-    agent: Agent,
-    /// `provider/model-id`, for threads that run on a local model.
-    model: Option<String>,
-    name: SharedString,
-    icon: ThreadTargetIcon,
-}
-
-#[derive(Clone)]
-enum ThreadTargetIcon {
-    Named(IconName),
-    Svg(SharedString),
-}
-
-impl ThreadTarget {
-    fn is_same(&self, other: &Self) -> bool {
-        self.agent == other.agent && self.model == other.model
-    }
-
-    fn icon(&self) -> Icon {
-        match &self.icon {
-            ThreadTargetIcon::Named(name) => Icon::new(*name),
-            ThreadTargetIcon::Svg(path) => Icon::from_external_svg(path.clone()),
-        }
-    }
-}
-
 /// The start page for a new thread: pick an agent, type a message, send.
 pub struct NewThreadPage {
     workspace: WeakEntity<Workspace>,
@@ -82,76 +53,6 @@ impl NewThreadPage {
         workspace.show_page(new_thread_page, window, cx);
     }
 
-    fn agents(workspace: &Workspace, cx: &App) -> Vec<ThreadTarget> {
-        let project = workspace.project().read(cx);
-        let native_agent = ThreadTarget {
-            agent: Agent::NativeAgent,
-            model: None,
-            name: Agent::NativeAgent.label(),
-            icon: ThreadTargetIcon::Named(IconName::ZedAgent),
-        };
-        if project.is_via_collab() {
-            return vec![native_agent];
-        }
-
-        let store = project.agent_server_store().read(cx);
-        let registry = AgentRegistryStore::try_global(cx);
-        let registry = registry.as_ref().map(|registry| registry.read(cx));
-        let external_agents = store
-            .external_agents()
-            .map(|id| {
-                let registry_agent = registry.and_then(|registry| registry.agent(id));
-                let name = store
-                    .agent_display_name(id)
-                    .or_else(|| registry_agent.map(|agent| agent.name().clone()))
-                    .unwrap_or_else(|| id.0.clone());
-                let icon = store
-                    .agent_icon(id)
-                    .or_else(|| registry_agent.and_then(|agent| agent.icon_path().cloned()))
-                    .map_or(
-                        ThreadTargetIcon::Named(IconName::Sparkle),
-                        ThreadTargetIcon::Svg,
-                    );
-                ThreadTarget {
-                    agent: Agent::from(id.clone()),
-                    model: None,
-                    name,
-                    icon,
-                }
-            })
-            .sorted_unstable_by_key(|target| target.name.to_lowercase());
-        std::iter::once(native_agent)
-            .chain(external_agents)
-            .collect()
-    }
-
-    fn local_models(cx: &App) -> Vec<ThreadTarget> {
-        LanguageModelRegistry::read_global(cx)
-            .available_models(cx)
-            .filter(|model| LOCAL_PROVIDERS.contains(&model.provider_id.0.as_ref()))
-            .map(|model| ThreadTarget {
-                agent: Agent::NativeAgent,
-                model: Some(format!("{}/{}", model.provider_id.0, model.id.0)),
-                name: model.name.0.clone(),
-                icon: ThreadTargetIcon::Named(match model.provider_id.0.as_ref() {
-                    "ollama" => IconName::AiOllama,
-                    "lmstudio" => IconName::AiLmStudio,
-                    _ => IconName::AiLlamaCpp,
-                }),
-            })
-            .sorted_unstable_by_key(|target| target.name.to_lowercase())
-            .collect()
-    }
-
-    fn native_target() -> ThreadTarget {
-        ThreadTarget {
-            agent: Agent::NativeAgent,
-            model: None,
-            name: Agent::NativeAgent.label(),
-            icon: ThreadTargetIcon::Named(IconName::ZedAgent),
-        }
-    }
-
     fn selected_target(
         &self,
         workspace: &Workspace,
@@ -169,24 +70,30 @@ impl NewThreadPage {
             .find(|target| Some(&target.agent) == last_used_agent.as_ref())
             .or_else(|| agents.first())
             .cloned()
-            .unwrap_or_else(Self::native_target)
+            .unwrap_or_else(ThreadTarget::zed_agent)
     }
 
     #[cfg(test)]
-    pub(crate) fn select_for_test(&mut self, agent: Agent) {
+    pub(crate) fn select_for_test(&mut self, agent: agent_ui::Agent) {
         self.selected = Some(ThreadTarget {
             name: agent.label(),
             agent,
             model: None,
-            icon: ThreadTargetIcon::Named(IconName::Sparkle),
+            icon: agent_ui::ThreadTargetIcon::Named(IconName::Sparkle),
         });
     }
 
-    fn start_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// With a voice mode the thread opens without sending, and starts listening.
+    fn start_thread(
+        &mut self,
+        voice: Option<VoiceMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = self.composer.read(cx).text(cx).trim().to_string();
         self.workspace
             .update(cx, |workspace, cx| {
-                let agents = Self::agents(workspace, cx);
+                let agents = ThreadTarget::agents(workspace, cx);
                 let target = self.selected_target(workspace, &agents, cx);
                 let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
                     return;
@@ -199,7 +106,7 @@ impl NewThreadPage {
                         blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(text))],
                         // The model is applied once the thread has connected. Sending
                         // before that would send the message to the default model.
-                        auto_submit: target.model.is_none(),
+                        auto_submit: target.model.is_none() && voice.is_none(),
                     }
                 });
                 panel.update(cx, |panel, cx| {
@@ -224,6 +131,9 @@ impl NewThreadPage {
                         window,
                         cx,
                     );
+                    if let Some(mode) = voice {
+                        panel.talk_in_thread(thread_id, mode, window, cx);
+                    }
                 });
                 workspace.focus_panel::<AgentPanel>(window, cx);
             })
@@ -288,9 +198,9 @@ impl Render for NewThreadPage {
             .visible_worktrees(cx)
             .next()
             .map(|worktree| worktree.read(cx).root_name_str().to_string());
-        let agents = Self::agents(workspace, cx);
+        let agents = ThreadTarget::agents(workspace, cx);
         let selected = self.selected_target(workspace, &agents, cx);
-        let local_models = Self::local_models(cx);
+        let local_models = ThreadTarget::local_models(cx);
         let has_project = project_name.is_some();
         let title = match &project_name {
             Some(name) => format!("What do you want to do in {name}?"),
@@ -301,6 +211,26 @@ impl Render for NewThreadPage {
         } else {
             "Start"
         };
+
+        let voice_buttons = [
+            ("dictate", IconName::Mic, "Dictate", VoiceMode::Dictation),
+            (
+                "voice-chat",
+                IconName::VoiceChat,
+                "Voice Chat",
+                VoiceMode::Conversation,
+            ),
+        ]
+        .map(|(id, icon, tooltip, mode)| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .disabled(!has_project)
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_thread(Some(mode), window, cx);
+                }))
+        });
 
         let colors = cx.theme().colors();
         let composer = v_flex()
@@ -313,7 +243,7 @@ impl Render for NewThreadPage {
             .bg(colors.editor_background)
             .key_context("menu")
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                this.start_thread(window, cx);
+                this.start_thread(None, window, cx);
             }))
             .child(self.composer.clone())
             .child(
@@ -326,12 +256,14 @@ impl Render for NewThreadPage {
                             .child(section_label(selected.name.clone())),
                     )
                     .child(
-                        Button::new("start-thread", send_label)
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .disabled(!has_project)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_thread(window, cx);
-                            })),
+                        h_flex().gap_1().children(voice_buttons).child(
+                            Button::new("start-thread", send_label)
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .disabled(!has_project)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_thread(None, window, cx);
+                                })),
+                        ),
                     ),
             );
 

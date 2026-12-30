@@ -772,6 +772,8 @@ fn main() {
         pc_link::init(cx);
         pc_sync::init(cx);
         my_pcs_ui::init(cx);
+        orchestrator_ui::init(cx);
+        scheduled_tasks::init(cx);
         left_menu::init(cx);
         pc_backup::init(cx);
         keymap_editor::init(cx);

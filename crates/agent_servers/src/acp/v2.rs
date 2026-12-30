@@ -200,6 +200,7 @@ pub struct AcpV2Connection {
     initialize_request: acp::InitializeRequest,
     initialize_response: acp::InitializeResponse,
     auth_status: Option<Rc<ConnectionAuthStatus>>,
+    quota: personal_quota::Quota,
     agent_server_store: WeakEntity<AgentServerStore>,
     request_elicitations: Entity<ElicitationStore>,
     debug_log: AcpDebugLog,
@@ -228,6 +229,14 @@ struct StdioStartup {
 }
 
 impl AcpV2Connection {
+    pub fn quota(&self, now: i64) -> personal_quota::Snapshot {
+        self.quota.snapshot(now)
+    }
+
+    pub async fn refresh_quota(&self) {
+        self.quota.refresh_v2(&self.connection).await;
+    }
+
     pub async fn stdio(
         agent_id: AgentId,
         project: Entity<Project>,
@@ -344,8 +353,10 @@ impl AcpV2Connection {
         let pending_session_updates = Rc::new(RefCell::new(PendingSessionUpdates::default()));
         let active_sessions = Rc::new(RefCell::new(super::ActiveSessions::default()));
         let auth_status = ConnectionAuthStatus::new();
+        let quota = personal_quota::Quota::default();
         let context = ClientContext {
             auth_status: Rc::downgrade(&auth_status),
+            quota: quota.clone(),
             sessions: sessions.clone(),
             active_sessions: active_sessions.clone(),
             pending_session_updates: Some(pending_session_updates.clone()),
@@ -460,8 +471,10 @@ impl AcpV2Connection {
             .as_ref()
             .is_some_and(|auth| auth.status.is_some())
             .then_some(auth_status);
+        quota.initialize(&id.0, initialize_response.capabilities.quota.is_some());
         let result = Self {
             id,
+            quota,
             connection,
             initialize_request,
             initialize_response,
@@ -7821,6 +7834,14 @@ done
         }
     }
 
+    async fn assert_disconnect_cleanup(client: &AcpV2Connection, cx: &TestAppContext) {
+        bounded(client.connection.incoming_closed(), cx).await;
+        // A barrier sent after EOF races with the runtime closing its dispatch queue.
+        cx.run_until_parked();
+        assert!(client.quota.is_disconnected());
+        assert!(client.dispatch_tx.is_closed());
+    }
+
     impl Harness {
         async fn new(response: acp::InitializeResponse, cx: &mut TestAppContext) -> Result<Self> {
             let (client_transport, agent_transport) = agent_client_protocol::Channel::duplex();
@@ -8197,10 +8218,7 @@ done
                 .downcast_ref::<agent_client_protocol::Error>()
                 .is_some()
         );
-        bounded(harness.client.connection.incoming_closed(), cx).await;
-        bounded(drain_foreground_queue(&harness.client.dispatch_tx), cx)
-            .await
-            .expect("disconnect cleanup");
+        assert_disconnect_cleanup(&harness.client, cx).await;
         assert!(bounded(second_input, cx).await.is_err());
         store.read_with(cx, |store, _| {
             assert!(
@@ -8423,10 +8441,7 @@ done
         drop(harness.agent);
         let result = bounded(second, cx).await;
         assert!(result.is_err());
-        bounded(harness.client.connection.incoming_closed(), cx).await;
-        bounded(drain_foreground_queue(&harness.client.dispatch_tx), cx)
-            .await
-            .expect("foreground cleanup barrier");
+        assert_disconnect_cleanup(&harness.client, cx).await;
         assert_eq!(
             bounded(unrelated, cx).await.action,
             acp::ElicitationAction::Cancel

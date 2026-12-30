@@ -1229,6 +1229,8 @@ pub struct AgentPanel {
     workspace_id: Option<WorkspaceId>,
     user_store: Entity<UserStore>,
     project: Entity<Project>,
+    /// Something around the panel shows its own header.
+    toolbar_hidden: bool,
     fs: Arc<dyn Fs>,
     language_registry: Arc<LanguageRegistry>,
     thread_store: Entity<ThreadStore>,
@@ -1646,6 +1648,7 @@ impl AgentPanel {
         .detach();
 
         let panel = Self {
+            toolbar_hidden: false,
             workspace_id,
             base_view,
             last_created_entry_kind: AgentPanelEntryKind::Thread,
@@ -4178,6 +4181,17 @@ impl AgentPanel {
         } else {
             cx.propagate();
         }
+    }
+
+    pub fn set_toolbar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.toolbar_hidden != hidden {
+            self.toolbar_hidden = hidden;
+            cx.notify();
+        }
+    }
+
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
     }
 
     /// Opens a saved thread without showing it.
@@ -6918,7 +6932,9 @@ impl Render for AgentPanel {
                     })
                 }
             }))
-            .child(self.render_toolbar(window, cx))
+            .when(!self.toolbar_hidden, |this| {
+                this.child(self.render_toolbar(window, cx))
+            })
             .children(self.render_new_user_onboarding(window, cx))
             .map(|parent| match self.visible_surface() {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {
@@ -15185,6 +15201,135 @@ mod tests {
                 "selected_agent should be restored to the original after an agent override"
             );
         });
+    }
+
+    #[cfg(feature = "audio")]
+    #[gpui::test]
+    async fn test_voice_task_works_in_the_background(cx: &mut TestAppContext) {
+        use crate::voice_tasks::{TaskPlan, TaskProject, VoiceTaskState, VoiceTasks};
+
+        let (panel, mut cx) = setup_visible_panel(cx).await;
+        let workspace = panel.read_with(&cx, |panel, _| panel.workspace.clone());
+        let tasks = cx.update(|_, cx| VoiceTasks::global(cx));
+        let states = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let states = states.clone();
+            cx.subscribe(&tasks, move |tasks, changed, cx| {
+                let task = tasks.read(cx).task(changed.0);
+                states
+                    .borrow_mut()
+                    .push(task.map(|task| task.state.clone()));
+            })
+        });
+        let start = |cx: &mut VisualTestContext| {
+            let workspace = workspace.clone();
+            tasks.update_in(cx, |tasks, window, cx| {
+                let key = workspace
+                    .upgrade()
+                    .expect("workspace")
+                    .read(cx)
+                    .project_group_key(cx);
+                let plan = TaskPlan {
+                    prompt: "Update the README.".into(),
+                    project: TaskProject {
+                        name: "project".into(),
+                        paths: key.path_list().clone(),
+                        key,
+                        workspace: Some(workspace),
+                    },
+                    target: crate::ThreadTarget {
+                        agent: Agent::Stub,
+                        ..crate::ThreadTarget::zed_agent()
+                    },
+                };
+                tasks.start(plan, window, cx)
+            })
+        };
+        let shown = panel.read_with(&cx, |panel, cx| panel.active_thread_id(cx));
+        let first = start(&mut cx);
+        cx.run_until_parked();
+        let ready = VoiceTaskState::ReadyForReview { changed_files: 0 };
+        assert_eq!(
+            *states.borrow(),
+            [Some(VoiceTaskState::Working), Some(ready)]
+        );
+        let thread_id = panel.read_with(&cx, |panel, cx| {
+            assert_eq!(panel.active_thread_id(cx), shown);
+            let (id, view) = panel.retained_threads.iter().next().expect("a thread");
+            let thread = view.read(cx).root_thread(cx).expect("connected");
+            assert!(
+                thread
+                    .read(cx)
+                    .to_markdown(cx)
+                    .contains("Update the README.")
+            );
+            *id
+        });
+        let line = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::voice_task_line(thread_id, cx).map(|(label, _)| label))
+        };
+        assert_eq!(line(&mut cx).as_deref(), Some("Ready for review"));
+
+        tasks.update_in(&mut cx, |tasks, window, cx| tasks.open(first, window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            panel.read_with(&cx, |panel, cx| panel.active_thread_id(cx)),
+            Some(thread_id)
+        );
+        assert_eq!(line(&mut cx), None);
+    }
+
+    #[cfg(feature = "audio")]
+    #[gpui::test]
+    async fn test_spoken_task_is_asked_first(cx: &mut TestAppContext) {
+        use voice_chat::VoiceMode;
+
+        let (panel, mut cx) = setup_visible_panel(cx).await;
+        crate::test_support::open_thread_with_connection(
+            &panel,
+            StubAgentConnection::new(),
+            &mut cx,
+        );
+        let view = panel
+            .read_with(&cx, |panel, cx| panel.active_thread_view(cx))
+            .expect("a chat");
+        let say = |text: &str, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                view.receive_spoken_message(text, VoiceMode::Conversation, false, window, cx)
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.message_editor.read(cx).text(cx), "");
+                assert_eq!(view.thread.read(cx).to_markdown(cx), "");
+                view.asked_task()
+            })
+        };
+
+        assert_eq!(
+            say("Start een taak om de README bij te werken.", &mut cx),
+            Some(("De README bij te werken".into(), Some("project".into())))
+        );
+        assert_eq!(
+            say("Hoe is het weer?", &mut cx),
+            Some(("De README bij te werken".into(), Some("project".into())))
+        );
+        assert_eq!(say("Nee, laat maar.", &mut cx), None);
+
+        assert_eq!(
+            say("Start een taak in een ander project.", &mut cx),
+            Some((String::new(), None))
+        );
+        assert_eq!(
+            say("Werk de README bij.", &mut cx),
+            Some(("Werk de README bij.".into(), None))
+        );
+        assert_eq!(
+            say("Project", &mut cx),
+            Some(("Werk de README bij.".into(), Some("project".into())))
+        );
+        assert_eq!(say("Ja, doe maar.", &mut cx), None);
+        let tasks = cx.update(|_, cx| crate::voice_tasks::VoiceTasks::global(cx));
+        tasks.read_with(&cx, |tasks, _| assert!(tasks.task(0).is_some()));
     }
 
     async fn open_draft(

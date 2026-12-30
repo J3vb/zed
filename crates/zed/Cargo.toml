@@ -129,6 +129,7 @@ hang_telemetry.workspace = true
 image = { workspace = true, optional = true }
 itertools.workspace = true
 my_pcs_ui.workspace = true
+orchestrator_ui.workspace = true
 pc_backup.workspace = true
 pc_link.workspace = true
 pc_sync.workspace = true
@@ -189,6 +190,7 @@ reqwest = { workspace = true, features = ["multipart"] }
 reqwest_client.workspace = true
 rope.workspace = true
 sandbox.workspace = true
+scheduled_tasks.workspace = true
 search.workspace = true
 serde.workspace = true
 serde_json.workspace = true

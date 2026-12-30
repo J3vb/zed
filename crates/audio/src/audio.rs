@@ -11,7 +11,9 @@ mod voice;
 pub use audio_pipeline::Audio;
 pub use audio_pipeline::{AudioDeviceInfo, AvailableAudioDevices};
 pub use audio_pipeline::{ensure_devices_initialized, resolve_device};
-pub use voice::{VOICE_INPUT_SAMPLE_RATE, VoiceDevices, VoicePlayer};
+pub use voice::{
+    MicrophoneError, VOICE_INPUT_SAMPLE_RATE, VoiceMicrophone, VoicePlayer, VoiceSpeaker, loudness,
+};
 // TODO(audio) replace with input test functionality in the audio crate
 pub use audio_pipeline::RodioExt;
 pub use audio_pipeline::init;

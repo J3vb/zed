@@ -205,6 +205,7 @@ mod tests {
         let weak_store = store.downgrade();
         let context = ClientContext {
             auth_status: Default::default(),
+            quota: Default::default(),
             sessions: Rc::new(RefCell::new(HashMap::default())),
             active_sessions: Default::default(),
             session_list: Rc::new(RefCell::new(None)),
