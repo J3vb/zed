@@ -29,11 +29,14 @@ pub mod terminal_thread_metadata_store;
 pub mod test_support;
 mod thread_import;
 pub mod thread_metadata_store;
+mod thread_target;
 pub mod thread_worktree_archive;
 
 pub mod threads_archive_view;
 mod ui;
 mod unicode_confusables;
+#[cfg(feature = "audio")]
+mod voice_tasks;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -94,8 +97,11 @@ pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,
 };
+pub use thread_target::{ThreadTarget, ThreadTargetIcon};
 #[cfg(feature = "audio")]
 pub use voice_chat::VoiceMode;
+#[cfg(feature = "audio")]
+pub use voice_tasks::{VoiceTasks, voice_task_line};
 pub use zed_actions::agent::CycleFavoriteModels;
 pub use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, SwitchWorktree};
 

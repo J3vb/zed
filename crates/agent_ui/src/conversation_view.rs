@@ -758,6 +758,20 @@ fn permission_option_for_action(
 
 pub struct StateChange;
 
+/// How far the work in a thread is.
+#[cfg(feature = "audio")]
+pub(crate) enum ThreadProgress {
+    Loading,
+    SignIn,
+    Failed(SharedString),
+    NeedsInput(SharedString),
+    Working,
+    Idle {
+        has_answer: bool,
+        changed_files: usize,
+    },
+}
+
 impl EventEmitter<StateChange> for ConversationView {}
 
 fn resolve_outcome_from_selection(
@@ -1472,6 +1486,40 @@ impl ConversationView {
             cx,
         );
         self.set_server_state(state, cx);
+    }
+
+    #[cfg(feature = "audio")]
+    pub(crate) fn progress(&self, cx: &App) -> ThreadProgress {
+        let connected = match &self.server_state {
+            ServerState::Loading { .. } => return ThreadProgress::Loading,
+            ServerState::LoadError { error } => {
+                return ThreadProgress::Failed(error.to_string().into());
+            }
+            ServerState::Connected(connected) => connected,
+        };
+        if !connected.auth_state.is_ok() {
+            return ThreadProgress::SignIn;
+        }
+        let Some(view) = self.root_thread_view() else {
+            return ThreadProgress::Loading;
+        };
+        let view = view.read(cx);
+        let thread = view.thread.read(cx);
+        if thread.is_waiting_for_confirmation() {
+            ThreadProgress::NeedsInput(view.current_work(cx).unwrap_or_default())
+        } else if thread.status() != ThreadStatus::Idle {
+            ThreadProgress::Working
+        } else if thread.had_error() || view.thread_error.is_some() {
+            ThreadProgress::Failed("Open it to see what went wrong.".into())
+        } else {
+            ThreadProgress::Idle {
+                has_answer: thread
+                    .entries()
+                    .iter()
+                    .any(|entry| !matches!(entry, AgentThreadEntry::UserMessage(_))),
+                changed_files: thread.action_log().read(cx).changed_buffers(cx).count(),
+            }
+        }
     }
 
     pub fn is_generating(&self, cx: &App) -> bool {
@@ -17648,6 +17696,7 @@ pub(crate) mod tests {
     #[gpui::test]
     async fn test_spoken_message_joins_typed_text_and_interrupts(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(language_model::LanguageModelRegistry::test);
 
         let connection = StubAgentConnection::new();
         let (conversation_view, cx) =
