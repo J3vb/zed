@@ -6574,6 +6574,9 @@ impl Sidebar {
             format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
         };
 
+        let (timestamp, timestamp_color) = my_pcs_ui::thread_line(&thread.metadata, &timestamp, cx)
+            .unwrap_or((timestamp, Color::Muted));
+
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
             cx.flag_value::<AgentThreadWorktreeLabelFlag>(),
@@ -6602,6 +6605,7 @@ impl Sidebar {
             })
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .timestamp_color(timestamp_color)
             .highlight_positions(thread.highlight_positions.to_vec())
             .title_generating(title_generating)
             .notified(has_notification)

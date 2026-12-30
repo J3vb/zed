@@ -770,6 +770,7 @@ fn main() {
         onboarding::init(cx);
         settings_ui::init(cx);
         pc_link::init(cx);
+        pc_sync::init(cx);
         my_pcs_ui::init(cx);
         left_menu::init(cx);
         keymap_editor::init(cx);

@@ -1335,6 +1335,80 @@ impl ConversationView {
         }
     }
 
+    pub fn is_generating(&self, cx: &App) -> bool {
+        self.root_thread(cx)
+            .is_some_and(|thread| thread.read(cx).status() != ThreadStatus::Idle)
+    }
+
+    /// Closes the chat, lets `replace` put a newer version from another PC in
+    /// its place and opens it again. Text that was not sent yet stays.
+    pub fn replace_content(
+        &mut self,
+        replace: impl FnOnce(&mut App) -> Task<Result<()>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if matches!(self.server_state, ServerState::Loading { .. }) || self.is_generating(cx) {
+            return Task::ready(Err(anyhow!("this chat is busy")));
+        }
+        let mut closing = Task::ready(());
+        let mut old_thread = None;
+        if let Some(view) = self.root_thread_view() {
+            old_thread = Some(view.read(cx).thread.downgrade());
+            self.recovery = Some(view.read(cx).unsent_input(cx));
+            if let Some(native) = self.as_native_connection(cx)
+                && let Some(session_id) = self.root_session_id.clone()
+            {
+                closing = native
+                    .0
+                    .update(cx, |agent, cx| agent.discard_session(&session_id, cx));
+            }
+            drop(view);
+            let loading_view = cx.new(|_| LoadingView {
+                _load_task: Task::ready(()),
+            });
+            self.set_server_state(
+                ServerState::Loading {
+                    _loading: loading_view,
+                    connection: None,
+                    _request_elicitation_subscription: None,
+                },
+                cx,
+            );
+        }
+        let (finished, result) = futures::channel::oneshot::channel();
+        cx.spawn_in(window, async move |this, cx| {
+            closing.await;
+            // Agents only read a chat again after the old one is let go, and the
+            // last frame on the screen still holds on to it.
+            let mut is_closed = false;
+            for _ in 0..100 {
+                is_closed = old_thread
+                    .as_ref()
+                    .is_none_or(|thread| !thread.is_upgradable());
+                if is_closed {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let replaced = if is_closed {
+                match cx.update(|_, cx| replace(cx)) {
+                    Ok(replacing) => replacing.await,
+                    Err(error) => Err(error),
+                }
+            } else {
+                Err(anyhow!("this chat did not close"))
+            };
+            this.update_in(cx, |this, window, cx| this.reset(window, cx))
+                .log_err();
+            finished.send(replaced).ok();
+        })
+        .detach();
+        cx.background_spawn(async move { result.await? })
+    }
+
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (resume_session_id, work_dirs, title) = self
             .root_thread_view()

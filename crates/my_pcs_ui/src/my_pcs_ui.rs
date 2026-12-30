@@ -2,9 +2,14 @@
 
 mod parts;
 
+use agent_ui::thread_metadata_store::ThreadMetadata;
 use futures::StreamExt as _;
-use gpui::{AnyElement, App, Entity, ScrollHandle, SharedString, Task, Window, prelude::*};
+use gpui::{
+    AnyElement, App, Entity, PathPromptOptions, ScrollHandle, SharedString, Task, TaskExt as _,
+    Window, prelude::*,
+};
 use pc_link::{FoundPc, Pairing, PairingCode, PcKind, PcLink, PcLinkEvent, Status};
+use pc_sync::{PcSync, ProjectState, SyncStatus};
 use ui::{Callout, Severity, Switch, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::MultiWorkspace;
@@ -21,6 +26,9 @@ pub fn init(cx: &mut App) {
         return;
     };
     cx.observe(&link, |_, cx| cx.refresh_windows()).detach();
+    if let Some(sync) = PcSync::global(cx) {
+        cx.observe(&sync, |_, cx| cx.refresh_windows()).detach();
+    }
     cx.subscribe(&link, |link, event, cx| {
         // Only pop up for the first PC, so nobody else in the network can keep
         // opening windows here.
@@ -73,13 +81,21 @@ pub fn title_bar_button(cx: &App) -> Option<impl IntoElement> {
                 PcKind::Laptop => IconName::LaptopCheck,
                 PcKind::Desktop => IconName::ScreenCheck,
             };
-            (icon, Color::Success, "connected", "Home network, encrypted")
+            let meta = match sync_status(cx) {
+                SyncStatus::Syncing { left: 1 } => "1 thing to sync".into(),
+                SyncStatus::Syncing { left } => format!("{left} things to sync").into(),
+                SyncStatus::Problems => "Some things did not sync. Click to see them".into(),
+                SyncStatus::Waiting | SyncStatus::UpToDate => {
+                    SharedString::from("Everything synced. Home network, encrypted")
+                }
+            };
+            (icon, Color::Success, "connected", meta)
         }
         Status::DifferentVersions { .. } => (
             icon(other),
             Color::Warning,
             "connected",
-            "Waiting for the update",
+            "Waiting for the update".into(),
         ),
         status => {
             let (icon, color) = match other {
@@ -91,7 +107,12 @@ pub fn title_bar_button(cx: &App) -> Option<impl IntoElement> {
             } else {
                 "not found"
             };
-            (icon, color, state, "Connects by itself when it is on")
+            let meta = match PcSync::global(cx).map_or(0, |sync| sync.read(cx).chats_to_sync()) {
+                0 => "Connects by itself when it is on".into(),
+                1 => "1 chat to sync when it is on".into(),
+                count => format!("{count} chats to sync when it is on").into(),
+            };
+            (icon, color, state, meta)
         }
     };
     let title = SharedString::from(format!("{} {state}", other.label()));
@@ -99,9 +120,30 @@ pub fn title_bar_button(cx: &App) -> Option<impl IntoElement> {
         IconButton::new("other-pc", icon)
             .icon_size(IconSize::Medium)
             .icon_color(color)
-            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta, cx))
+            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx))
             .on_click(|_, window, cx| window.dispatch_action(open_action(), cx)),
     )
+}
+
+fn sync_status(cx: &App) -> SyncStatus {
+    PcSync::global(cx).map_or(SyncStatus::Waiting, |sync| sync.read(cx).status(cx))
+}
+
+/// Where a chat runs, for in the list of chats. `None` without another PC.
+pub fn thread_line(chat: &ThreadMetadata, time: &str, cx: &App) -> Option<(SharedString, Color)> {
+    let sync = PcSync::global(cx)?.read(cx);
+    let link = PcLink::global(cx)?.read(cx);
+    link.paired_pc()?;
+    let place = sync
+        .place(chat.agent_id.as_ref(), chat.session_id.as_ref()?)?
+        .label();
+    let is_synced = sync.is_synced(chat.agent_id.as_ref(), chat.session_id.as_ref()?);
+    // While they are connected it only takes a few seconds.
+    Some(if is_synced || link.status().is_connected() {
+        (format!("{place}, {time}").into(), Color::Muted)
+    } else {
+        (format!("{place}, not synced yet").into(), Color::Warning)
+    })
 }
 
 pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -401,6 +443,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
                     })),
             )
             .child(line(cx))
+            .child(sync_row(other.kind, status, cx))
             .child(status_row(
                 IconName::Lock,
                 Color::Muted,
@@ -412,7 +455,117 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             } else {
                 "Starts with Zed. Finds the laptop by itself."
             }))
+            .child(note("Code goes through Git: push here, pull there."))
             .into_any_element(),
     );
+    content.extend(problems_card(cx));
+    content.extend(projects_card(cx));
     content
+}
+
+fn sync_row(other: PcKind, link_status: Status, cx: &App) -> Div {
+    let sync_status = sync_status(cx);
+    let (icon, color) = match (&sync_status, link_status) {
+        (SyncStatus::UpToDate, _) => (IconName::Check, Color::Success),
+        (SyncStatus::Syncing { .. }, _) => (IconName::ArrowCircle, Color::Muted),
+        _ => (IconName::Clock, Color::Warning),
+    };
+    let text = match (sync_status, link_status) {
+        (SyncStatus::UpToDate, _) => "Up to date".into(),
+        (SyncStatus::Syncing { left }, _) => format!("Syncing, {left} to go"),
+        (SyncStatus::Problems, _) => "Not everything came over".into(),
+        (SyncStatus::Waiting, Status::DifferentVersions { .. }) => "Waiting for the update".into(),
+        (SyncStatus::Waiting, _) => format!("Waiting for the {}", other.lowercase()),
+    };
+    status_row(icon, color, "Projects and threads", text)
+}
+
+fn problems_card(cx: &App) -> Option<AnyElement> {
+    let problems = PcSync::global(cx)?.read(cx).problems(cx);
+    if problems.is_empty() {
+        return None;
+    }
+    Some(
+        card(cx)
+            .child(title_and_note(
+                "Did not come over",
+                "Zed tries again the next time that the PCs connect.",
+            ))
+            .children(problems.into_iter().map(|problem| {
+                status_row(
+                    IconName::Warning,
+                    Color::Warning,
+                    problem.name,
+                    problem.reason,
+                )
+            }))
+            .into_any_element(),
+    )
+}
+
+fn projects_card(cx: &App) -> Option<AnyElement> {
+    let sync = PcSync::global(cx)?;
+    let folder = sync.read(cx).projects_folder();
+    let projects = sync.read(cx).projects();
+    let change = side_button("change-projects-folder", "Change").on_click(move |_, window, cx| {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        let sync = sync.clone();
+        window
+            .spawn(cx, async move |cx| {
+                if let Some(folder) = chosen.await??.and_then(|paths| paths.into_iter().next()) {
+                    sync.update(cx, |sync, cx| sync.set_projects_folder(folder, cx));
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_log_err(cx);
+    });
+    Some(
+        card(cx)
+            .child(title_and_note(
+                "Your projects",
+                "The same project is one item in your list, with the threads of both PCs. Files \
+                 and branches stay as they are on each PC.",
+            ))
+            .when(!projects.is_empty(), |this| {
+                this.child(inset(cx).children(projects.into_iter().map(|project| {
+                    let (text, color) = match project.state {
+                        ProjectState::Shared => {
+                            ("Threads sync, code goes through Git", Color::Muted)
+                        }
+                        ProjectState::Getting => ("Getting it from Git", Color::Muted),
+                        ProjectState::NoGitAddress => (
+                            "No Git remote yet. Threads sync, files do not.",
+                            Color::Warning,
+                        ),
+                    };
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            div()
+                                .w(rems(10.))
+                                .child(Label::new(project.name).truncate()),
+                        )
+                        .child(div().flex_1().min_w_0().child(note(text).color(color)))
+                })))
+            })
+            .child(
+                h_flex()
+                    .child(title_and_note(
+                        "Folder for projects from the other PC",
+                        folder.display().to_string(),
+                    ))
+                    .child(change),
+            )
+            .into_any_element(),
+    )
 }
