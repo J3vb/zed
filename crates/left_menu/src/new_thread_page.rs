@@ -1,5 +1,7 @@
 use agent_client_protocol::v2::schema as acp;
-use agent_ui::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource, CreateThreadOptions};
+use agent_ui::{
+    Agent, AgentInitialContent, AgentPanel, AgentThreadSource, CreateThreadOptions, VoiceMode,
+};
 use editor::Editor;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window,
@@ -8,7 +10,7 @@ use gpui::{
 use itertools::Itertools as _;
 use language_model::LanguageModelRegistry;
 use project::AgentRegistryStore;
-use ui::{TintColor, prelude::*};
+use ui::{TintColor, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -182,7 +184,13 @@ impl NewThreadPage {
         });
     }
 
-    fn start_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// With a voice mode the thread opens without sending, and starts listening.
+    fn start_thread(
+        &mut self,
+        voice: Option<VoiceMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = self.composer.read(cx).text(cx).trim().to_string();
         self.workspace
             .update(cx, |workspace, cx| {
@@ -199,7 +207,7 @@ impl NewThreadPage {
                         blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(text))],
                         // The model is applied once the thread has connected. Sending
                         // before that would send the message to the default model.
-                        auto_submit: target.model.is_none(),
+                        auto_submit: target.model.is_none() && voice.is_none(),
                     }
                 });
                 panel.update(cx, |panel, cx| {
@@ -224,6 +232,9 @@ impl NewThreadPage {
                         window,
                         cx,
                     );
+                    if let Some(mode) = voice {
+                        panel.talk_in_thread(thread_id, mode, window, cx);
+                    }
                 });
                 workspace.focus_panel::<AgentPanel>(window, cx);
             })
@@ -302,6 +313,26 @@ impl Render for NewThreadPage {
             "Start"
         };
 
+        let voice_buttons = [
+            ("dictate", IconName::Mic, "Dictate", VoiceMode::Dictation),
+            (
+                "voice-chat",
+                IconName::VoiceChat,
+                "Voice Chat",
+                VoiceMode::Conversation,
+            ),
+        ]
+        .map(|(id, icon, tooltip, mode)| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .disabled(!has_project)
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_thread(Some(mode), window, cx);
+                }))
+        });
+
         let colors = cx.theme().colors();
         let composer = v_flex()
             .w_full()
@@ -313,7 +344,7 @@ impl Render for NewThreadPage {
             .bg(colors.editor_background)
             .key_context("menu")
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                this.start_thread(window, cx);
+                this.start_thread(None, window, cx);
             }))
             .child(self.composer.clone())
             .child(
@@ -326,12 +357,14 @@ impl Render for NewThreadPage {
                             .child(section_label(selected.name.clone())),
                     )
                     .child(
-                        Button::new("start-thread", send_label)
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .disabled(!has_project)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_thread(window, cx);
-                            })),
+                        h_flex().gap_1().children(voice_buttons).child(
+                            Button::new("start-thread", send_label)
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .disabled(!has_project)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_thread(None, window, cx);
+                                })),
+                        ),
                     ),
             );
 

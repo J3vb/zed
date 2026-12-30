@@ -17569,6 +17569,7 @@ dependencies = [
  "ui_input",
  "url",
  "util",
+ "voice_chat",
  "workspace",
  "zed_actions",
  "zed_credentials_provider",
