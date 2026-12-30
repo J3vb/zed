@@ -244,6 +244,15 @@ impl Task {
         matches!(self.state, State::Working { .. })
     }
 
+    /// Also when it waits for an answer in the middle of its work.
+    pub fn is_going(&self) -> bool {
+        matches!(
+            self.state,
+            State::Working { .. }
+                | State::NeedsInput(Problem::Permission(_) | Problem::Question(_))
+        )
+    }
+
     pub(crate) fn uses_slot(&self) -> bool {
         self.is_working() && self.model.as_ref().is_some_and(Model::is_local)
     }

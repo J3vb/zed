@@ -331,7 +331,7 @@ pub fn project_badge(project: &PathList, cx: &App) -> Option<AnyElement> {
 }
 
 /// Asks what to do with files that the other PC can not see, when Zed closes.
-fn confirm_closing(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Option<Task<bool>> {
+pub fn confirm_closing(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Option<Task<bool>> {
     let sync = PcSync::global(cx)?;
     sync.read(cx).this_pc(cx)?;
     Some(cx.spawn(async move |cx| {

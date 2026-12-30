@@ -39,6 +39,24 @@ pub(crate) fn open(
         open::open_chat(&chat, workspace, window, cx);
         return;
     }
+    // Without a message in it, the chat is only known by its panel.
+    let new = orchestrator.read(cx).new_coordinators.get(project).cloned();
+    if let Some((thread_id, panel)) = new
+        && let Some(panel) = panel.upgrade()
+        && panel
+            .read(cx)
+            .conversation_view_for_id(&thread_id, cx)
+            .is_some()
+        && let Some(folder) = &folder
+    {
+        let opening = open::open_folder(PathList::new(std::slice::from_ref(folder)), window, cx);
+        window
+            .spawn(cx, async move |cx| {
+                show(&opening.await?, &panel, thread_id, cx)
+            })
+            .detach_and_notify_err(workspace, window, cx);
+        return;
+    }
     let Some(folder) = folder else {
         return;
     };
@@ -49,25 +67,37 @@ pub(crate) fn open(
             let workspace = opening.await?;
             let (chat, thread_id, panel) = make(&project, &workspace, &orchestrator, cx).await?;
             orchestrator.update(cx, |orchestrator, cx| {
+                orchestrator
+                    .new_coordinators
+                    .insert(project.clone(), (thread_id, panel.downgrade()));
                 orchestrator.set_coordinator(&project, chat, cx)
             })?;
-            workspace.update_in(cx, |workspace, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.load_agent_thread(
-                        agent_ui::Agent::NativeAgent,
-                        thread_id,
-                        None,
-                        Some(TITLE.into()),
-                        true,
-                        AgentThreadSource::AgentPanel,
-                        window,
-                        cx,
-                    );
-                });
-                workspace.focus_panel::<AgentPanel>(window, cx);
-            })
+            show(&workspace, &panel, thread_id, cx)
         })
         .detach_and_notify_err(workspace, window, cx);
+}
+
+fn show(
+    workspace: &Entity<Workspace>,
+    panel: &Entity<AgentPanel>,
+    thread_id: agent_ui::ThreadId,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<()> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.load_agent_thread(
+                agent_ui::Agent::NativeAgent,
+                thread_id,
+                None,
+                Some(TITLE.into()),
+                true,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            );
+        });
+        workspace.focus_panel::<AgentPanel>(window, cx);
+    })
 }
 
 async fn make(
@@ -113,6 +143,7 @@ async fn make(
             .as_native_thread(cx)
             .context("the chat did not open")?;
         native.update(cx, |native, cx| {
+            native.set_title(TITLE.into(), cx);
             let profile = AgentProfileId(PROFILE.into());
             // The coordinator only reads: the tasks change files.
             if AgentSettings::get_global(cx)
@@ -189,7 +220,8 @@ files, what to leave alone, and how to check the result.
 - After starting tasks, say in one or two sentences what you started, and stop. Do not wait or \
 check again and again: you get a message when they are ready.
 - When you hear how tasks went, tell the person in one or two sentences what is ready and what \
-needs them. Their list already shows the details.
+needs them. Their list already shows the details. Use `read_task` first when what a task found out \
+is the answer to their question.
 - The person approves changes in the review of a task. Use `approve_task` and `push_changes` only \
 when the person asks for it here.
 - Use the language of the person, and plain words.";
@@ -204,12 +236,12 @@ impl Orchestrator {
 pub(crate) fn tell(
     orchestrator: &mut Orchestrator,
     report: Report,
+    pc: PcKind,
     cx: &mut Context<Orchestrator>,
 ) {
     let Some(chat) = orchestrator.coordinator(&report.project).cloned() else {
         return;
     };
-    let pc = orchestrator.this_pc(cx);
     let message = news(&report.tasks, pc);
     let project = report.project;
     let sending = cx.spawn(async move |this, cx| {
@@ -259,7 +291,7 @@ async fn send(
 fn news(tasks: &[Work], pc: PcKind) -> String {
     let mut text = String::from("News about your tasks:\n");
     for task in tasks {
-        text.push_str(&format!("- {}\n", describe(task, pc)));
+        text.push_str(&format!("- {}: {}\n", task.title, state_of(task, pc)));
     }
     text.push_str("\nTell me in one or two sentences what is ready and what needs me.");
     text
@@ -267,7 +299,24 @@ fn news(tasks: &[Work], pc: PcKind) -> String {
 
 /// A task in words that a model understands.
 pub(crate) fn describe(task: &Work, pc: PcKind) -> String {
-    let state = match &task.state {
+    let mut text = format!(
+        "[{}] {} ({}): {}.",
+        tools::short_id(task.id),
+        task.title,
+        pc.lowercase(),
+        state_of(task, pc)
+    );
+    if let Some(tests) = &task.tests {
+        text.push_str(&format!(" {}.", tests.label(pc.lowercase())));
+    }
+    if let Some(summary) = &task.summary {
+        text.push_str(&format!(" It said: {summary}"));
+    }
+    text
+}
+
+fn state_of(task: &Work, pc: PcKind) -> String {
+    match &task.state {
         State::Waiting => "waiting to start".to_string(),
         State::Working { doing, .. } => {
             format!("working, {}", doing.as_deref().unwrap_or("starting"))
@@ -303,20 +352,7 @@ pub(crate) fn describe(task: &Work, pc: PcKind) -> String {
         State::Done(Ending::Approved) => "approved and merged".into(),
         State::Done(Ending::Discarded) => "its changes were thrown away by the person".into(),
         State::Done(Ending::NoChanges) => "done, without changes in files".into(),
-    };
-    let mut text = format!(
-        "[{}] {} ({}): {state}.",
-        tools::short_id(task.id),
-        task.title,
-        pc.lowercase()
-    );
-    if let Some(tests) = &task.tests {
-        text.push_str(&format!(" {}.", tests.label(pc.lowercase())));
     }
-    if let Some(summary) = &task.summary {
-        text.push_str(&format!(" It said: {summary}"));
-    }
-    text
 }
 
 /// The second line of the row under the project.

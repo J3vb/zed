@@ -12,7 +12,7 @@ use gpui::{
 use orchestrator::{Group, State, TaskId};
 use pc_link::PcKind;
 use ui::{ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*};
-use workspace::{MultiWorkspace, Workspace, notifications::NotifyTaskExt as _};
+use workspace::{MultiWorkspace, Panel, Workspace, notifications::NotifyTaskExt as _};
 
 use crate::{
     board::Act,
@@ -54,33 +54,43 @@ pub struct Frame {
     /// The field under "What should change?".
     asking: Option<(TaskId, Entity<Editor>)>,
     closed: BTreeSet<Group>,
+    shows_tasks: bool,
+    /// The files at the right made room for the tasks.
+    closed_files: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Frame {
     pub fn new(
-        workspace: WeakEntity<Workspace>,
+        workspace: &Entity<Workspace>,
         panel: Entity<AgentPanel>,
         orchestrator: Entity<Orchestrator>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
+            cx.observe_in(workspace, window, |this, _, window, cx| {
+                this.make_room(window, cx)
+            }),
             cx.observe(&orchestrator, |_, _, cx| cx.notify()),
             cx.observe(&panel, |_, _, cx| cx.notify()),
-            cx.subscribe(&panel, |this, _, event, cx| {
+            cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 if matches!(event, AgentPanelEvent::ActiveViewChanged) {
                     this.without_chat = None;
                     this.reviewing = None;
                     this.reads_chat = None;
                     this.asking = None;
+                    this.make_room(window, cx);
                     cx.notify();
                 }
             }),
         ];
         Self {
-            workspace,
+            workspace: workspace.downgrade(),
             panel,
             orchestrator,
+            shows_tasks: false,
+            closed_files: false,
             without_chat: None,
             reviewing: None,
             reads_chat: None,
@@ -102,6 +112,38 @@ impl Frame {
         let agent = thread.connection().agent_id();
         let session = thread.session_id().0.as_ref();
         page_of_chat(self.orchestrator.read(cx), agent.as_ref(), session)
+    }
+
+    /// The tasks take the place of what is open at the right, until the person
+    /// goes to something else.
+    fn make_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                let Some(workspace) = this.workspace.upgrade() else {
+                    return;
+                };
+                let workspace = workspace.read(cx);
+                let shows_tasks = workspace.chat_fills_area(cx)
+                    && !workspace.has_page()
+                    && this.page(cx).is_some();
+                if this.shows_tasks == shows_tasks {
+                    return;
+                }
+                this.shows_tasks = shows_tasks;
+                let dock = workspace.right_dock().clone();
+                let is_open = dock.read(cx).visible_panel().is_some_and(|panel| {
+                    panel.persistent_name() != <AgentPanel as Panel>::persistent_name()
+                });
+                if shows_tasks && is_open {
+                    this.closed_files = true;
+                    dock.update(cx, |dock, cx| dock.set_open(false, window, cx));
+                } else if !shows_tasks && std::mem::take(&mut this.closed_files) {
+                    dock.update(cx, |dock, cx| dock.set_open(true, window, cx));
+                }
+            })
+            .ok();
+        });
     }
 
     pub(crate) fn is_coordinator_of(&self, project: &str, cx: &App) -> bool {
@@ -730,6 +772,8 @@ pub(crate) fn page_of_chat(
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page(cx);
+        self.panel
+            .update(cx, |panel, cx| panel.set_toolbar_hidden(page.is_some(), cx));
         let Some(page) = page else {
             return div().size_full().child(self.panel.clone());
         };

@@ -73,7 +73,7 @@ pub fn ask(
 }
 
 /// Shows that something takes a while. Gone after [`Workspace::hide_modal`].
-pub(crate) fn show_progress(
+pub fn show_progress(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
     workspace: &Entity<Workspace>,

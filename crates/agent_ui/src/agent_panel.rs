@@ -1229,6 +1229,8 @@ pub struct AgentPanel {
     workspace_id: Option<WorkspaceId>,
     user_store: Entity<UserStore>,
     project: Entity<Project>,
+    /// Something around the panel shows its own header.
+    toolbar_hidden: bool,
     fs: Arc<dyn Fs>,
     language_registry: Arc<LanguageRegistry>,
     thread_store: Entity<ThreadStore>,
@@ -1646,6 +1648,7 @@ impl AgentPanel {
         .detach();
 
         let panel = Self {
+            toolbar_hidden: false,
             workspace_id,
             base_view,
             last_created_entry_kind: AgentPanelEntryKind::Thread,
@@ -4177,6 +4180,13 @@ impl AgentPanel {
             cx.stop_propagation();
         } else {
             cx.propagate();
+        }
+    }
+
+    pub fn set_toolbar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.toolbar_hidden != hidden {
+            self.toolbar_hidden = hidden;
+            cx.notify();
         }
     }
 
@@ -6922,7 +6932,9 @@ impl Render for AgentPanel {
                     })
                 }
             }))
-            .child(self.render_toolbar(window, cx))
+            .when(!self.toolbar_hidden, |this| {
+                this.child(self.render_toolbar(window, cx))
+            })
             .children(self.render_new_user_onboarding(window, cx))
             .map(|parent| match self.visible_surface() {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {

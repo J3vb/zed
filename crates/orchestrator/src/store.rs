@@ -5,7 +5,7 @@ use sqlez::connection::Connection;
 
 use crate::{
     settings::Settings,
-    task::{Chat, Ending, Model, State, Task},
+    task::{Chat, Ending, Model, State, Task, TaskId},
     usage::{ModelUsage, Period, Tokens, UsageReport},
 };
 
@@ -71,6 +71,10 @@ impl Store {
             task.id.to_string(),
             serde_json::to_string(task)?,
         ))
+    }
+
+    pub fn delete(&self, id: TaskId) -> Result<()> {
+        self.database.exec_bound("DELETE FROM tasks WHERE id = ?")?(id.to_string())
     }
 
     pub fn settings(&self) -> Result<Settings> {

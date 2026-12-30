@@ -1,5 +1,6 @@
 //! The own copy of the project for each task, and how its changes get into the
-//! branch of the person. Nothing here talks to the internet.
+//! branch of the person. Only pushing, sending and receiving talk to
+//! the internet.
 
 use std::path::{Path, PathBuf};
 
@@ -413,20 +414,104 @@ pub async fn bring_in_target(worktree: &Worktree, title: &str) -> Result<()> {
     Ok(())
 }
 
+async fn remote_of(project: &Path, branch: &str) -> Result<String> {
+    let setting = format!("branch.{branch}.remote");
+    let known = run(project, None, &["config", "--get", &setting]).await?;
+    Ok(match known.text.trim() {
+        "" | "." => "origin".into(),
+        remote => remote.into(),
+    })
+}
+
+/// Commits what a task did and pushes its branch, so that the other PC can get it.
+pub async fn send(project: &Path, worktree: &Worktree, title: &str) -> Result<()> {
+    commit_all(worktree, title).await?;
+    let remote = remote_of(project, &worktree.into).await?;
+    let reference = format!("refs/heads/{}", worktree.branch);
+    git(
+        project,
+        &["push", "--quiet", "--no-verify", "--", &remote, &reference],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The other PC has the branch, so it is not needed on the server any more.
+pub async fn forget_sent(project: &Path, worktree: &Worktree) -> Result<()> {
+    ensure!(
+        worktree.branch.starts_with("orchestrator/"),
+        "Zed only deletes branches that it made for a task"
+    );
+    let remote = remote_of(project, &worktree.into).await?;
+    let reference = format!("refs/heads/{}", worktree.branch);
+    git(
+        project,
+        &[
+            "push",
+            "--quiet",
+            "--no-verify",
+            "--delete",
+            "--",
+            &remote,
+            &reference,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Makes the copy of a task that the other PC sent.
+pub async fn receive(
+    project: &Path,
+    folder: &Path,
+    id: TaskId,
+    sent: &Worktree,
+) -> Result<Worktree> {
+    let short = id.simple().to_string()[..8].to_string();
+    ensure!(
+        sent.branch == format!("orchestrator/{short}"),
+        "This is not the branch of a task"
+    );
+    let remote = remote_of(project, &sent.into).await?;
+    let into = format!("refs/heads/{}", sent.into);
+    git(project, &["check-ref-format", &into]).await?;
+    let path = folder.join(&short);
+    if path.exists() {
+        // The last try stopped halfway.
+        remove_folder(project, &path).await?;
+    }
+    let branch = format!("+refs/heads/{0}:refs/heads/{0}", sent.branch);
+    git(project, &["fetch", "--quiet", "--", &remote, &branch]).await?;
+    if !run(project, None, &["show-ref", "--verify", "--quiet", &into])
+        .await?
+        .success
+    {
+        git(
+            project,
+            &["fetch", "--quiet", "--", &remote, &format!("{into}:{into}")],
+        )
+        .await?;
+    }
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("making the folder {}", folder.display()))?;
+    let path = path_text(&path)?;
+    git(project, &["worktree", "add", "--quiet", path, &sent.branch]).await?;
+    Ok(Worktree {
+        path: path.to_string(),
+        branch: sent.branch.clone(),
+        into: sent.into.clone(),
+    })
+}
+
 /// Sends the commits of a branch to where it came from. Never overwrites
 /// anything there.
 pub async fn push(project: &Path, branch: &str) -> Result<()> {
-    let setting = format!("branch.{branch}.remote");
-    let known = run(project, None, &["config", "--get", &setting]).await?;
-    let remote = match known.text.trim() {
-        "" | "." => "origin",
-        remote => remote,
-    };
+    let remote = remote_of(project, branch).await?;
     let reference = format!("refs/heads/{branch}");
     let output = run(
         project,
         None,
-        &["push", "--set-upstream", "--", remote, &reference],
+        &["push", "--set-upstream", "--", &remote, &reference],
     )
     .await?;
     ensure!(

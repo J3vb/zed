@@ -568,7 +568,7 @@ fn test_a_project_without_git_says_so() {
 
 #[test]
 fn test_push_never_overwrites_what_someone_else_sent() {
-    block_on(async {
+    smol::block_on(async {
         let repository = Repository::new();
         let project = repository.project();
         let server = repository.0.path().join("server.git");
@@ -594,4 +594,72 @@ fn test_push_never_overwrites_what_someone_else_sent() {
             theirs
         );
     })
+}
+
+#[test]
+fn test_a_task_goes_on_from_another_copy_of_the_project() {
+    smol::block_on(async {
+        let here = Repository::new();
+        let server = here.0.path().join("server.git");
+        let server = server.to_str().unwrap();
+        here.git(&["init", "--quiet", "--bare", server]);
+        here.git(&["remote", "add", "origin", server]);
+        worktree::push(&here.project(), "dev").await.unwrap();
+
+        let there = Repository::new();
+        there.git(&["remote", "add", "origin", server]);
+        there.git(&["fetch", "--quiet", "origin"]);
+        there.git(&["reset", "--quiet", "--hard", "origin/dev"]);
+
+        let id = Uuid::new_v4();
+        let worktree = worktree::create(&here.project(), &here.worktrees(), id)
+            .await
+            .unwrap();
+        fs::write(Path::new(&worktree.path).join("new.rs"), "new\n").unwrap();
+        worktree::send(&here.project(), &worktree, "Search")
+            .await
+            .unwrap();
+
+        let received = worktree::receive(&there.project(), &there.worktrees(), id, &worktree)
+            .await
+            .unwrap();
+        assert!(Path::new(&received.path).starts_with(there.worktrees()));
+        let files = worktree::changed_files(&received).await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "new.rs");
+
+        worktree::forget_sent(&here.project(), &worktree)
+            .await
+            .unwrap();
+        assert_eq!(
+            here.git(&["ls-remote", "--heads", "origin", &worktree.branch]),
+            ""
+        );
+        let merged = worktree::approve(&there.project(), &received, "Search")
+            .await
+            .unwrap();
+        assert_eq!(merged, Merged::Yes);
+        assert_eq!(there.read("new.rs"), "new\n");
+    })
+}
+
+#[test]
+fn test_a_moved_task_goes_on_with_what_it_was_told() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut here = open(here.path());
+    let mut there = open(there.path());
+    let id = here.add(task("Search"), 1).unwrap();
+    assert_eq!(started(&mut here, 2), ["Search"]);
+
+    let mut moving = here.to_move(id).unwrap();
+    assert_eq!(moving.state, State::Waiting);
+    // The chat did not get this message yet.
+    assert_eq!(moving.next_message.as_deref(), Some("Search"));
+    moving.worktree = None;
+    there.take(moving.clone()).unwrap();
+    there.take(moving).unwrap();
+    here.forget(id).unwrap();
+    assert!(here.tasks(None).is_empty());
+    assert_eq!(there.tasks(None).len(), 1);
+    assert_eq!(started(&mut there, 3), ["Search"]);
 }

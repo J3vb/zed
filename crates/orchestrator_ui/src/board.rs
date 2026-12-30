@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use orchestrator::{Chat, Model, NewTask, Slots, Task, TaskId, WaitingFor};
+use orchestrator::{Chat, Model, NewTask, Report, Slots, Task, TaskId, WaitingFor, Worktree};
 use pc_link::PcKind;
 use pc_sync::ProjectFolder;
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,14 @@ pub(crate) enum Ask {
         task: Box<NewTask>,
         folder: ProjectFolder,
     },
+    /// A task that goes on here, because the other PC closes Zed.
+    Take {
+        task: Box<Task>,
+        folder: ProjectFolder,
+        coordinator: Option<Chat>,
+    },
+    /// Results for the coordinator on the PC that asked for the tasks.
+    Report(Box<Report>),
     Push {
         project: String,
     },
@@ -106,6 +114,14 @@ pub(crate) enum Ask {
         from: i64,
         to: i64,
     },
+}
+
+/// What is still here of a task that moved to the other PC.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LeftBehind {
+    pub project: String,
+    pub worktree: Worktree,
+    pub chat: Option<Chat>,
 }
 
 /// A task that waits until the other PC is there.

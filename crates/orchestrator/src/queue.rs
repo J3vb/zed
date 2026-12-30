@@ -36,7 +36,7 @@ pub enum WaitingFor {
 }
 
 /// Results that the coordinator has to hear about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub project: String,
     pub tasks: Vec<Task>,
@@ -89,15 +89,7 @@ impl Queue {
                     }),
                     None,
                 ),
-                State::Working { .. }
-                | State::NeedsInput(Problem::Permission(_) | Problem::Question(_)) => {
-                    let message = match (&task.next_message, &task.chat) {
-                        (Some(message), _) => message.clone(),
-                        (None, None) => task.prompt.clone(),
-                        (None, Some(_)) => AFTER_CLOSE.to_string(),
-                    };
-                    (State::Waiting, Some(message))
-                }
+                _ if task.is_going() => (State::Waiting, Some(after_close(task))),
                 _ => continue,
             };
             self.change(id, now, |task| {
@@ -105,6 +97,44 @@ impl Queue {
                 task.next_message = message;
             })?;
         }
+        Ok(())
+    }
+
+    /// A task as the other PC has to get it, to go on there.
+    pub fn to_move(&self, id: TaskId) -> Result<Task> {
+        let mut task = self.task(id)?.clone();
+        if task.is_going() {
+            task.next_message = Some(after_close(&task));
+            task.state = State::Waiting;
+        }
+        ensure!(task.state == State::Waiting, "This task does not work now");
+        Ok(task)
+    }
+
+    /// A task that comes from the other PC.
+    pub fn take(&mut self, task: Task) -> Result<()> {
+        if !self.tasks.contains_key(&task.id) {
+            self.store.save(&task)?;
+            self.tasks.insert(task.id, task);
+        }
+        Ok(())
+    }
+
+    /// The task did not get to the other PC, so it goes on here.
+    pub fn stay(&mut self, id: TaskId, now: i64) -> Result<()> {
+        let message = after_close(self.task(id)?);
+        self.change(id, now, |task| {
+            if task.is_going() {
+                task.next_message = Some(message);
+                task.state = State::Waiting;
+            }
+        })
+    }
+
+    /// The other PC has this task now.
+    pub fn forget(&mut self, id: TaskId) -> Result<()> {
+        self.store.delete(id)?;
+        self.tasks.remove(&id);
         Ok(())
     }
 
@@ -270,9 +300,9 @@ impl Queue {
         }
         match self.chosen_model(task) {
             Some(model) if !model.is_local() => None,
-            Some(_) if self.local_model_works => {
-                (self.used_slots() + self.used_elsewhere >= self.settings.local_slots).then_some(WaitingFor::Slot)
-            }
+            Some(_) if self.local_model_works => (self.used_slots() + self.used_elsewhere
+                >= self.settings.local_slots)
+                .then_some(WaitingFor::Slot),
             _ => Some(WaitingFor::LocalModel),
         }
     }
@@ -659,6 +689,14 @@ impl Queue {
             });
         }
         Ok(reports)
+    }
+}
+
+fn after_close(task: &Task) -> String {
+    match (&task.next_message, &task.chat) {
+        (Some(message), _) => message.clone(),
+        (None, None) => task.prompt.clone(),
+        (None, Some(_)) => AFTER_CLOSE.to_string(),
     }
 }
 

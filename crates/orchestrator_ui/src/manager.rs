@@ -1,7 +1,7 @@
 //! Runs the tasks of this PC and shows those of the other one.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -13,7 +13,7 @@ use collections::{HashMap, HashSet};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, SharedString,
-    Subscription, Task, TaskExt as _,
+    Subscription, Task, TaskExt as _, WeakEntity,
 };
 use orchestrator::{
     Chat, Claim, Ending, Group, Model, NewTask, Permission, Problem, Protected, Queue, Settings,
@@ -23,9 +23,10 @@ use orchestrator::{
 use pc_link::{PcKind, PcLink, PcLinkEvent};
 use pc_sync::{PcSync, ProjectFolder, other_pc};
 use util::{ResultExt as _, path_list::PathList};
+use uuid::Uuid;
 
 use crate::{
-    board::{Act, Ask, Board, MAX_DONE, Row, ToPush, Unsent},
+    board::{Act, Ask, Board, LeftBehind, MAX_DONE, Row, ToPush, Unsent},
     chat, models,
     running::RunningTask,
 };
@@ -33,12 +34,16 @@ use crate::{
 const CHANNEL: &str = "orchestrator";
 const BOARD_NOTE: &str = "other_board";
 const UNSENT_NOTE: &str = "unsent";
+const LEFT_BEHIND_NOTE: &str = "left_behind";
+const ASKED_THERE_NOTE: &str = "asked_there";
 const OFF_NOTE: &str = "off_since";
 const TO_PUSH_NOTE: &str = "to_push";
 const RUNS_ON_NOTE: &str = "runs_on";
 const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(250);
 /// For the minutes behind a task, and a model that went on or off.
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
+
+const KEEP_COPY_MILLISECONDS: i64 = 60 * 60 * 1000;
 
 pub fn now() -> i64 {
     Utc::now().timestamp_millis()
@@ -60,23 +65,34 @@ pub struct Shown {
 
 pub struct Orchestrator {
     pub(crate) queue: Queue,
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
     pub(crate) running: HashMap<TaskId, RunningTask>,
     /// Git works on these tasks, so nothing else may.
-    busy: HashSet<TaskId>,
+    pub(crate) busy: HashSet<TaskId>,
+    /// Their copies of the project are gone, or have to stay.
+    tidied: HashSet<TaskId>,
     /// Two merges at once in one project would be in each other's way.
     merging: HashMap<String, Rc<futures::lock::Mutex<()>>>,
     other: Board,
     off_since: Option<i64>,
+    /// Copies of the project that nothing uses any more.
+    pub(crate) left_behind: Vec<LeftBehind>,
+    /// Requests of the coordinator on the other PC.
+    pub(crate) asked_there: BTreeSet<Uuid>,
+    /// Zed is closing, so nothing new starts.
+    pub(crate) is_closing: bool,
     unsent: Vec<Unsent>,
     to_push: BTreeMap<String, ToPush>,
     /// The person wants to wait until the laptop is back for these.
     wait_for_laptop: HashSet<TaskId>,
     /// Where new tasks run, when it is not the PC where they start.
     runs_on: Option<PcKind>,
-    projects: HashMap<PathBuf, ProjectFolder>,
+    pub(crate) projects: HashMap<PathBuf, ProjectFolder>,
     looking_up: HashSet<PathBuf>,
     pub(crate) plans: crate::plans::PlanReader,
+    /// Coordinators that were opened since Zed started.
+    pub(crate) new_coordinators:
+        HashMap<String, (agent_ui::ThreadId, WeakEntity<agent_ui::AgentPanel>)>,
     wake: mpsc::UnboundedSender<()>,
     _loop: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -131,6 +147,9 @@ impl Orchestrator {
             other: note(&queue, BOARD_NOTE),
             off_since: note(&queue, OFF_NOTE),
             unsent: note(&queue, UNSENT_NOTE),
+            left_behind: note(&queue, LEFT_BEHIND_NOTE),
+            asked_there: note(&queue, ASKED_THERE_NOTE),
+            is_closing: false,
             to_push: note(&queue, TO_PUSH_NOTE),
             runs_on: note(&queue, RUNS_ON_NOTE),
             queue,
@@ -140,6 +159,8 @@ impl Orchestrator {
             busy: HashSet::default(),
             merging: HashMap::default(),
             projects: HashMap::default(),
+            new_coordinators: HashMap::default(),
+            tidied: HashSet::default(),
             looking_up: HashSet::default(),
             plans: Default::default(),
             _loop: Self::keep_working(woken, cx),
@@ -172,7 +193,10 @@ impl Orchestrator {
                 cx.background_executor().timer(TIME_BETWEEN_NEWS).await;
                 while woken.next().now_or_never().flatten().is_some() {}
                 let Ok(board) = this.update(cx, |this, cx| {
-                    this.start_tasks(cx);
+                    if !this.is_closing {
+                        this.start_tasks(cx);
+                        this.tidy(cx);
+                    }
                     this.tell_coordinators(cx);
                     this.plans.refresh(cx);
                     cx.notify();
@@ -213,7 +237,7 @@ impl Orchestrator {
         PcLink::global(cx).is_some_and(|link| link.read(cx).status().is_connected())
     }
 
-    fn ask<T: serde::de::DeserializeOwned + 'static>(
+    pub(crate) fn ask<T: serde::de::DeserializeOwned + 'static>(
         &self,
         ask: Ask,
         cx: &mut Context<Self>,
@@ -981,6 +1005,55 @@ impl Orchestrator {
         }
     }
 
+    /// Removes the copies of tasks that only found something out.
+    fn tidy(&mut self, cx: &mut Context<Self>) {
+        if let Some(left) = self.left_behind.pop() {
+            self.save_left_behind();
+            crate::moving::remove(left, self, cx);
+            return;
+        }
+        let before = now() - KEEP_COPY_MILLISECONDS;
+        let found = self.queue.tasks(None).into_iter().find_map(|task| {
+            let worktree = task.worktree.clone()?;
+            let is_old = task.state == State::Done(Ending::NoChanges)
+                && task.changed < before
+                && !self.busy.contains(&task.id)
+                && !self.tidied.contains(&task.id)
+                && self
+                    .running
+                    .get(&task.id)
+                    .is_none_or(|running| !running.chat.read(cx).state().is_active());
+            is_old.then(|| (task.id, task.project.clone(), task.changed, worktree))
+        });
+        let Some((id, project, changed, worktree)) = found else {
+            return;
+        };
+        self.tidied.insert(id);
+        let Some(folder) = self.project_folder(&project).log_err() else {
+            return;
+        };
+        self.busy.insert(id);
+        let working = cx.spawn(async move |this, cx| {
+            let looking = worktree.clone();
+            let files = cx
+                .background_spawn(async move { worktree::changed_files(&looking).await })
+                .await?;
+            // The person went on with it by hand.
+            if !files.is_empty() {
+                return Ok(());
+            }
+            this.update(cx, |this, cx| {
+                this.running.remove(&id);
+                this.clean_up(id, folder, worktree, cx)
+            })?
+            .await?;
+            this.update(cx, |this, _| {
+                this.queue.ended(id, Ending::NoChanges, changed)
+            })?
+        });
+        self.when_done(id, working, cx).detach_and_log_err(cx);
+    }
+
     fn run(&mut self, claim: Claim, cx: &mut Context<Self>) {
         let (id, run) = (claim.task.id, claim.task.run);
         let folder = self.folder.join("worktrees");
@@ -1010,7 +1083,43 @@ impl Orchestrator {
             return;
         };
         for report in reports {
-            crate::coordinator::tell(self, report, cx);
+            let is_from_there = report
+                .tasks
+                .iter()
+                .filter_map(|task| task.request)
+                .any(|request| self.asked_there.contains(&request));
+            // Without the other PC, the coordinator goes on in its chat on this one.
+            if !is_from_there || !self.is_connected(cx) {
+                crate::coordinator::tell(self, report, self.this_pc(cx), cx);
+                continue;
+            }
+            let asking = self.ask::<()>(Ask::Report(Box::new(report.clone())), cx);
+            cx.spawn(async move |this, cx| {
+                if let Err(error) = asking.await {
+                    log::info!("orchestrator: the results did not get there: {error:#}");
+                    this.update(cx, |this, cx| {
+                        crate::coordinator::tell(this, report, this.this_pc(cx), cx)
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn save_left_behind(&self) {
+        self.queue
+            .set_note(LEFT_BEHIND_NOTE, &self.left_behind)
+            .log_err();
+    }
+
+    pub(crate) fn remember_asked_there(&mut self, request: Option<Uuid>) {
+        if let Some(request) = request
+            && self.asked_there.insert(request)
+        {
+            self.queue
+                .set_note(ASKED_THERE_NOTE, &self.asked_there)
+                .log_err();
         }
     }
 
@@ -1093,10 +1202,26 @@ async fn answer(this: Entity<Orchestrator>, ask: Ask, cx: &mut AsyncApp) -> Resu
                 this.queue
                     .set_folder(&task.project, &path.to_string_lossy())?;
                 this.projects.insert(path, folder);
+                this.remember_asked_there(task.request);
                 this.queue.add_as(id, *task, now())?;
                 this.changed(cx);
                 anyhow::Ok(())
             })?;
+            serde_json::to_vec(&())?
+        }
+        Ask::Take {
+            task,
+            folder,
+            coordinator,
+        } => {
+            crate::moving::take(&this, *task, folder, coordinator, cx).await?;
+            serde_json::to_vec(&())?
+        }
+        Ask::Report(report) => {
+            this.update(cx, |this, cx| {
+                let there = other_pc(this.this_pc(cx));
+                crate::coordinator::tell(this, *report, there, cx)
+            });
             serde_json::to_vec(&())?
         }
         Ask::Push { project } => {

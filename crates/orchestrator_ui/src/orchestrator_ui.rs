@@ -8,6 +8,7 @@ mod coordinator;
 mod frame;
 mod manager;
 mod models;
+mod moving;
 mod new_task;
 mod open;
 mod parts;
@@ -28,7 +29,7 @@ pub use usage_page::UsagePage;
 use std::path::PathBuf;
 
 use agent_ui::{AgentPanel, thread_metadata_store::ThreadMetadata};
-use gpui::{AnyElement, App, SharedString, WeakEntity, prelude::*};
+use gpui::{AnyElement, App, SharedString, WeakEntity, Window, prelude::*};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::Workspace;
@@ -45,10 +46,14 @@ fn init_in(folder: PathBuf, cx: &mut App) {
         return;
     }
     agent_ui::add_chat_banner(|_, thread, cx| task_bar::banner(thread, cx), cx);
-    cx.observe_new(|_: &mut Workspace, _, cx| {
-        cx.subscribe(&cx.entity(), |workspace, _, event, cx| {
+    workspace::set_confirm_closing_zed(moving::confirm_closing, cx);
+    cx.observe_new(|_: &mut Workspace, window, cx| {
+        let Some(window) = window else {
+            return;
+        };
+        cx.subscribe_in(&cx.entity(), window, |workspace, _, event, window, cx| {
             if matches!(event, workspace::Event::PanelAdded(_)) {
-                add_frame(workspace, cx);
+                add_frame(workspace, window, cx);
             }
         })
         .detach();
@@ -57,7 +62,7 @@ fn init_in(folder: PathBuf, cx: &mut App) {
 }
 
 /// Shows the tasks next to the chats of a window, once it has the chat panel.
-fn add_frame(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+fn add_frame(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let (Some(orchestrator), Some(panel), None) = (
         Orchestrator::global(cx),
         workspace.panel::<AgentPanel>(cx),
@@ -65,16 +70,20 @@ fn add_frame(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     ) else {
         return;
     };
-    let handle = workspace.weak_handle();
-    let frame = cx.new(|cx| Frame::new(handle, panel, orchestrator, cx));
+    let handle = cx.entity();
+    let frame = cx.new(|cx| Frame::new(&handle, panel, orchestrator, window, cx));
     workspace.set_chat_frame(frame.into(), cx);
 }
 
 /// Chats of tasks are in the list of tasks, and a coordinator is under its project,
 /// so they are not between the other chats.
 pub fn is_in_task_list(chat: &ThreadMetadata, cx: &App) -> bool {
-    let (Some(orchestrator), Some(session)) = (Orchestrator::global(cx), &chat.session_id) else {
+    let Some(orchestrator) = Orchestrator::global(cx) else {
         return false;
+    };
+    let Some(session) = &chat.session_id else {
+        // Zed knows no session for a chat without messages.
+        return chat.title.as_deref() == Some(coordinator::TITLE);
     };
     let orchestrator = orchestrator.read(cx);
     frame::page_of_chat(orchestrator, chat.agent_id.as_ref(), session.0.as_ref()).is_some()
@@ -93,6 +102,8 @@ pub fn coordinator_row(
     let known = orchestrator.update(cx, |orchestrator, cx| orchestrator.project(&folder, cx))?;
     let is_open = workspace
         .upgrade()
+        .filter(|workspace| workspace.read(cx).chat_fills_area(cx))
+        .filter(|workspace| !workspace.read(cx).has_page())
         .and_then(|workspace| workspace.read(cx).chat_frame()?.downcast::<Frame>().ok())
         .is_some_and(|frame| frame.read(cx).is_coordinator_of(&known.key, cx));
     let (state, needs_input) = coordinator::summary_line(orchestrator.read(cx), &known.key, cx);
@@ -112,11 +123,9 @@ pub fn coordinator_row(
                             Color::Muted
                         },
                     ))
-                    .child(
-                        v_flex()
-                            .child(Label::new(coordinator::TITLE))
-                            .child(parts::note(state)),
-                    )
+                    .child(v_flex().child(Label::new(coordinator::TITLE)).child(
+                        parts::note(state).when(needs_input, |state| state.color(Color::Warning)),
+                    ))
                     .on_click(move |_, window, cx| {
                         coordinator::open(
                             &known.key,
