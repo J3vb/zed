@@ -7,33 +7,40 @@ use voice_chat::{VoiceStatus, VoiceStatus::*};
 
 use super::*;
 
-type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type Listener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-fn main_button(id: &'static str, label: &'static str, on_click: Listener) -> Button {
+pub(super) fn main_button(id: &'static str, label: &'static str, on_click: Listener) -> Button {
     side_button(id, label, on_click).style(ButtonStyle::Tinted(TintColor::Accent))
 }
 
-fn side_button(id: &'static str, label: &'static str, on_click: Listener) -> Button {
+pub(super) fn side_button(id: &'static str, label: &'static str, on_click: Listener) -> Button {
     Button::new(id, label)
         .size(ButtonSize::Medium)
         .style(ButtonStyle::Outlined)
         .on_click(on_click)
 }
 
-fn note(text: impl Into<SharedString>) -> Label {
+pub(super) fn note(text: impl Into<SharedString>) -> Label {
     Label::new(text)
         .size(LabelSize::Small)
         .color(Color::Muted)
         .truncate()
 }
 
-fn message(title: impl Into<SharedString>, color: Color, text: impl Into<SharedString>) -> Div {
+pub(super) fn message(
+    title: impl Into<SharedString>,
+    color: Color,
+    text: impl Into<SharedString>,
+) -> Div {
     v_flex()
         .child(Label::new(title).color(color))
         .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
 }
 
-fn row(content: impl IntoElement, actions: impl IntoIterator<Item = Button>) -> AnyElement {
+pub(super) fn row(
+    content: impl IntoElement,
+    actions: impl IntoIterator<Item = Button>,
+) -> AnyElement {
     h_flex()
         .w_full()
         .min_h_8()
@@ -129,6 +136,8 @@ impl ThreadView {
         let content = self
             .render_voice_download(cx)
             .or_else(|| self.render_voice_notice(cx))
+            .or_else(|| self.render_task_question(cx))
+            .or_else(|| self.render_task_notice(cx))
             .or_else(|| self.render_voice_session(cx))?;
         Some(
             div()
@@ -144,7 +153,7 @@ impl ThreadView {
         )
     }
 
-    fn voice_listener(
+    pub(super) fn voice_listener(
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Listener {
@@ -396,22 +405,26 @@ impl ThreadView {
         if mode == VoiceMode::Dictation {
             actions.push(self.end_voice_button("Done", cx));
         } else {
-            let mute = Self::voice_listener(cx, move |this, _, cx| {
-                if let Some(session) = &this.voice_chat.session {
-                    session.update(cx, |session, cx| session.set_muted(!is_muted, cx));
-                }
-            });
-            actions.push(if is_muted {
-                main_button("voice-unmute", "Unmute", mute)
-            } else {
-                side_button("voice-mute", "Mute", mute)
-            });
+            actions.push(self.mute_button(is_muted, cx));
             actions.push(self.end_voice_button("End", cx));
         }
         Some(row(content, actions))
     }
 
-    fn end_voice_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
+    pub(super) fn mute_button(&self, is_muted: bool, cx: &mut Context<Self>) -> Button {
+        let mute = Self::voice_listener(cx, move |this, _, cx| {
+            if let Some(session) = &this.voice_chat.session {
+                session.update(cx, |session, cx| session.set_muted(!is_muted, cx));
+            }
+        });
+        if is_muted {
+            main_button("voice-unmute", "Unmute", mute)
+        } else {
+            side_button("voice-mute", "Mute", mute)
+        }
+    }
+
+    pub(super) fn end_voice_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
         side_button(
             "voice-end",
             label,
