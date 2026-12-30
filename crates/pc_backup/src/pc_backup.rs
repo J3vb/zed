@@ -1,7 +1,7 @@
 //! Daily backups of the notes, chats and project list of two paired PCs.
 //!
-//! The laptop has the main copy of everything, so it makes them. The desktop
-//! gets a copy over the connection between the PCs, and the laptop puts one in a
+//! The server has the main copy of everything, so it makes them. The client gets
+//! a copy over the connection between the PCs, and the server puts one in a
 //! folder on the NAS when there is one.
 
 mod files;
@@ -38,7 +38,7 @@ const INTERVAL: Duration = Duration::from_secs(60 * 60);
 const PART: u64 = 16 * 1024 * 1024;
 const NOTE: &str = "note:";
 
-/// What the laptop knows about the folder on the NAS.
+/// What the server knows about the folder on the NAS.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nas {
     pub folder: Option<String>,
@@ -56,7 +56,7 @@ pub enum NasProblem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupProblem {
     OnThisPc,
-    OnTheLaptop,
+    OnTheServer,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -78,11 +78,11 @@ enum Message {
         file: String,
         offset: u64,
     },
-    /// The desktop has everything up to this backup.
+    /// The client has everything up to this backup.
     Got(i64),
     UseNasFolder(String),
     TryNasAgain,
-    /// From the laptop: there is something new.
+    /// From the server: there is something new.
     Changed,
 }
 
@@ -222,14 +222,14 @@ impl PcBackup {
         self.versions.clone()
     }
 
-    pub fn is_laptop(&self, cx: &App) -> bool {
+    pub fn is_server(&self, cx: &App) -> bool {
         self.link.read(cx).is_server()
     }
 
-    /// The laptop looks after the folder on the NAS, so without it nothing can
+    /// The server looks after the folder on the NAS, so without it nothing can
     /// be changed there.
     pub fn can_change_nas(&self, cx: &App) -> bool {
-        self.is_laptop(cx) || self.link.read(cx).status() == Status::Connected
+        self.is_server(cx) || self.link.read(cx).status() == Status::Connected
     }
 
     fn save(&self, cx: &mut Context<Self>) {
@@ -282,15 +282,15 @@ impl PcBackup {
             self.work_again = true;
             return;
         }
-        let is_laptop = self.is_laptop(cx);
-        if !is_laptop && self.link.read(cx).status() != Status::Connected {
+        let is_server = self.is_server(cx);
+        if !is_server && self.link.read(cx).status() != Status::Connected {
             return;
         }
         self.working = Some(cx.spawn(async move |this, cx| {
-            let result = if is_laptop {
-                work_on_laptop(&this, cx).await
+            let result = if is_server {
+                work_on_server(&this, cx).await
             } else {
-                work_on_desktop(&this, cx).await
+                work_on_client(&this, cx).await
             };
             this.update(cx, |this, cx| {
                 this.working = None;
@@ -298,15 +298,15 @@ impl PcBackup {
                     Ok(problem) => this.problem = problem,
                     Err(error) => {
                         log::error!("backups: {error:#}");
-                        // A laptop that was turned off is not a problem.
-                        if is_laptop || this.link.read(cx).status() == Status::Connected {
+                        // A server that was turned off is not a problem.
+                        if is_server || this.link.read(cx).status() == Status::Connected {
                             this.problem = Some(BackupProblem::OnThisPc);
                         }
                     }
                 }
                 this.refresh(cx);
-                if is_laptop {
-                    this.tell_desktop(cx);
+                if is_server {
+                    this.tell_client(cx);
                 }
                 if std::mem::take(&mut this.work_again) {
                     this.work(cx);
@@ -318,7 +318,7 @@ impl PcBackup {
         cx.notify();
     }
 
-    fn tell_desktop(&self, cx: &mut Context<Self>) {
+    fn tell_client(&self, cx: &mut Context<Self>) {
         if self.link.read(cx).status() == Status::Connected {
             self.ask(Message::Changed, cx).detach_and_log_err(cx);
         }
@@ -333,10 +333,10 @@ impl PcBackup {
         }
     }
 
-    /// Checks the folder and uses it from now on. Fails when Zed on the laptop
+    /// Checks the folder and uses it from now on. Fails when Zed on the server
     /// can not write there.
     pub fn use_nas_folder(&mut self, folder: String, cx: &mut Context<Self>) -> Task<Result<()>> {
-        if !self.is_laptop(cx) {
+        if !self.is_server(cx) {
             let asked = self.ask(Message::UseNasFolder(folder), cx);
             return cx.spawn(async move |_, _| asked.await.map(|_| ()));
         }
@@ -351,8 +351,8 @@ impl PcBackup {
                     .map_err(|error| {
                         log::warn!("backups: can not use this folder: {error:#}");
                         anyhow!(
-                            "The laptop can not write in this folder. Check the name, and open the \
-                             folder once on the laptop in Explorer, so Windows can sign in."
+                            "The server can not write in this folder. Check the name, and open the \
+                             folder once on the server in Explorer, so Windows can sign in."
                         )
                     })
             }
@@ -371,7 +371,7 @@ impl PcBackup {
     }
 
     pub fn try_nas_again(&mut self, cx: &mut Context<Self>) {
-        if self.is_laptop(cx) {
+        if self.is_server(cx) {
             self.work(cx);
         } else {
             self.ask(Message::TryNasAgain, cx).detach_and_log_err(cx);
@@ -526,7 +526,7 @@ fn answer(this: &WeakEntity<PcBackup>, body: Vec<u8>, cx: &mut App) -> Task<Resu
                 let nas = this.stored.nas.clone();
                 let has_failed = this.problem.is_some();
                 cx.background_spawn(async move {
-                    // The desktop has to hear about a problem with this folder too.
+                    // The client has to hear about a problem with this folder too.
                     let days = folder.create().and_then(|()| folder.days());
                     let listing = Listing {
                         has_failed: has_failed || days.is_err(),
@@ -546,12 +546,12 @@ fn answer(this: &WeakEntity<PcBackup>, body: Vec<u8>, cx: &mut App) -> Task<Resu
                 Task::ready(Ok(Vec::new()))
             }
             Message::UseNasFolder(folder) => {
-                ensure!(this.is_laptop(cx), "the laptop looks after this folder");
+                ensure!(this.is_server(cx), "the server looks after this folder");
                 let used = this.use_nas_folder(folder, cx);
                 cx.spawn(async move |_, _| used.await.map(|()| Vec::new()))
             }
             Message::TryNasAgain => {
-                ensure!(this.is_laptop(cx), "the laptop looks after this folder");
+                ensure!(this.is_server(cx), "the server looks after this folder");
                 this.work(cx);
                 Task::ready(Ok(Vec::new()))
             }
@@ -567,7 +567,7 @@ fn answer(this: &WeakEntity<PcBackup>, body: Vec<u8>, cx: &mut App) -> Task<Resu
     }
 }
 
-async fn work_on_laptop(
+async fn work_on_server(
     this: &WeakEntity<PcBackup>,
     cx: &mut AsyncApp,
 ) -> Result<Option<BackupProblem>> {
@@ -742,7 +742,7 @@ fn copy_to_nas(here: &BackupFolder, mut nas: Nas, now: i64) -> Nas {
         nas.problem = Some(NasProblem::CanNotReach);
         return nas;
     }
-    // A new laptop gets the backups of the old one back.
+    // A new server gets the backups of the old one back.
     here.add_days_of(&folder, now).log_err();
     let result = folder
         .add_days_of(here, now)
@@ -765,7 +765,7 @@ fn copy_to_nas(here: &BackupFolder, mut nas: Nas, now: i64) -> Nas {
     nas
 }
 
-async fn work_on_desktop(
+async fn work_on_client(
     this: &WeakEntity<PcBackup>,
     cx: &mut AsyncApp,
 ) -> Result<Option<BackupProblem>> {
@@ -776,7 +776,7 @@ async fn work_on_desktop(
         this.stored.nas = listing.nas;
         this.save(cx);
     })?;
-    let mut problem = listing.has_failed.then_some(BackupProblem::OnTheLaptop);
+    let mut problem = listing.has_failed.then_some(BackupProblem::OnTheServer);
     let known = cx
         .background_spawn({
             let folder = folder.clone();
@@ -791,7 +791,7 @@ async fn work_on_desktop(
     let mut newest_made_at = None;
     for name in listing.days.into_iter().rev() {
         let is_newest = Some(&name) == newest.as_ref();
-        // The newest day can still get something from the backups of an older laptop.
+        // The newest day can still get something from the backups of an older server.
         if known.contains(&name) && !is_newest {
             continue;
         }

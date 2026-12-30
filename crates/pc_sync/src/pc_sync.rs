@@ -265,7 +265,7 @@ impl PcSync {
                 this.connection_lost(cx);
                 cx.notify();
             }
-            PcLinkEvent::Asked => {}
+            PcLinkEvent::Asked | PcLinkEvent::RoleChanged => {}
         })];
         subscriptions.extend(
             ThreadMetadataStore::try_global(cx)
@@ -643,7 +643,7 @@ impl PcSync {
         }
     }
 
-    /// Only the desktop does this.
+    /// Only the client does this.
     fn start_round(&mut self, cx: &mut Context<Self>) {
         if self.link.read(cx).is_server() || !self.is_connected(cx) {
             return;

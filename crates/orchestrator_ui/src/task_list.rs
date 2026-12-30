@@ -216,7 +216,7 @@ fn limits(orchestrator: &Orchestrator, cx: &App) -> Div {
     let slots = orchestrator.local_slots(cx);
     let is_off = my_pcs_ui::is_laptop_model_off(cx);
     let text = if is_off {
-        "Laptop off".to_string()
+        format!("{} off", my_pcs_ui::model_pc(cx).label())
     } else if slots.waiting > 0 {
         format!(
             "{} of {} in use, {} waiting",

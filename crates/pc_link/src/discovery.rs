@@ -1,4 +1,4 @@
-//! The desktop asks "who is there?" on the home network and the laptop answers.
+//! The client asks "who is there?" on the home network and the server answers.
 //! Nothing in an answer is trusted: the TLS handshake proves which PC it is.
 
 use std::{

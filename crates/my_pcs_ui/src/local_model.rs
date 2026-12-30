@@ -1,6 +1,6 @@
-//! The desktop uses the model of the laptop through the llama.cpp provider.
-//! This keeps the address right, and asks before a chat goes on with a model
-//! that is not local when the laptop is off.
+//! One PC can use the model of the other one, mostly the laptop, through the
+//! llama.cpp provider. This keeps the address right, and asks before a chat goes
+//! on with a model that is not local when that PC is off.
 
 use std::{net::Ipv4Addr, time::Duration};
 
@@ -57,9 +57,6 @@ struct GlobalLocalModel(Entity<LocalModel>);
 impl Global for GlobalLocalModel {}
 
 pub(crate) fn init(link: &Entity<PcLink>, cx: &mut App) {
-    if link.read(cx).this_pc() != PcKind::Desktop {
-        return;
-    }
     let address = KeyValueStore::global(cx)
         .read_kvp(STORE_KEY)
         .log_err()
@@ -69,7 +66,7 @@ pub(crate) fn init(link: &Entity<PcLink>, cx: &mut App) {
         cx.subscribe(link, |this, _, event, cx| match event {
             PcLinkEvent::Connected => this.connected(cx),
             PcLinkEvent::Disconnected => this.disconnected(cx),
-            PcLinkEvent::Asked => {}
+            PcLinkEvent::Asked | PcLinkEvent::RoleChanged => {}
         })
         .detach();
         let mut this = LocalModel {
@@ -86,7 +83,7 @@ pub(crate) fn init(link: &Entity<PcLink>, cx: &mut App) {
     agent_ui::set_model_note(
         |model, cx| {
             let is_local = model.as_ref().split('/').next() == Some(LLAMA_CPP.0.as_ref());
-            (is_local && is_off(cx)).then(|| "Laptop is off".into())
+            (is_local && is_off(cx)).then(|| format!("{} is off", model_pc(cx).label()).into())
         },
         cx,
     );
@@ -155,12 +152,29 @@ impl LocalModel {
     }
 }
 
-/// The llama.cpp models are on the laptop, and that one is off.
+/// Where the llama.cpp models are when they are not on this PC.
+pub fn model_pc(cx: &App) -> PcKind {
+    PcLink::global(cx)
+        .and_then(|link| Some(link.read(cx).paired_pc()?.kind))
+        .unwrap_or(PcKind::Laptop)
+}
+
+/// The llama.cpp models are on the other PC, and that one is off.
 pub fn is_off(cx: &App) -> bool {
     cx.try_global::<GlobalLocalModel>().is_some_and(|model| {
         let model = model.0.read(cx);
         model.is_off && is_at(&LlamaCppLanguageModelProvider::api_url(cx), model.address)
     })
+}
+
+/// Where the llama.cpp models run.
+pub fn local_model_runs_on(cx: &App) -> Option<PcKind> {
+    let model = cx.try_global::<GlobalLocalModel>()?.0.read(cx);
+    if is_at(&LlamaCppLanguageModelProvider::api_url(cx), model.address) {
+        Some(model_pc(cx))
+    } else {
+        Some(PcLink::global(cx)?.read(cx).this_pc())
+    }
 }
 
 fn is_at(url: &str, address: Option<Ipv4Addr>) -> bool {
@@ -226,17 +240,18 @@ pub(crate) fn status(is_connected: bool, cx: &App) -> Option<Div> {
     if !is_at(&LlamaCppLanguageModelProvider::api_url(cx), model.address) {
         return None;
     }
+    let pc = model_pc(cx).lowercase();
     let (icon, color, text) = if is_connected || !model.is_off {
         (
             IconName::Check,
             Color::Success,
-            "Zed updates the address when the laptop gets a new one",
+            format!("Zed updates the address when the {pc} gets a new one"),
         )
     } else {
         (
             IconName::Clock,
             Color::Warning,
-            "Works again when the laptop is on",
+            format!("Works again when the {pc} is on"),
         )
     };
     Some(status_row(icon, color, "Local model (llama.cpp)", text))
@@ -351,21 +366,22 @@ fn banner(
     let thread = zed_agent_thread(chat, cx)?;
     let name = local_model(thread.read(cx), cx)?;
     let other = other_model(cx);
+    let pc = model_pc(cx).lowercase();
     let question = other.as_ref().map_or_else(
-        || "This chat goes on when the laptop is on again.".to_string(),
+        || format!("This chat goes on when the {pc} is on again."),
         OtherModel::question,
     );
     Some(
         Callout::new()
             .severity(Severity::Warning)
             .icon(IconName::Warning)
-            .title(format!("{name} is not available while the laptop is off."))
+            .title(format!("{name} is not available while the {pc} is off."))
             .description(question)
             .actions_slot(
                 h_flex()
                     .gap_1()
                     .child(
-                        side_button("wait-for-laptop", "Wait for the laptop").on_click(
+                        side_button("wait-for-pc", format!("Wait for the {pc}")).on_click(
                             move |_, _, cx| {
                                 state.update(cx, |state, _| {
                                     state.waiting.insert(session.clone());

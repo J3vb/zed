@@ -187,7 +187,7 @@ impl Render for NewTaskDialog {
             row(
                 "Runs on",
                 picker("task-pc", self.pc.label().to_string(), choices),
-                Some(words::stops_when_off(self.pc).into()),
+                my_pcs_ui::when_off(self.pc, cx).map(Into::into),
             )
         });
 
