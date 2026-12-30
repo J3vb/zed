@@ -1,7 +1,7 @@
 use gpui::{AnyElement, App, Div, ElementId, SharedString, prelude::*};
 use ui::{TintColor, prelude::*};
 
-pub(crate) fn card(cx: &App) -> Div {
+pub fn card(cx: &App) -> Div {
     let colors = cx.theme().colors();
     v_flex()
         .w_full()
@@ -13,7 +13,7 @@ pub(crate) fn card(cx: &App) -> Div {
         .bg(colors.elevated_surface_background)
 }
 
-pub(crate) fn note(text: impl Into<SharedString>) -> Label {
+pub fn note(text: impl Into<SharedString>) -> Label {
     Label::new(text).size(LabelSize::Small).color(Color::Muted)
 }
 
@@ -28,19 +28,19 @@ pub(crate) fn title_and_note(
         .child(note(description))
 }
 
-pub(crate) fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id, label)
         .size(ButtonSize::Medium)
         .style(ButtonStyle::Tinted(TintColor::Accent))
 }
 
-pub(crate) fn side_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+pub fn side_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id, label)
         .size(ButtonSize::Medium)
         .style(ButtonStyle::Outlined)
 }
 
-pub(crate) fn buttons(buttons: impl IntoIterator<Item = Button>) -> Div {
+pub fn buttons(buttons: impl IntoIterator<Item = Button>) -> Div {
     h_flex().gap_2().flex_wrap().children(buttons)
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn status_row(
         .child(title_and_note(title, description))
 }
 
-pub(crate) fn line(cx: &App) -> AnyElement {
+pub fn line(cx: &App) -> AnyElement {
     div()
         .w_full()
         .h_px()
@@ -76,6 +76,6 @@ pub(crate) fn line(cx: &App) -> AnyElement {
 }
 
 /// The color of everything that is working, the same in every list.
-pub(crate) fn working_color(cx: &App) -> Color {
+pub fn working_color(cx: &App) -> Color {
     Color::Custom(cx.theme().colors().terminal_ansi_cyan)
 }

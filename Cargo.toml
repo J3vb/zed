@@ -182,6 +182,7 @@ members = [
     "crates/sandbox",
     "crates/sandbox_linux",
     "crates/sandbox_linux_test",
+    "crates/scheduled_tasks",
     "crates/schema_generator",
     "crates/screen_capture",
     "crates/search",
@@ -209,6 +210,7 @@ members = [
     "crates/tab_switcher",
     "crates/tabular_data_preview",
     "crates/task",
+    "crates/task_chats",
     "crates/tasks_ui",
     "crates/telemetry",
     "crates/telemetry_events",
@@ -455,6 +457,7 @@ rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
+scheduled_tasks = { path = "crates/scheduled_tasks" }
 screen_capture = { path = "crates/screen_capture" }
 second_brain = { path = "crates/second_brain" }
 second_brain_ui = { path = "crates/second_brain_ui" }
@@ -481,6 +484,7 @@ system_specs = { path = "crates/system_specs" }
 tab_switcher = { path = "crates/tab_switcher" }
 tabular_data_preview = { path = "crates/tabular_data_preview"}
 task = { path = "crates/task" }
+task_chats = { path = "crates/task_chats" }
 tasks_ui = { path = "crates/tasks_ui" }
 telemetry = { path = "crates/telemetry" }
 telemetry_events = { path = "crates/telemetry_events" }

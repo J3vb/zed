@@ -6589,6 +6589,7 @@ impl Sidebar {
         };
         let is_running = status == AgentThreadStatus::Running;
         let (timestamp, timestamp_color) = voice_task_line(thread.metadata.thread_id, cx)
+            .or_else(|| scheduled_tasks::thread_line(&thread.metadata, is_running, cx))
             .or_else(|| my_pcs_ui::thread_line(&thread.metadata, is_running, &timestamp, cx))
             .unwrap_or((timestamp, Color::Muted));
 
@@ -6600,7 +6601,10 @@ impl Sidebar {
         let (icon, icon_svg) = if is_draft {
             (IconName::Circle, None)
         } else {
-            (thread.icon, thread.icon_from_external_svg.clone())
+            (
+                scheduled_tasks::thread_icon(&thread.metadata, cx).unwrap_or(thread.icon),
+                thread.icon_from_external_svg.clone(),
+            )
         };
 
         let title_generating = thread.is_title_generating

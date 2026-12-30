@@ -23,6 +23,7 @@ menu.workspace = true
 project.workspace = true
 recent_projects.workspace = true
 remote.workspace = true
+scheduled_tasks.workspace = true
 second_brain_ui.workspace = true
 settings.workspace = true
 settings_sync.workspace = true

@@ -56,6 +56,13 @@ where
 }
 
 impl StubAgentServer<StubAgentConnection> {
+    /// With the connection of [`set_stub_agent_connection`] when there is one.
+    pub fn registered() -> Self {
+        STUB_AGENT_CONNECTION
+            .with(|cell| cell.borrow().clone())
+            .map_or_else(Self::default_response, Self::new)
+    }
+
     pub fn default_response() -> Self {
         let conn = StubAgentConnection::new();
         conn.set_next_prompt_action(|thread, cx| {

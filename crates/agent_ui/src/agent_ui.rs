@@ -85,8 +85,8 @@ pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
 pub use conversation_view::open_markdown_in_workspace;
 pub use conversation_view::{
-    ConversationView, StateChange, set_chat_banner, set_connections_elsewhere,
-    set_message_box_button,
+    ConversationView, StateChange, add_chat_banner, add_message_box_button, set_chat_start_note,
+    set_connections_elsewhere, set_profile_note,
 };
 pub use external_source_prompt::ExternalSourcePrompt;
 pub(crate) use mode_selector::ModeSelector;
@@ -587,7 +587,7 @@ impl Agent {
                 Rc::new(agent_servers::CustomAgentServer::new(name.clone()))
             }
             #[cfg(any(test, feature = "test-support"))]
-            Self::Stub => Rc::new(crate::test_support::StubAgentServer::default_response()),
+            Self::Stub => Rc::new(crate::test_support::StubAgentServer::registered()),
         }
     }
 }

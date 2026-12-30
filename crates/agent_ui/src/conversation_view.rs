@@ -890,30 +890,60 @@ fn connection_elsewhere(
 type ChatButton =
     dyn Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>;
 
-struct MessageBoxButton(Rc<ChatButton>);
+#[derive(Default)]
+struct MessageBoxButtons(Vec<Rc<ChatButton>>);
 
-impl gpui::Global for MessageBoxButton {}
+impl gpui::Global for MessageBoxButtons {}
 
 /// Adds a button next to the models in the message box of every chat.
-pub fn set_message_box_button(
+pub fn add_message_box_button(
     button: impl Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>
     + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(MessageBoxButton(Rc::new(button)));
+    cx.default_global::<MessageBoxButtons>()
+        .0
+        .push(Rc::new(button));
 }
 
-struct ChatBanner(Rc<ChatButton>);
+#[derive(Default)]
+struct ChatBanners(Vec<Rc<ChatButton>>);
 
-impl gpui::Global for ChatBanner {}
+impl gpui::Global for ChatBanners {}
 
 /// Shows something above the message box of a chat.
-pub fn set_chat_banner(
+pub fn add_chat_banner(
     banner: impl Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>
     + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(ChatBanner(Rc::new(banner)));
+    cx.default_global::<ChatBanners>().0.push(Rc::new(banner));
+}
+
+type ChatNote = dyn Fn(&Entity<AcpThread>, &App) -> Option<AnyElement>;
+
+struct ChatStartNote(Rc<ChatNote>);
+
+impl gpui::Global for ChatStartNote {}
+
+/// Shows something under the first message of a chat.
+pub fn set_chat_start_note(
+    note: impl Fn(&Entity<AcpThread>, &App) -> Option<AnyElement> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ChatStartNote(Rc::new(note)));
+}
+
+struct ProfileNote(Rc<ChatNote>);
+
+impl gpui::Global for ProfileNote {}
+
+/// Shows something in place of the profiles, in chats where they cannot be chosen.
+pub fn set_profile_note(
+    note: impl Fn(&Entity<AcpThread>, &App) -> Option<AnyElement> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ProfileNote(Rc::new(note)));
 }
 
 pub struct ConversationView {

@@ -1,0 +1,223 @@
+//! The sentences on the screens.
+
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc, Weekday};
+use pc_link::PcKind;
+
+use crate::{
+    git_changes::ProjectPlace,
+    schedule::Repeat,
+    store::{NotIncluded, Run, RunState, Task},
+};
+
+pub(crate) fn sentence(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let mut letters = text.chars();
+    let mut text: String = match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => return text,
+    };
+    if !text.ends_with(['.', '!', '?']) {
+        text.push('.');
+    }
+    text
+}
+
+pub(crate) fn weekday(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+fn day(time: DateTime<Utc>) -> NaiveDate {
+    time.with_timezone(&Local).date_naive()
+}
+
+pub(crate) fn clock(time: DateTime<Utc>) -> String {
+    time.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+/// Such as "today at 08:00" and "Monday 4 January at 09:00".
+pub(crate) fn moment(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let date = day(time);
+    let days = (date - day(now)).num_days();
+    let name = match days {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        _ => date.format("%A %-d %B").to_string(),
+    };
+    format!("{name} at {}", clock(time))
+}
+
+/// Such as "Today, 08:14" and "23 Dec, 08:00", for in a list.
+pub(crate) fn short_moment(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let date = day(time);
+    let name = if date == day(now) {
+        "Today".into()
+    } else {
+        date.format("%-d %b").to_string()
+    };
+    format!("{name}, {}", clock(time))
+}
+
+/// Such as "23 to 29 December".
+pub(crate) fn period(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
+    let (from, to) = (day(from), day(to));
+    if from == to {
+        to.format("%-d %B").to_string()
+    } else if from.month() == to.month() {
+        format!("{} to {}", from.format("%-d"), to.format("%-d %B"))
+    } else {
+        format!("{} to {}", from.format("%-d %B"), to.format("%-d %B"))
+    }
+}
+
+pub(crate) fn schedule(task: &Task, pc: PcKind) -> String {
+    let repeat = match task.repeat {
+        Repeat::EveryDay => "Every day".to_string(),
+        Repeat::Weekdays => "Weekdays".to_string(),
+        Repeat::OnceAWeek(day) => format!("Every {}", weekday(day)),
+    };
+    format!(
+        "{repeat} at {}, on the {}, with {}",
+        task.time.format("%H:%M"),
+        pc.lowercase(),
+        task.model_name
+    )
+}
+
+pub(crate) fn projects(task: &Task) -> String {
+    let names: Vec<&str> = task
+        .projects
+        .iter()
+        .map(|project| project.name.as_str())
+        .collect();
+    format!("Projects: {}. Read only.", names.join(", "))
+}
+
+/// More than one day, so it is worth to tell.
+fn covers_more(run: &Run) -> bool {
+    run.is_late && run.started_at - run.covers_from > TimeDelta::hours(36)
+}
+
+pub(crate) fn result(run: &Run) -> String {
+    match &run.state {
+        RunState::Working => "Working".into(),
+        RunState::NeedsInput => "The agent asks you something.".into(),
+        RunState::Done if covers_more(run) => format!(
+            "Done. Covers {}, the {} was off.",
+            period(run.covers_from, run.started_at),
+            run.pc.lowercase()
+        ),
+        RunState::Done => "Done".into(),
+        RunState::Stopped => "Stopped".into(),
+        RunState::Failed(reason) => format!("Failed. {reason}"),
+        RunState::Interrupted => "Zed was closed during this run.".into(),
+    }
+}
+
+pub(crate) fn started(run: &Run) -> String {
+    let time = clock(run.started_at);
+    if covers_more(run) {
+        format!(
+            "Started at {time}, when the {} came back. One run for {}.",
+            run.pc.lowercase(),
+            period(run.covers_from, run.started_at)
+        )
+    } else {
+        format!("Started at {time}.")
+    }
+}
+
+/// Above the answer in the chat.
+pub(crate) fn chat_line(run: &Run, now: DateTime<Utc>) -> String {
+    let verb = if run.state.is_active() {
+        "Runs on the"
+    } else {
+        "Ran on the"
+    };
+    let moment = moment(run.started_at, now);
+    if run.state.is_active() {
+        format!(
+            "Scheduled task. {verb} {}, started {moment}.",
+            run.pc.lowercase()
+        )
+    } else {
+        format!("Scheduled task. {verb} {}, {moment}.", run.pc.lowercase())
+    }
+}
+
+pub(crate) fn chat_catch_up(run: &Run) -> Option<String> {
+    covers_more(run).then(|| {
+        format!(
+            "One summary for {}. The {} was off.",
+            period(run.covers_from, run.started_at),
+            run.pc.lowercase()
+        )
+    })
+}
+
+pub(crate) fn not_included(files: &[NotIncluded]) -> Option<String> {
+    let pc = files.first()?.pc;
+    let parts: Vec<String> = files
+        .iter()
+        .map(|part| {
+            let word = if part.files == 1 { "file" } else { "files" };
+            format!("{} {word} in {}", part.files, part.project)
+        })
+        .collect();
+    let is_one = files.iter().map(|part| part.files).sum::<usize>() == 1;
+    Some(format!(
+        "Not included: {} on the {} that {} not in Git yet.",
+        parts.join(", "),
+        pc.lowercase(),
+        if is_one { "is" } else { "are" }
+    ))
+}
+
+/// What the agent gets next to the prompt of the person.
+pub(crate) fn context_for_agent(
+    run: &Run,
+    projects: &[ProjectPlace],
+    not_here: &[&str],
+    changes: &str,
+) -> String {
+    let time = |time: DateTime<Utc>| {
+        time.with_timezone(&Local)
+            .format("%A %-d %B %Y %H:%M")
+            .to_string()
+    };
+    let mut text = format!(
+        "This is a scheduled task. Nobody is at the computer, so do not ask questions: give your \
+         answer in one go, in the language of the task.\n\
+         You can read files, but not change them and not run commands.\n\
+         It is now {}. The period to cover starts at {}.\n",
+        time(run.started_at),
+        time(run.covers_from),
+    );
+    if let [first, others @ ..] = projects
+        && !others.is_empty()
+    {
+        let names: Vec<&str> = others.iter().map(|project| project.name.as_str()).collect();
+        text.push_str(&format!(
+            "You can only open files of {}. For {}, use what is below.\n",
+            first.name,
+            names.join(", ")
+        ));
+    }
+    if !not_here.is_empty() {
+        text.push_str(&format!(
+            "Not on this PC, so say that you could not look at it: {}.\n",
+            not_here.join(", ")
+        ));
+    }
+    text.push_str("\nThis is what Git says about each project.\n\n");
+    text.push_str(changes);
+    text
+}

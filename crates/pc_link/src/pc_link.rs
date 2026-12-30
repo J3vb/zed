@@ -48,6 +48,13 @@ pub enum PcKind {
 }
 
 impl PcKind {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Laptop => Self::Desktop,
+            Self::Desktop => Self::Laptop,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Laptop => "Laptop",

@@ -82,7 +82,7 @@ pub(crate) fn init(link: &Entity<PcLink>, cx: &mut App) {
         this
     });
     cx.set_global(GlobalLocalModel(model));
-    agent_ui::set_chat_banner(banner, cx);
+    agent_ui::add_chat_banner(banner, cx);
     agent_ui::set_model_note(
         |model, cx| {
             let is_local = model.as_ref().split('/').next() == Some(LLAMA_CPP.0.as_ref());
@@ -155,7 +155,8 @@ impl LocalModel {
     }
 }
 
-fn is_off(cx: &App) -> bool {
+/// The llama.cpp models are on the laptop, and that one is off.
+pub fn is_off(cx: &App) -> bool {
     cx.try_global::<GlobalLocalModel>().is_some_and(|model| {
         let model = model.0.read(cx);
         model.is_off && is_at(&LlamaCppLanguageModelProvider::api_url(cx), model.address)
@@ -263,18 +264,40 @@ fn local_model(thread: &Thread, cx: &App) -> Option<SharedString> {
 }
 
 /// Without the folder and the end of a model file.
-fn short_name(model: &str) -> SharedString {
+pub fn short_name(model: &str) -> SharedString {
     let name = model.rsplit(['/', '\\']).next().unwrap_or(model);
     SharedString::from(name.trim_end_matches(".gguf").to_string())
 }
 
-struct Other {
-    model: LanguageModel,
-    question: String,
+/// A model that is not local.
+pub struct OtherModel {
+    pub model: LanguageModel,
+    /// Such as "ChatGPT". Nothing when each use can cost money.
+    pub subscription: Option<&'static str>,
 }
 
-/// Another model for a chat: one that a subscription pays for if there is one.
-fn other_model(cx: &App) -> Option<Other> {
+impl OtherModel {
+    fn question(&self) -> String {
+        match self.subscription {
+            Some(name) => format!("Continue this chat with your {name} subscription?"),
+            None => format!(
+                "Continue this chat with {}? It can cost money.",
+                self.model.provider_name.0
+            ),
+        }
+    }
+}
+
+pub fn subscription_name(provider: &LanguageModelProviderId) -> Option<&'static str> {
+    SUBSCRIPTIONS
+        .iter()
+        .find(|(id, _)| *id == provider.0.as_ref())
+        .map(|(_, name)| *name)
+}
+
+/// Another model than the local one: one that a subscription pays for if there is
+/// one.
+pub fn other_model(cx: &App) -> Option<OtherModel> {
     let registry = LanguageModelRegistry::read_global(cx);
     let mut providers: Vec<_> = registry
         .providers()
@@ -304,14 +327,10 @@ fn other_model(cx: &App) -> Option<Other> {
             .or_else(|| provider.default_model(cx))
             .or_else(|| provider.recommended_models(cx).first().cloned())
             .or_else(|| models.first().cloned())?;
-        let question = match subscription(&id).and_then(|index| SUBSCRIPTIONS.get(index)) {
-            Some((_, name)) => format!("Continue this chat with your {name} subscription?"),
-            None => format!(
-                "Continue this chat with {}? It can cost money.",
-                provider.name().0
-            ),
-        };
-        Some(Other { model, question })
+        Some(OtherModel {
+            model,
+            subscription: subscription_name(&id),
+        })
     })
 }
 
@@ -334,7 +353,7 @@ fn banner(
     let other = other_model(cx);
     let question = other.as_ref().map_or_else(
         || "This chat goes on when the laptop is on again.".to_string(),
-        |other| other.question.clone(),
+        OtherModel::question,
     );
     Some(
         Callout::new()
