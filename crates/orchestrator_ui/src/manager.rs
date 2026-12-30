@@ -23,7 +23,7 @@ use orchestrator::{
 };
 use pc_link::{PcKind, PcLink, PcLinkEvent};
 use pc_sync::{PcSync, ProjectFolder, other_pc};
-use util::ResultExt as _;
+use util::{ResultExt as _, path_list::PathList};
 
 use crate::{
     board::{Act, Ask, Board, MAX_DONE, Row, ToPush, Unsent},
@@ -511,8 +511,10 @@ impl Orchestrator {
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectFolder>> {
         let describing = match PcSync::global(cx) {
-            Some(sync) => sync.read(cx).describe_folder(folder.clone(), cx),
-            None => Task::ready(ProjectFolder {
+            Some(sync) => sync
+                .read(cx)
+                .describe(vec![PathList::new(&[folder.clone()])], cx),
+            None => Task::ready(vec![(PathList::default(), vec![ProjectFolder {
                 key: folder.to_string_lossy().into_owned(),
                 old_keys: Vec::new(),
                 name: folder
@@ -520,10 +522,15 @@ impl Orchestrator {
                     .map_or_else(|| "Project".into(), |name| name.to_string_lossy().into()),
                 git_address: None,
                 inside: String::new(),
-            }),
+            }])]),
         };
         cx.spawn(async move |this, cx| {
-            let project = describing.await;
+            let project = describing
+                .await
+                .into_iter()
+                .flat_map(|(_, folders)| folders)
+                .next()
+                .context("this project has no folder")?;
             this.update(cx, |this, cx| {
                 this.looking_up.remove(&folder);
                 this.queue

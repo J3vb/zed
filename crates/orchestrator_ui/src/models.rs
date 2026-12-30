@@ -84,7 +84,7 @@ pub(crate) fn local(cx: &App) -> (Option<Model>, bool) {
         [model] => Some(model.clone()),
         _ => None,
     });
-    let works = model.is_some() && !my_pcs_ui::local_model_is_off(cx);
+    let works = model.is_some() && !my_pcs_ui::is_laptop_model_off(cx);
     (model.map(|model| zed_model(&model)), works)
 }
 

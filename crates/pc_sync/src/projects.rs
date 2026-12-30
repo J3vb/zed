@@ -8,7 +8,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use collections::HashMap;
 use serde::{Deserialize, Serialize};
-use util::command::{Stdio, new_command};
+use util::{
+    command::{Stdio, new_command},
+    path_list::PathList,
+};
 
 /// A folder of a project, named in a way that both PCs understand.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +30,16 @@ impl ProjectFolder {
     fn repository_key(&self) -> &str {
         self.key.split('#').next().unwrap_or(&self.key)
     }
+}
+
+/// Whether these are the folders of one project, on whichever PC.
+pub fn is_same_project(one: &[ProjectFolder], other: &[ProjectFolder]) -> bool {
+    one.len() == other.len()
+        && one.iter().zip(other).all(|(one, other)| {
+            one.key == other.key
+                || one.old_keys.contains(&other.key)
+                || other.old_keys.contains(&one.key)
+        })
 }
 
 /// The folders on this PC of the projects that the other PC knows too.
@@ -48,6 +61,20 @@ impl KnownFolders {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &PathBuf)> {
         self.by_key.iter()
+    }
+
+    /// The folders of a project that both PCs know, when they exist.
+    pub fn find(&self, folders: &[ProjectFolder]) -> Option<PathList> {
+        let paths = folders
+            .iter()
+            .map(|folder| {
+                std::iter::once(&folder.key)
+                    .chain(&folder.old_keys)
+                    .find_map(|key| self.by_key.get(key))
+                    .filter(|path| path.is_dir())
+            })
+            .collect::<Option<Vec<&PathBuf>>>()?;
+        (!paths.is_empty()).then(|| PathList::new(&paths))
     }
 
     fn keys_of(&self, path: &Path) -> Vec<String> {

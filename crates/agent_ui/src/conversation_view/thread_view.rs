@@ -5865,15 +5865,16 @@ impl ThreadView {
         #[cfg(not(feature = "audio"))]
         let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
 
-        let message_box_button = (!self.is_subagent())
-            .then(|| {
-                cx.try_global::<super::MessageBoxButton>()?.0.clone()(
-                    &self.server_view,
-                    &self.thread,
-                    cx,
-                )
-            })
-            .flatten();
+        let profile_note = cx
+            .try_global::<super::ProfileNote>()
+            .and_then(|note| note.0(&self.thread, cx));
+        let message_box_buttons: Vec<AnyElement> = cx
+            .try_global::<super::MessageBoxButtons>()
+            .filter(|_| !self.is_subagent())
+            .into_iter()
+            .flat_map(|buttons| &buttons.0)
+            .filter_map(|button| button(&self.server_view, &self.thread, cx))
+            .collect();
 
         h_flex()
             .py_2()
@@ -5981,8 +5982,11 @@ impl ThreadView {
                                     .children(discard_draft_button)
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
-                                    .children(message_box_button)
-                                    .children(self.profile_selector.clone())
+                                    .children(message_box_buttons)
+                                    .map(|this| match profile_note {
+                                        Some(note) => this.child(note),
+                                        None => this.children(self.profile_selector.clone()),
+                                    })
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
                                         None => this
@@ -7865,7 +7869,14 @@ impl ThreadView {
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
-                    centered_container(rendered.into_any_element()).into_any_element()
+                    let note = (index == 0)
+                        .then(|| cx.try_global::<super::ChatStartNote>()?.0(&this.thread, cx))
+                        .flatten();
+                    centered_container(match note {
+                        Some(note) => v_flex().child(rendered).child(note).into_any_element(),
+                        None => rendered,
+                    })
+                    .into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
                         || this.has_pending_request_elicitation(cx);
@@ -14830,11 +14841,14 @@ impl Render for ThreadView {
                 |this, version| this.child(self.render_new_version_callout(&version, cx)),
             )
             .children(self.render_token_limit_callout(cx))
-            .children(cx.try_global::<super::ChatBanner>().and_then(|banner| {
-                (!self.is_subagent())
-                    .then(|| banner.0(&self.server_view, &self.thread, cx))
-                    .flatten()
-            }))
+            .children(
+                cx.try_global::<super::ChatBanners>()
+                    .filter(|_| !self.is_subagent())
+                    .into_iter()
+                    .flat_map(|banners| &banners.0)
+                    .filter_map(|banner| banner(&self.server_view, &self.thread, cx))
+                    .collect::<Vec<_>>(),
+            )
             .children(self.render_request_elicitations(cx))
             .child(self.render_message_editor(window, cx))
     }

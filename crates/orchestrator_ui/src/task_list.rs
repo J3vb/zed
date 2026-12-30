@@ -207,7 +207,7 @@ fn row(
 fn limits(orchestrator: &Orchestrator, cx: &App) -> Div {
     let colors = cx.theme().colors();
     let slots = orchestrator.local_slots(cx);
-    let is_off = my_pcs_ui::local_model_is_off(cx);
+    let is_off = my_pcs_ui::is_laptop_model_off(cx);
     let text = if is_off {
         "Laptop off".to_string()
     } else if slots.waiting > 0 {
