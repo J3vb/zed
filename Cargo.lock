@@ -11851,6 +11851,7 @@ dependencies = [
  "gpui",
  "pc_link",
  "pc_sync",
+ "second_brain_ui",
  "ui",
  "util",
  "workspace",
@@ -17005,6 +17006,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "diffy",
  "dirs",
  "dunce",
  "hex",
@@ -17017,6 +17019,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "similar",
  "smol",
  "sqlez",
  "sysinfo 0.39.6",
@@ -17046,9 +17049,12 @@ dependencies = [
  "language",
  "log",
  "markdown",
+ "parking_lot",
  "paths",
+ "pc_link",
  "project",
  "second_brain",
+ "serde",
  "serde_json",
  "settings",
  "tempfile",
@@ -17060,6 +17066,7 @@ dependencies = [
  "url",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

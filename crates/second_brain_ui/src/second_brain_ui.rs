@@ -4,6 +4,8 @@ mod agent_link;
 mod agent_writes_tab;
 mod note_editor;
 mod notes_tab;
+mod pc_notes;
+mod pc_views;
 mod second_brain_page;
 mod store;
 
@@ -13,6 +15,7 @@ use gpui::{App, Window, actions, prelude::*};
 use second_brain::AgentWriteStatus;
 use workspace::{MultiWorkspace, Toast, Workspace, notifications::NotificationId};
 
+pub use pc_notes::{NotesOnPcs, notes_on_pcs};
 pub use second_brain_page::SecondBrainPage;
 pub use store::{SecondBrainStore, StoreEvent};
 
@@ -48,7 +51,8 @@ fn init_with_state_dir(state_dir: PathBuf, cx: &mut App) {
                 }
                 StoreEvent::FolderChanged
                 | StoreEvent::NotesChanged
-                | StoreEvent::SyncStatusChanged => {}
+                | StoreEvent::SyncStatusChanged
+                | StoreEvent::OtherPcChanged => {}
             },
         )
         .detach();

@@ -10,6 +10,7 @@ use markdown::Markdown;
 use second_brain::{
     AgentWrite, AgentWriteStatus, ListNotesQuery, NoteDocument, NoteSummary, ProjectInfo,
     ProjectScope, SearchHit, SearchNotesQuery, SyncState, SyncStatus, WorkspaceProject,
+    note_sync::ConflictTexts,
 };
 use ui::{Callout, Indicator, Severity, TintColor, Tooltip, prelude::*};
 use util::paths::PathExt as _;
@@ -18,6 +19,8 @@ use workspace::Workspace;
 use crate::{
     note_editor::{Draft, NoteEditor, NoteTarget},
     notes_tab::relative_time,
+    pc_notes::other_pc,
+    pc_views::Moving,
     store::{OpenedBrain, SecondBrainStore, StoreEvent},
 };
 
@@ -51,7 +54,8 @@ pub struct SecondBrainPage {
     pub(crate) error: Option<SharedString>,
     loaded: bool,
     workspace_folder: Option<PathBuf>,
-    setup_folder: PathBuf,
+    pub(crate) setup_folder: PathBuf,
+    pub(crate) moving: Moving,
     reload_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -65,6 +69,8 @@ pub(crate) struct PageData {
     /// The results, when something is typed in the search field.
     pub(crate) hits: Option<(String, Vec<SearchHit>)>,
     pub(crate) document: Option<NoteDocument>,
+    /// Both versions, when the note was changed on both PCs.
+    pub(crate) conflict: Option<ConflictTexts>,
     pub(crate) agent_writes: Vec<AgentWrite>,
 }
 
@@ -119,6 +125,10 @@ fn load(opened: &OpenedBrain, request: LoadRequest) -> Result<(Filter, PageData)
         .selected_path
         .and_then(|path| brain.read_note(&path, None).ok())
         .or_else(|| first_path.and_then(|path| brain.read_note(&path, None).ok()));
+    let conflict = match &document {
+        Some(document) => opened.note_sync.conflict(&document.path)?,
+        None => None,
+    };
     Ok((
         filter,
         PageData {
@@ -127,6 +137,7 @@ fn load(opened: &OpenedBrain, request: LoadRequest) -> Result<(Filter, PageData)
             notes,
             hits,
             document,
+            conflict,
             agent_writes: opened.agent_writes.list()?,
         },
     ))
@@ -166,7 +177,11 @@ impl SecondBrainPage {
             error: None,
             loaded: false,
             workspace_folder,
-            setup_folder: paths::home_dir().join("Second Brain"),
+            setup_folder: store
+                .read(cx)
+                .folder()
+                .map_or_else(|| paths::home_dir().join("Second Brain"), Into::into),
+            moving: Moving::default(),
             reload_task: Task::ready(()),
             _subscriptions: vec![
                 cx.subscribe(&search, |this, _, event, cx| {
@@ -189,6 +204,7 @@ impl SecondBrainPage {
                     StoreEvent::SyncStatusChanged => {
                         cx.notify();
                     }
+                    StoreEvent::OtherPcChanged => this.other_pc_changed(cx),
                     StoreEvent::AgentWriteResolved(_) => {}
                 }),
             ],
@@ -199,6 +215,7 @@ impl SecondBrainPage {
             this.start_editing(draft, window, cx);
         }
         this.reload(cx);
+        this.other_pc_changed(cx);
         this
     }
 
@@ -296,6 +313,7 @@ impl SecondBrainPage {
         }
         self.editor = None;
         self.tab = Tab::Notes;
+        self.store.update(cx, |store, _| store.forget_choice());
         self.selected_path = Some(path);
         self.reload(cx);
     }
@@ -351,7 +369,7 @@ impl SecondBrainPage {
         .detach_and_log_err(cx);
     }
 
-    fn choose_folder(&mut self, use_directly: bool, cx: &mut Context<Self>) {
+    pub(crate) fn choose_folder(&mut self, use_directly: bool, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -368,6 +386,7 @@ impl SecondBrainPage {
                 if use_directly {
                     this.use_setup_folder(cx);
                 }
+                this.other_pc_changed(cx);
                 cx.notify();
             })
         })
@@ -449,10 +468,13 @@ impl SecondBrainPage {
                         ),
                     )
                     .child(
-                        Label::new(
+                        Label::new(if other_pc(cx).is_some() {
+                            "The folder is made if it does not exist yet. Your desktop gets a \
+                             copy of the notes."
+                        } else {
                             "The folder is made if it does not exist yet. If it is a Git \
-                             repository, notes sync automatically.",
-                        )
+                             repository, notes sync automatically."
+                        })
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     ),
@@ -529,6 +551,9 @@ impl SecondBrainPage {
     }
 
     fn render_sync_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if let Some(status) = self.render_pc_status(cx) {
+            return status;
+        }
         let Some(status) = self.store.read(cx).sync_status().cloned() else {
             return h_flex()
                 .child(
@@ -648,6 +673,9 @@ impl Render for SecondBrainPage {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().editor_background);
+        if let Some(pc) = self.has_to_move(cx) {
+            return root.child(self.render_moving(pc, cx));
+        }
         if self.store.read(cx).folder().is_none() {
             return root.child(self.render_setup(cx));
         }
@@ -663,6 +691,10 @@ impl Render for SecondBrainPage {
                 self.error
                     .is_some()
                     .then(|| div().px_4().pt_3().children(self.render_error())),
+            )
+            .children(
+                self.render_pc_banner(cx)
+                    .map(|banner| div().px_4().pt_3().child(banner)),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
