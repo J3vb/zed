@@ -162,11 +162,16 @@ impl EditTask {
     }
 
     fn find_projects(cx: &mut Context<Self>) -> Job<()> {
-        let Some(sync) = PcSync::global(cx) else {
-            return Job::ready(());
-        };
-        let found = sync.read(cx).describe(PcSync::project_list(cx), cx);
+        // Zed cannot read the project list of a window while it handles a click in
+        // that window, so this waits until that is done.
         cx.spawn(async move |this, cx| {
+            let found = cx.update(|cx| {
+                let sync = PcSync::global(cx)?;
+                Some(sync.read(cx).describe(PcSync::project_list(cx), cx))
+            });
+            let Some(found) = found else {
+                return;
+            };
             let found = found.await;
             this.update(cx, |this, cx| {
                 for (_, folders) in found {

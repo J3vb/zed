@@ -449,15 +449,16 @@ impl ScheduledTasks {
         if projects.is_empty() || !self.has_other_pc(cx) {
             return;
         }
-        let places = sync.read(cx).find_here(
-            projects
+        // Zed cannot read the project list of a window while it handles a click in
+        // that window, so this waits until that is done.
+        self.looking_at_files = cx.spawn(async move |this, cx| {
+            let folders = projects
                 .iter()
                 .map(|project| project.folders.clone())
-                .collect(),
-            cx,
-        );
-        self.looking_at_files = cx.spawn(async move |this, cx| {
-            let places = places.await;
+                .collect();
+            let places = cx
+                .update(|cx| sync.read(cx).find_here(folders, cx))
+                .await;
             this.update(cx, |this, cx| {
                 let sync = sync.read(cx);
                 let files: FilesNotInGit = projects
@@ -863,7 +864,7 @@ async fn start_chat(
             model: Some(model),
             profile: Some(PROFILE.into()),
             title: task.name.clone().into(),
-            prompt: vec![task.prompt.clone().into(), context_block(context)],
+            prompt: vec![format!("{} ", task.prompt).into(), context_block(context)],
         },
         cx,
     )

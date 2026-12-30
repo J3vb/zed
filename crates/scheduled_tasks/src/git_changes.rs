@@ -171,16 +171,22 @@ async fn describe(
             "--no-merged=HEAD",
             "--sort=-committerdate",
             MAX_BRANCHES,
-            "--format=%(refname:short), last commit %(committerdate:short): %(subject)",
+            // `origin/HEAD` is only another name for one of the other branches.
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short), last commit \
+             %(committerdate:short): %(subject)%(end)",
             "refs/heads",
             "refs/remotes",
         ],
     )
     .await
     .unwrap_or_default();
-    if !open_branches.trim().is_empty() {
+    let open_branches: Vec<&str> = open_branches
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if !open_branches.is_empty() {
         text.push_str("\nBranches with work that is not in the branch above:\n");
-        text.push_str(open_branches.trim_end());
+        text.push_str(&open_branches.join("\n"));
         text.push('\n');
     }
     Ok((text, tips))
