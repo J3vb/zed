@@ -186,6 +186,10 @@ impl Workspace {
         Some(
             div()
                 .debug_selector(|| "full-area-page".into())
+                // The editor behind the page has tab stops too. In a group of its own,
+                // the next tab stop of a page is never one of those.
+                .tab_group()
+                .tab_index(isize::MAX)
                 .occlude()
                 .absolute()
                 .inset_0()

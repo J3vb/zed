@@ -1,5 +1,5 @@
 //! What to do with one project or chat, given what both PCs have and what they
-//! last agreed on. Only the desktop decides, so both PCs can never decide
+//! last agreed on. Only the client decides, so both PCs can never decide
 //! something different.
 
 use std::collections::BTreeMap;

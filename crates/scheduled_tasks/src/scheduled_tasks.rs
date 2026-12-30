@@ -107,7 +107,7 @@ struct Active {
 pub(crate) struct Missed {
     pub task: Task,
     pub at: DateTime<Utc>,
-    /// The PC that is off. This can be the laptop for its model only.
+    /// The PC that is off. This can be the other PC for its model only.
     pub pc_off: PcKind,
     /// Where the run can go on with another model.
     pub is_waiting: bool,
@@ -174,7 +174,7 @@ impl ScheduledTasks {
         let mut subscriptions = vec![cx.subscribe(&link, |this, _, event, cx| match event {
             PcLinkEvent::Connected => this.share(cx),
             PcLinkEvent::Disconnected => cx.notify(),
-            PcLinkEvent::Asked => {}
+            PcLinkEvent::Asked | PcLinkEvent::RoleChanged => {}
         })];
         subscriptions.extend(
             PcSync::global(cx).map(|sync| cx.observe(&sync, |this, _, cx| this.look_at_files(cx))),
@@ -214,6 +214,12 @@ impl ScheduledTasks {
 
     fn now(&self, cx: &App) -> DateTime<Utc> {
         (self.clock)(cx)
+    }
+
+    /// The PC that is on the most.
+    pub(crate) fn server_pc(&self, cx: &App) -> PcKind {
+        let link = self.link.read(cx);
+        link.server_pc().unwrap_or(link.this_pc())
     }
 
     pub(crate) fn this_pc(&self, cx: &App) -> PcKind {
@@ -495,7 +501,7 @@ impl ScheduledTasks {
                 let pc_off = if pc != this_pc && !self.is_connected(cx) {
                     pc
                 } else if pc == this_pc && models::needs_laptop_that_is_off(&task.model, cx) {
-                    PcKind::Laptop
+                    my_pcs_ui::model_pc(cx)
                 } else {
                     return None;
                 };

@@ -2,7 +2,6 @@
 
 use chrono::{DateTime, Datelike as _, Local};
 use orchestrator::{Ending, Group, Problem, State, WaitingFor};
-use pc_link::PcKind;
 
 use crate::manager::Shown;
 
@@ -146,17 +145,10 @@ pub(crate) fn status(shown: &Shown, now: i64) -> Option<String> {
     }
 }
 
-/// "the laptop", or "this PC" when it is the one that the person uses.
-pub(crate) fn stops_when_off(pc: PcKind) -> &'static str {
-    match pc {
-        PcKind::Desktop => "Stops when this PC is off",
-        PcKind::Laptop => "Goes on when this PC is off",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use orchestrator::{Kind, Model, NewTask, Task, TaskId, worktree::ChangedFile};
+    use pc_link::PcKind;
 
     use super::*;
     use crate::board::Row;

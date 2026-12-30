@@ -18,7 +18,7 @@ use crate::{
 
 /// Moving the notes from Git to the connection between the PCs.
 pub(crate) struct Moving {
-    pub(crate) look: LaptopLook,
+    pub(crate) look: ServerLook,
     pub(crate) is_busy: bool,
     pub(crate) github_failed: bool,
     pub(crate) look_task: Task<()>,
@@ -27,7 +27,7 @@ pub(crate) struct Moving {
 impl Default for Moving {
     fn default() -> Self {
         Self {
-            look: LaptopLook::Looking,
+            look: ServerLook::Looking,
             is_busy: false,
             github_failed: false,
             look_task: Task::ready(()),
@@ -35,7 +35,7 @@ impl Default for Moving {
     }
 }
 
-pub(crate) enum LaptopLook {
+pub(crate) enum ServerLook {
     Looking,
     NotSetUp,
     Found(FirstLook),
@@ -95,6 +95,13 @@ fn pc_icon(pc: Pc) -> IconName {
     }
 }
 
+fn pc_off_icon(pc: Pc) -> IconName {
+    match pc {
+        Pc::Laptop => IconName::LaptopOff,
+        Pc::Desktop => IconName::ScreenOff,
+    }
+}
+
 pub(crate) fn pc_label(pc: Pc) -> &'static str {
     match pc {
         Pc::Laptop => "Laptop",
@@ -111,22 +118,23 @@ fn open_my_pcs(window: &mut Window, cx: &mut App) {
 }
 
 impl SecondBrainPage {
-    /// The PC that this is, when its notes still have to move over.
-    pub(crate) fn has_to_move(&self, cx: &App) -> Option<Pc> {
-        let this_pc = other_pc(cx)?.pc.other();
+    /// The other PC, when the notes of this one still have to move over.
+    pub(crate) fn has_to_move(&self, cx: &App) -> Option<OtherPc> {
+        let other = other_pc(cx)?;
         let store = self.store.read(cx);
         if store.folder().is_none() {
-            return (this_pc == Pc::Desktop).then_some(this_pc);
+            return other.is_server.then_some(other);
         }
         store
             .overview()
             .is_some_and(|overview| !overview.is_on)
-            .then_some(this_pc)
+            .then_some(other)
     }
 
     pub(crate) fn other_pc_changed(&mut self, cx: &mut Context<Self>) {
-        if self.has_to_move(cx) == Some(Pc::Desktop) && !self.moving.is_busy {
-            self.look_at_laptop(cx);
+        let is_client = self.has_to_move(cx).is_some_and(|other| other.is_server);
+        if is_client && !self.moving.is_busy {
+            self.look_at_server(cx);
         }
         let has_conflict = self.selected_path.as_ref().is_some_and(|path| {
             self.store
@@ -140,21 +148,21 @@ impl SecondBrainPage {
         cx.notify();
     }
 
-    pub(crate) fn look_at_laptop(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn look_at_server(&mut self, cx: &mut Context<Self>) {
         let is_connected = other_pc(cx).is_some_and(|other| other.status == Status::Connected);
         if !is_connected {
-            self.moving.look = LaptopLook::Looking;
+            self.moving.look = ServerLook::Looking;
             self.moving.look_task = Task::ready(());
             return;
         }
-        let look = pc_notes::look_at_laptop(self.setup_folder.clone(), cx);
+        let look = pc_notes::look_at_server(self.setup_folder.clone(), cx);
         self.moving.look_task = cx.spawn(async move |this, cx| {
             let result = look.await;
             this.update(cx, |this, cx| {
                 this.moving.look = match result {
-                    Ok(Some(look)) => LaptopLook::Found(look),
-                    Ok(None) => LaptopLook::NotSetUp,
-                    Err(error) => LaptopLook::Failed(format!("{error:#}").into()),
+                    Ok(Some(look)) => ServerLook::Found(look),
+                    Ok(None) => ServerLook::NotSetUp,
+                    Err(error) => ServerLook::Failed(format!("{error:#}").into()),
                 };
                 cx.notify();
             })
@@ -547,24 +555,26 @@ impl SecondBrainPage {
         }
     }
 
-    pub(crate) fn render_moving(&self, pc: Pc, cx: &mut Context<Self>) -> AnyElement {
-        let laptop = other_pc(cx).map_or_else(|| "your laptop".into(), |other| other.name);
-        let (title, text, content) = match pc {
-            Pc::Laptop => (
-                "Your laptop keeps your Second Brain",
+    pub(crate) fn render_moving(&self, other: OtherPc, cx: &mut Context<Self>) -> AnyElement {
+        let (title, text, content) = if other.is_server {
+            (
+                format!("Get your Second Brain on this {}", other.pc.other().name()),
+                format!(
+                    "The notes come directly from {}. This PC keeps a copy, so you can work when \
+                     the {} is off.",
+                    other.name,
+                    other.pc.name()
+                ),
+                self.render_moving_client(&other, cx),
+            )
+        } else {
+            (
+                format!("Your {} keeps your Second Brain", other.pc.other().name()),
                 "From now on your notes go directly between your PCs. They no longer go through \
                  GitHub."
                     .to_string(),
-                self.render_moving_laptop(cx),
-            ),
-            Pc::Desktop => (
-                "Get your Second Brain on this desktop",
-                format!(
-                    "The notes come directly from {laptop}. This desktop keeps a copy, so you \
-                     can work when the laptop is off."
-                ),
-                self.render_moving_desktop(cx),
-            ),
+                self.render_moving_server(other.pc.other(), cx),
+            )
         };
         v_flex()
             .id("second-brain-moving")
@@ -589,7 +599,7 @@ impl SecondBrainPage {
             .into_any_element()
     }
 
-    fn render_moving_laptop(&self, cx: &mut Context<Self>) -> Div {
+    fn render_moving_server(&self, this_pc: Pc, cx: &mut Context<Self>) -> Div {
         let store = self.store.read(cx);
         let count = store.overview().map_or(0, |overview| overview.note_count);
         let folder = store
@@ -602,7 +612,7 @@ impl SecondBrainPage {
                 IconName::Warning,
                 Color::Warning,
                 "Can not reach GitHub",
-                "Notes that are only there would be missing. Your notes on this laptop are safe.",
+                "Notes that are only there would be missing. Your notes on this PC are safe.",
             )
         } else {
             status_row(
@@ -639,9 +649,9 @@ impl SecondBrainPage {
             .child(
                 card(cx)
                     .child(status_row(
-                        IconName::Laptop,
+                        pc_icon(this_pc),
                         Color::Muted,
-                        format!("{} on this laptop", notes(count)),
+                        format!("{} on this {}", notes(count), this_pc.name()),
                         format!("They stay in {folder}. A backup is made first."),
                     ))
                     .child(github)
@@ -658,96 +668,94 @@ impl SecondBrainPage {
             .child(buttons)
     }
 
-    fn render_moving_desktop(&self, cx: &mut Context<Self>) -> Div {
-        let is_connected = other_pc(cx).is_some_and(|other| other.status == Status::Connected);
+    fn render_moving_client(&self, other: &OtherPc, cx: &mut Context<Self>) -> Div {
+        let is_connected = other.status == Status::Connected;
+        let name = other.pc.name();
         let look = if !is_connected {
             card(cx).child(status_row(
-                IconName::LaptopOff,
+                pc_off_icon(other.pc),
                 Color::Warning,
-                "The laptop is not connected",
+                format!("The {name} is not connected"),
                 "Turn it on and open Zed there. This page goes on by itself.",
             ))
         } else {
             match &self.moving.look {
-                LaptopLook::Looking => card(cx).child(status_row(
-                    IconName::Laptop,
+                ServerLook::Looking => card(cx).child(status_row(
+                    pc_icon(other.pc),
                     Color::Muted,
-                    "Looking on the laptop",
+                    format!("Looking on the {name}"),
                     "This takes a few seconds.",
                 )),
-                LaptopLook::NotSetUp => card(cx).child(status_row(
-                    IconName::Laptop,
+                ServerLook::NotSetUp => card(cx).child(status_row(
+                    pc_icon(other.pc),
                     Color::Warning,
-                    "Not set up on the laptop yet",
-                    "Open Second Brain on the laptop first. This page goes on by itself.",
+                    format!("Not set up on the {name} yet"),
+                    format!("Open Second Brain on the {name} first. This page goes on by itself."),
                 )),
-                LaptopLook::Failed(message) => card(cx).child(status_row(
+                ServerLook::Failed(message) => card(cx).child(status_row(
                     IconName::Warning,
                     Color::Warning,
                     "Can not look at the notes",
                     message.clone(),
                 )),
-                LaptopLook::Found(look) => card(cx)
+                ServerLook::Found(look) => card(cx)
                     .child(status_row(
-                        IconName::Laptop,
+                        pc_icon(other.pc),
                         Color::Muted,
-                        format!("{} on the laptop", notes(look.notes_on_other)),
+                        format!("{} on the {name}", notes(look.notes_on_other)),
                         if look.notes_on_other == 1 {
-                            "It is copied to this desktop."
+                            "It is copied to this PC."
                         } else {
-                            "They are copied to this desktop."
+                            "They are copied to this PC."
                         },
                     ))
                     .when(look.notes_only_here > 0, |this| {
                         this.child(status_row(
-                            IconName::Screen,
+                            pc_icon(other.pc.other()),
                             Color::Muted,
-                            format!("{} only on this desktop", notes(look.notes_only_here)),
+                            format!("{} only on this PC", notes(look.notes_only_here)),
                             if look.notes_only_here == 1 {
-                                "It is added to the laptop. Nothing is overwritten."
+                                format!("It is added to the {name}. Nothing is overwritten.")
                             } else {
-                                "They are added to the laptop. Nothing is overwritten."
+                                format!("They are added to the {name}. Nothing is overwritten.")
                             },
                         ))
                     }),
             }
         };
         let can_start = is_connected
-            && matches!(self.moving.look, LaptopLook::Found(_))
+            && matches!(self.moving.look, ServerLook::Found(_))
             && !self.moving.is_busy;
         let folder = self.setup_folder.compact().to_string_lossy().into_owned();
         v_flex()
             .gap_6()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(note("Folder on this desktop"))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .p_2()
-                            .border_1()
-                            .border_color(cx.theme().colors().border)
-                            .rounded_md()
-                            .child(
-                                Icon::new(IconName::Folder)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Label::new(folder).truncate_start()),
-                            )
-                            .child(
-                                Button::new("choose-notes-folder", "Choose…")
-                                    .disabled(self.moving.is_busy)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.choose_folder(false, cx)),
-                                    ),
-                            ),
-                    ),
+                v_flex().gap_1().child(note("Folder on this PC")).child(
+                    h_flex()
+                        .gap_2()
+                        .p_2()
+                        .border_1()
+                        .border_color(cx.theme().colors().border)
+                        .rounded_md()
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(folder).truncate_start()),
+                        )
+                        .child(
+                            Button::new("choose-notes-folder", "Choose…")
+                                .disabled(self.moving.is_busy)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.choose_folder(false, cx)),
+                                ),
+                        ),
+                ),
             )
             .child(look)
             .child(
@@ -764,10 +772,7 @@ fn render_connection_banner(other: &OtherPc) -> Option<AnyElement> {
     let name = other.pc.name();
     let callout = Callout::new()
         .severity(Severity::Warning)
-        .icon(match other.pc {
-            Pc::Laptop => IconName::LaptopOff,
-            Pc::Desktop => IconName::ScreenOff,
-        });
+        .icon(pc_off_icon(other.pc));
     let callout = match other.status {
         Status::Off => callout
             .title(format!("{} is off", pc_label(other.pc)))
@@ -780,8 +785,8 @@ fn render_connection_banner(other: &OtherPc) -> Option<AnyElement> {
                 .description(
                     "Your notes are saved on this PC. Check that both PCs are on the same network.",
                 );
-            // The laptop only waits, the desktop does the searching.
-            if other.pc == Pc::Laptop {
+            // The server only waits, the client does the searching.
+            if other.is_server {
                 callout.actions_slot(side_button("search-again", "Try again").on_click(
                     |_, _, cx| {
                         if let Some(link) = PcLink::global(cx) {

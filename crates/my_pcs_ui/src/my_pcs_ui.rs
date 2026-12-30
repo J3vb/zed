@@ -10,10 +10,11 @@ mod start_with_windows;
 mod stay_awake;
 
 pub use local_model::{
-    OtherModel, is_off as is_laptop_model_off, other_model, short_name, subscription_name,
+    OtherModel, is_off as is_laptop_model_off, local_model_runs_on, model_pc, other_model,
+    short_name, subscription_name,
 };
 pub use parts::{buttons, card, line, main_button, note, side_button, working_color};
-pub use runs_on::{confirm_closing, project_badge};
+pub use runs_on::{confirm_closing, project_badge, when_off};
 
 use agent_ui::thread_metadata_store::ThreadMetadata;
 use futures::StreamExt as _;
@@ -22,7 +23,7 @@ use gpui::{
     Window, prelude::*,
 };
 use pc_backup::PcBackup;
-use pc_link::{FoundPc, Pairing, PairingCode, PcKind, PcLink, PcLinkEvent, Status};
+use pc_link::{FoundPc, Pairing, PairingCode, PcKind, PcLink, PcLinkEvent, Role, Status};
 use pc_sync::{PcSync, ProjectState, SyncStatus};
 use ui::{Callout, Severity, Switch, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -48,12 +49,15 @@ pub fn init(cx: &mut App) {
     if let Some(backup) = PcBackup::global(cx) {
         cx.observe(&backup, |_, cx| cx.refresh_windows()).detach();
     }
-    cx.subscribe(&link, |link, event, cx| {
+    cx.subscribe(&link, |link, event, cx| match event {
         // Only pop up for the first PC, so nobody else in the network can keep
         // opening windows here.
-        if matches!(event, PcLinkEvent::Asked) && link.read(cx).paired_pc().is_none() {
-            open_my_pcs(cx);
+        PcLinkEvent::Asked if link.read(cx).paired_pc().is_none() => open_my_pcs(cx),
+        // After a restart the client can only find the server when Zed is open there.
+        PcLinkEvent::RoleChanged => {
+            start_with_windows::set(link.read(cx).is_server()).log_err();
         }
+        _ => {}
     })
     .detach();
 }
@@ -219,6 +223,9 @@ pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -
     };
     v_flex()
         .id("my-pcs-page")
+        // Takes the focus when the page opens. Without it the focus can go on to the
+        // editor behind the settings, which closes them.
+        .tab_index(0)
         .size_full()
         .pt_2p5()
         .px_8()
@@ -243,7 +250,7 @@ fn content(
     let link = link_entity.read(cx);
     let pairing = link.pairing().cloned();
     let is_paired = link.paired_pc().is_some();
-    let is_laptop = link.this_pc() == PcKind::Laptop;
+    let role = link.role();
     let mut content = Vec::new();
     if let Some(problem) = link.problem() {
         content.push(
@@ -260,58 +267,98 @@ fn content(
         content.push(pairing_card(link_entity, pairing, cx));
     }
     if is_paired {
-        content.extend(paired(link_entity, backups, scroll, cx));
+        content.extend(paired(link_entity, backups, scroll, window, cx));
     } else if !has_question {
-        content.push(if is_laptop {
-            server_card(link_entity, cx)
-        } else {
-            search_card(link_entity, window, cx)
+        content.push(choose_role_card(link_entity, role, cx));
+        content.extend(match role {
+            Some(Role::Server) => waiting_card(link_entity, cx),
+            Some(Role::Client) => Some(search_card(link_entity, window, cx)),
+            None => None,
         });
     }
     content
 }
 
-fn server_card(link_entity: &Entity<PcLink>, cx: &App) -> AnyElement {
-    let link = link_entity.read(cx);
-    let is_on = link.is_server();
-    let can_be_found = is_on && link.problem().is_none();
+fn role_icon(role: Role) -> IconName {
+    match role {
+        Role::Server => IconName::Server,
+        Role::Client => IconName::Link,
+    }
+}
+
+fn choose_role_card(link: &Entity<PcLink>, selected: Option<Role>, cx: &App) -> AnyElement {
+    let choice = |role: Role, description: &'static str| {
+        let is_selected = selected == Some(role);
+        let link = link.clone();
+        let colors = cx.theme().colors();
+        h_flex()
+            .id(role.label())
+            .w_full()
+            .px_2()
+            .py_1p5()
+            .gap_3()
+            .rounded_md()
+            .border_1()
+            .map(|this| {
+                if is_selected {
+                    this.border_color(colors.border_focused)
+                        .bg(colors.element_selected)
+                } else {
+                    this.border_color(colors.border)
+                        .hover(|style| style.bg(colors.element_hover))
+                }
+            })
+            .cursor_pointer()
+            .child(Icon::new(role_icon(role)))
+            .child(title_and_note(role.label(), description))
+            .when(is_selected, |this| {
+                this.child(
+                    Icon::new(IconName::Check)
+                        .size(IconSize::Small)
+                        .color(Color::Accent),
+                )
+            })
+            .on_click(move |_, _, cx| link.update(cx, |link, cx| link.set_role(role, cx)))
+    };
     card(cx)
+        .child(title_and_note(
+            "What is this PC?",
+            "One PC is the server, the other one the client. You can switch them later.",
+        ))
         .child(
-            h_flex()
-                .child(title_and_note(
-                    "Use this PC as the server",
-                    "It keeps all projects, threads and notes.",
+            v_flex()
+                .gap_2()
+                .child(choice(
+                    Role::Server,
+                    "Keeps the main copy of your projects, threads and notes. Best for the PC \
+                     that is on the most.",
                 ))
-                .child(Switch::new("server", ToggleState::from(is_on)).on_click({
-                    let link = link_entity.clone();
-                    move |state, _, cx| {
-                        let is_on = *state == ToggleState::Selected;
-                        link.update(cx, |link, cx| link.set_is_server(is_on, cx));
-                        // After a restart the desktop can only find it when Zed is open.
-                        start_with_windows::set(is_on).log_err();
-                    }
-                })),
+                .child(choice(
+                    Role::Client,
+                    "Connects to the server. Has a copy too, so it works on when the server is \
+                     off.",
+                )),
         )
-        .when(can_be_found, |this| {
-            this.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size(IconSize::Small)
-                            .color(Color::Success),
-                    )
-                    .child(
-                        Label::new("Your other PC can find this laptop now.")
-                            .size(LabelSize::Small)
-                            .color(Color::Success),
-                    ),
-            )
+        .into_any_element()
+}
+
+fn waiting_card(link: &Entity<PcLink>, cx: &App) -> Option<AnyElement> {
+    if link.read(cx).problem().is_some() {
+        return None;
+    }
+    Some(
+        card(cx)
+            .child(status_row(
+                IconName::Check,
+                Color::Success,
+                "Your other PC can find this one now",
+                "On the other PC, open Settings, Network, My PCs and choose Client.",
+            ))
             .child(note(
                 "Windows may ask once if Zed may use your network. Allow it for private networks.",
             ))
-        })
-        .into_any_element()
+            .into_any_element(),
+    )
 }
 
 /// Only searches while the page shows it.
@@ -348,12 +395,11 @@ fn search_card(link: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> AnyE
     let is_searching = found.is_none();
     let found = found.unwrap_or_default();
     let (title, description) = if is_searching {
-        ("Looking for your laptop", "This takes a few seconds.")
+        ("Looking for the server", "This takes a few seconds.")
     } else if found.is_empty() {
         (
-            "No laptop found yet",
-            "On the laptop, open Settings, Network, My PCs and turn on \"Use this PC as the \
-             server\". Zed keeps looking.",
+            "No server found yet",
+            "On the other PC, open Settings, Network, My PCs and choose Server. Zed keeps looking.",
         )
     } else {
         ("Found on your home network", "You only connect once.")
@@ -361,6 +407,10 @@ fn search_card(link: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> AnyE
     card(cx)
         .child(title_and_note(title, description))
         .children(found.into_iter().map(|pc| {
+            let problem = {
+                let link = link.read(cx);
+                (link.this_pc() == pc.kind).then(|| link.same_kind_problem(&pc.name))
+            };
             h_flex()
                 .p_3()
                 .gap_3()
@@ -371,10 +421,13 @@ fn search_card(link: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> AnyE
                 .child(Icon::new(icon(pc.kind)))
                 .child(title_and_note(
                     pc.name.clone(),
-                    format!("{}, ready to connect", pc.kind.label()),
+                    problem
+                        .clone()
+                        .unwrap_or_else(|| format!("{}, ready to connect", pc.kind.label()).into()),
                 ))
                 .child(
                     main_button(SharedString::from(format!("connect-{}", pc.id)), "Connect")
+                        .disabled(problem.is_some())
                         .on_click({
                             let link = link.clone();
                             move |_, _, cx| {
@@ -411,8 +464,8 @@ fn pairing_card(link: &Entity<PcLink>, pairing: Pairing, cx: &App) -> AnyElement
             .child(buttons([cancel])),
         Pairing::WaitingForAllow { name, code } => card(cx)
             .child(title_and_note(
-                "Click Allow on your laptop",
-                format!("Check that {name} shows this code."),
+                format!("Click Allow on {name}"),
+                "Check that it shows the same code.",
             ))
             .child(code_field(&code, cx))
             .child(buttons([cancel]))
@@ -458,8 +511,10 @@ fn paired(
     link_entity: &Entity<PcLink>,
     backups: &OpenBackups,
     scroll: &ScrollHandle,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Vec<AnyElement> {
+    let roles = roles_card(link_entity, window, cx);
     let link = link_entity.read(cx);
     let Some(other) = link.paired_pc() else {
         return Vec::new();
@@ -536,11 +591,12 @@ fn paired(
             .child(note(if link.is_server() {
                 "Starts with Zed. No approval needed for this PC."
             } else {
-                "Starts with Zed. Finds the laptop by itself."
+                "Starts with Zed. Finds the server by itself."
             }))
             .child(note("Code goes through Git: push here, pull there."))
             .into_any_element(),
     );
+    content.extend(roles);
     content.extend(problems_card(cx));
     content.extend(notes_card(backups, scroll, cx));
     content.extend(projects_card(cx));
@@ -549,6 +605,113 @@ fn paired(
         content.extend(start_card(cx));
     }
     content
+}
+
+/// Which PC is the server, and the question before that changes.
+fn roles_card(link: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let is_asking = window.use_keyed_state("my-pcs-switch-roles", cx, |_, _| false);
+    let (role, this_pc, other, status) = {
+        let link = link.read(cx);
+        (
+            link.role()?,
+            link.this_pc(),
+            link.paired_pc()?.clone(),
+            link.status(),
+        )
+    };
+    let describe = |role| match role {
+        Role::Server => "Server. Keeps the main copy.",
+        Role::Client => "Client. Has a copy, and connects to the server.",
+    };
+    let set_asking = |asking: bool| {
+        let is_asking = is_asking.clone();
+        move |cx: &mut App| {
+            is_asking.update(cx, |is_asking, cx| {
+                *is_asking = asking;
+                cx.notify();
+            })
+        }
+    };
+    let must_update = matches!(status, Status::DifferentVersions { .. });
+    let content = card(cx)
+        .child(status_row(
+            icon(this_pc),
+            Color::Muted,
+            "This PC",
+            describe(role),
+        ))
+        .child(status_row(
+            icon(other.kind),
+            Color::Muted,
+            other.name.clone(),
+            describe(role.other()),
+        ))
+        .when(status != Status::Connected && !must_update, |this| {
+            this.child(note(format!(
+                "Is {} on, but does it not connect? Check there that it is the {}.",
+                other.name,
+                role.other().lowercase()
+            )))
+        })
+        .child(line(cx));
+    if !*is_asking.read(cx) || must_update {
+        let ask = set_asking(true);
+        return Some(
+            content
+                .child(
+                    h_flex()
+                        .child(title_and_note(
+                            format!("Make this PC the {}", role.other().lowercase()),
+                            if must_update {
+                                "First update Zed, so both PCs have the same version."
+                            } else {
+                                "The PCs switch roles. Nothing is lost."
+                            },
+                        ))
+                        .child(
+                            side_button("switch-roles", "Switch")
+                                .disabled(must_update)
+                                .on_click(move |_, _, cx| ask(cx)),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
+    let (stop, cancel) = (set_asking(false), set_asking(false));
+    let link = link.clone();
+    let explanation = if status == Status::Connected {
+        format!(
+            "{} becomes the {}. Both PCs keep everything they have, and connect again in a few \
+             seconds.",
+            other.name,
+            role.lowercase()
+        )
+    } else {
+        format!(
+            "{} is not connected, so it does not switch by itself. Do this there too, or the PCs \
+             can not find each other.",
+            other.name
+        )
+    };
+    Some(
+        content
+            .child(title_and_note(
+                format!("Make this PC the {}?", role.other().lowercase()),
+                explanation,
+            ))
+            .child(buttons([
+                main_button("switch-roles-now", "Switch now").on_click(move |_, _, cx| {
+                    stop(cx);
+                    link.update(cx, |link, cx| link.switch_roles(cx));
+                }),
+                side_button("cancel-switch", "Cancel").on_click(move |_, _, cx| cancel(cx)),
+            ]))
+            .child(note(
+                "Windows may ask on the new server if Zed may use your network. Allow it for \
+                 private networks.",
+            ))
+            .into_any_element(),
+    )
 }
 
 fn start_card(cx: &App) -> Option<AnyElement> {
@@ -562,7 +725,7 @@ fn start_card(cx: &App) -> Option<AnyElement> {
                 h_flex()
                     .child(title_and_note(
                         "Open Zed when Windows starts",
-                        "So your desktop finds the laptop after a restart.",
+                        "So your other PC finds this one after a restart.",
                     ))
                     .child(
                         Switch::new("open-with-windows", state).on_click(|state, _, cx| {

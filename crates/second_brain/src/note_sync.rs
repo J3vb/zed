@@ -1,6 +1,6 @@
 //! Keeps the notes of two PCs the same over a direct connection.
 //!
-//! The desktop runs [`NoteSync::sync`] and the laptop only answers it through
+//! The client runs [`NoteSync::sync`] and the server only answers it through
 //! [`NoteSync::answer`]. This file does not know how messages travel.
 
 use crate::SecondBrain;
@@ -71,6 +71,8 @@ pub enum Request {
     },
     Finish {
         folder: String,
+        /// The folder of the PC that sends this.
+        client_folder: String,
         agreed: BTreeMap<String, Hash>,
         conflicts: BTreeMap<String, Conflict>,
         /// The `chosen_over` of the listing that this sync worked with.
@@ -95,7 +97,7 @@ pub struct Listing {
     files: BTreeMap<String, Hash>,
     /// Notes that stay where they are for now.
     held: BTreeSet<String>,
-    /// The desktop version that was looked at when a version was chosen on the laptop.
+    /// The version of the client that was looked at when a version was chosen on the server.
     chosen_over: BTreeMap<String, Hash>,
 }
 
@@ -203,12 +205,22 @@ struct State {
     other_folder: String,
     /// What both PCs had when they last agreed. Changes are measured from here.
     agreed: BTreeMap<String, Hash>,
+    /// The version of the other PC for each choice that it does not know about yet.
     chosen_over: BTreeMap<String, Hash>,
     conflicts: BTreeMap<String, Conflict>,
     /// Choices that were undone and wait for a new one.
     reopened: BTreeMap<String, Conflict>,
     choices: BTreeMap<String, MadeChoice>,
     kept: Vec<KeptVersion>,
+}
+
+impl Conflict {
+    fn version_of(&self, pc: Pc) -> &Hash {
+        match pc {
+            Pc::Laptop => &self.laptop,
+            Pc::Desktop => &self.desktop,
+        }
+    }
 }
 
 struct Snapshot {
@@ -601,7 +613,7 @@ impl NoteSync {
         })
     }
 
-    /// What the laptop says to a question of the desktop.
+    /// What the server says to a question of the client.
     pub fn answer(&self, request: Request) -> Result<Response> {
         if !self.is_on() {
             return Ok(Response::Off);
@@ -668,6 +680,7 @@ impl NoteSync {
                 Ok(Response::Stored)
             }
             Request::Finish {
+                client_folder,
                 agreed,
                 conflicts: mut stored,
                 used_choices,
@@ -677,19 +690,23 @@ impl NoteSync {
                     self.check_path(path)?;
                     ensure!(
                         self.conflict_texts(path, conflict).is_some(),
-                        "The desktop did not send both versions of a note"
+                        "The client did not send both versions of a note"
                     );
                 }
+                // This PC needs them to combine changes once it is the client.
+                self.store_texts(&agreed)?;
+                let client = self.pc().other();
                 self.change_state(|state| {
                     state
                         .chosen_over
-                        .retain(|path, desktop| used_choices.get(path) != Some(desktop));
-                    // A version may have been chosen here while the desktop was busy.
+                        .retain(|path, version| used_choices.get(path) != Some(version));
+                    // A version may have been chosen here while the client was busy.
                     stored.retain(|path, conflict| {
-                        state.chosen_over.get(path) != Some(&conflict.desktop)
+                        state.chosen_over.get(path) != Some(conflict.version_of(client))
                     });
                     state.conflicts = stored;
                     state.agreed = agreed;
+                    state.other_folder = client_folder;
                 })?;
                 self.clean_up()?;
                 Ok(Response::Finished)
@@ -697,7 +714,7 @@ impl NoteSync {
         }
     }
 
-    /// Brings the notes of both PCs together. Runs on the desktop.
+    /// Brings the notes of both PCs together. Runs on the client.
     pub async fn sync<Ask, Answer>(&self, ask: Ask) -> Result<SyncOutcome>
     where
         Ask: Fn(Request) -> Answer,
@@ -728,7 +745,7 @@ impl NoteSync {
         let listing = match ask(Request::List).await? {
             Response::Listing(listing) => listing,
             Response::Off => return Ok(Round::OtherIsOff),
-            _ => bail!("The laptop gave an unexpected answer"),
+            _ => bail!("The other PC gave an unexpected answer"),
         };
         let local = self.snapshot()?;
         let state = self.change_state(|state| {
@@ -736,12 +753,13 @@ impl NoteSync {
                 forget_other_side(state);
                 state.other_folder = listing.folder.clone();
             }
-            // Choosing on the laptop replaces the desktop version that was seen there.
-            for (path, desktop) in &listing.chosen_over {
-                state.agreed.insert(path.clone(), desktop.clone());
+            // Choosing replaces the version of the other PC that was seen then.
+            for (path, version) in state.chosen_over.iter().chain(&listing.chosen_over) {
+                state.agreed.insert(path.clone(), version.clone());
             }
             state.clone()
         })?;
+        let used_choices = &state.chosen_over;
 
         let failed = self.failed.lock().clone();
         let paths = local
@@ -826,15 +844,15 @@ impl NoteSync {
             {
                 Response::Files(files) => files,
                 Response::Off => return Ok(Round::ChangedMeanwhile),
-                _ => bail!("The laptop gave an unexpected answer"),
+                _ => bail!("The other PC gave an unexpected answer"),
             };
-            // The laptop skips what is gone and stops when the answer gets too large.
+            // The server skips what is gone and stops when the answer gets too large.
             let Some((last, _)) = files.last() else {
                 round.changed_meanwhile = true;
                 break;
             };
             let Some(position) = needed.iter().position(|path| path == last) else {
-                bail!("The laptop sent a note that was not asked for");
+                bail!("The other PC sent a note that was not asked for");
             };
             let handled = needed.drain(..=position).collect::<BTreeSet<_>>();
             if files.len() < handled.len() {
@@ -845,7 +863,7 @@ impl NoteSync {
             for (path, text) in files {
                 ensure!(
                     handled.contains(&path),
-                    "The laptop sent a note that was not asked for"
+                    "The other PC sent a note that was not asked for"
                 );
                 let there = sha256_hex(text.as_bytes());
                 if listing.files.get(&path) != Some(&there) {
@@ -876,11 +894,15 @@ impl NoteSync {
                         local: Some((here.clone(), merged)),
                     }),
                     None => {
+                        let (laptop, desktop) = match self.pc() {
+                            Pc::Laptop => (own_text, text),
+                            Pc::Desktop => (text, own_text),
+                        };
                         let conflict = self.store_conflict(&ConflictTexts {
                             path: path.clone(),
                             before: before_text,
-                            laptop: text,
-                            desktop: own_text,
+                            laptop,
+                            desktop,
                         })?;
                         conflicts.insert(path, conflict);
                     }
@@ -906,26 +928,37 @@ impl NoteSync {
             match ask(request).await? {
                 Response::Stored => {}
                 Response::Off => return Ok(Round::ChangedMeanwhile),
-                _ => bail!("The laptop gave an unexpected answer"),
+                _ => bail!("The other PC gave an unexpected answer"),
             }
         }
+        let server = self.pc().other();
         let agreed = self.change_state(|state| {
             // A version may have been chosen here in the meantime.
-            conflicts.retain(|path, conflict| state.agreed.get(path) != Some(&conflict.laptop));
+            conflicts.retain(|path, conflict| {
+                state.chosen_over.get(path) != Some(conflict.version_of(server))
+            });
             state.conflicts = conflicts.clone();
             state.agreed.clone()
         })?;
         match ask(Request::Finish {
             folder: listing.folder,
+            client_folder: state.folder.clone(),
             agreed,
             conflicts,
             used_choices: listing.chosen_over,
         })
         .await?
         {
-            Response::Finished => Ok(Round::Done),
+            Response::Finished => {
+                self.change_state(|state| {
+                    state
+                        .chosen_over
+                        .retain(|path, version| used_choices.get(path) != Some(version));
+                })?;
+                Ok(Round::Done)
+            }
             Response::Off => Ok(Round::ChangedMeanwhile),
-            _ => bail!("The laptop gave an unexpected answer"),
+            _ => bail!("The other PC gave an unexpected answer"),
         }
     }
 
@@ -954,7 +987,7 @@ impl NoteSync {
                 round.changed_meanwhile = true;
                 return Ok(());
             }
-            _ => bail!("The laptop gave an unexpected answer"),
+            _ => bail!("The other PC gave an unexpected answer"),
         };
         let mut agreed = BTreeMap::new();
         for (put, outcome) in puts.into_iter().zip(outcomes) {
@@ -979,7 +1012,7 @@ impl NoteSync {
                 }
                 ChangeOutcome::ChangedMeanwhile => round.changed_meanwhile = true,
                 ChangeOutcome::Failed(message) => {
-                    log::error!("The laptop could not save the note {path}: {message}");
+                    log::error!("The other PC could not save the note {path}: {message}");
                     self.failed.lock().insert(path, message);
                 }
             }
@@ -1027,12 +1060,24 @@ impl NoteSync {
         self.change_state(|state| {
             for (path, hash) in agreed {
                 state.conflicts.remove(&path);
+                state.chosen_over.remove(&path);
                 match hash {
                     Some(hash) => state.agreed.insert(path, hash),
                     None => state.agreed.remove(&path),
                 };
             }
         })
+    }
+
+    fn store_texts(&self, hashes: &BTreeMap<String, Hash>) -> Result<()> {
+        for (path, hash) in hashes {
+            if !self.text_path(hash).exists()
+                && let Some(text) = self.read_version(path, hash)?
+            {
+                self.store_text(&text)?;
+            }
+        }
+        Ok(())
     }
 
     fn store_conflict(&self, texts: &ConflictTexts) -> Result<Conflict> {
@@ -1126,14 +1171,8 @@ impl NoteSync {
         let new_path = created.as_ref().map(|(path, _)| path.clone());
         self.change_state(|state| {
             if state.reopened.remove(path).is_none() {
-                match self.pc() {
-                    Pc::Laptop => state
-                        .chosen_over
-                        .insert(path.to_string(), conflict.desktop.clone()),
-                    Pc::Desktop => state
-                        .agreed
-                        .insert(path.to_string(), conflict.laptop.clone()),
-                };
+                let version = conflict.version_of(self.pc().other());
+                state.chosen_over.insert(path.to_string(), version.clone());
             }
             state.conflicts.remove(path);
             state.choices.insert(
@@ -1244,7 +1283,7 @@ impl NoteSync {
 }
 
 /// What the first sync will do for the folder `root`, without changing anything.
-/// `None` when the laptop is not set up yet.
+/// `None` when the server is not set up yet.
 pub async fn first_look<Ask, Answer>(root: &Path, ask: Ask) -> Result<Option<FirstLook>>
 where
     Ask: Fn(Request) -> Answer,
@@ -1253,7 +1292,7 @@ where
     let listing = match ask(Request::List).await? {
         Response::Listing(listing) => listing,
         Response::Off => return Ok(None),
-        _ => bail!("The laptop gave an unexpected answer"),
+        _ => bail!("The other PC gave an unexpected answer"),
     };
     let own_files = if root.join("notes").try_exists()? {
         list_files(root)?
@@ -1742,6 +1781,69 @@ mod tests {
             try_sync(laptop, desktop).expect("syncing"),
             SyncOutcome::Done
         );
+    }
+
+    #[test]
+    fn the_pcs_can_switch_roles() {
+        const BASE: &str = "# A\n\none\ntwo\nthree\nfour\nfive\n";
+        let (laptop, desktop) = pair();
+        laptop.write("shared/a.md", BASE);
+        desktop.write("shared/b.md", BASE);
+        sync(&laptop, &desktop);
+        laptop.write("shared/a.md", &BASE.replace("one", "laptop"));
+        desktop.write("shared/a.md", &BASE.replace("five", "desktop"));
+        desktop.write("shared/b.md", &BASE.replace("one", "laptop"));
+        laptop.write("shared/b.md", &BASE.replace("five", "desktop"));
+        // From here on the laptop is the client.
+        sync(&desktop, &laptop);
+        let both = BASE.replace("one", "laptop").replace("five", "desktop");
+        for pc in [&laptop, &desktop] {
+            assert_eq!(pc.read("shared/a.md").as_deref(), Some(both.as_str()));
+            assert_eq!(pc.read("shared/b.md").as_deref(), Some(both.as_str()));
+            assert!(pc.is_calm());
+        }
+    }
+
+    #[test]
+    fn a_choice_stays_made_when_the_pcs_switch_roles() {
+        for chooses_on_laptop in [true, false] {
+            for laptop_was_server in [true, false] {
+                let (laptop, desktop) = pair();
+                let (server, client) = if laptop_was_server {
+                    (&laptop, &desktop)
+                } else {
+                    (&desktop, &laptop)
+                };
+                laptop.write(PATH, "# Release steps\n\ntwo\n");
+                sync(server, client);
+                laptop.write(PATH, "# Release steps\n\non the laptop\n");
+                desktop.write(PATH, "# Release steps\n\non the desktop\n");
+                sync(server, client);
+                let chooser = if chooses_on_laptop { &laptop } else { &desktop };
+                let texts = chooser
+                    .sync
+                    .conflict(PATH)
+                    .expect("reading")
+                    .expect("a conflict");
+                assert!(texts.laptop.contains("on the laptop"));
+                assert!(texts.desktop.contains("on the desktop"));
+                let other_version = if chooses_on_laptop {
+                    Choice::Desktop
+                } else {
+                    Choice::Laptop
+                };
+                chooser
+                    .sync
+                    .choose(&texts, other_version)
+                    .expect("choosing");
+                sync(client, server);
+                for pc in [&laptop, &desktop] {
+                    let text = pc.read(PATH).expect("note");
+                    assert_eq!(text.contains("on the desktop"), chooses_on_laptop);
+                    assert!(pc.is_calm());
+                }
+            }
+        }
     }
 
     const PATH: &str = "projects/zed/notes/release-steps.md";

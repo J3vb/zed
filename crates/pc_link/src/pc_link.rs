@@ -1,6 +1,7 @@
-//! Connects two PCs on the home network: a laptop that is the server and a
-//! desktop. They find each other, pair once and stay connected. Other features
-//! send their data with [`PcLink::request`] and [`PcLink::handle`].
+//! Connects two PCs on the home network: a laptop and a desktop. The user picks
+//! which one is the server, and can switch that later. They find each other, pair
+//! once and stay connected. Other features send their data with
+//! [`PcLink::request`] and [`PcLink::handle`].
 
 mod connection;
 mod discovery;
@@ -85,6 +86,37 @@ impl PcKind {
     }
 }
 
+/// The server waits until the client connects and keeps the main copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Server,
+    Client,
+}
+
+impl Role {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Server => Self::Client,
+            Self::Client => Self::Server,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Server => "Server",
+            Self::Client => "Client",
+        }
+    }
+
+    pub fn lowercase(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Client => "client",
+        }
+    }
+}
+
 #[cfg(windows)]
 fn has_battery() -> bool {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -142,8 +174,24 @@ pub struct PairedPc {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
+    role: Option<Role>,
+    /// From before the user could choose a role.
+    #[serde(skip_serializing)]
     is_server: bool,
     paired: Option<PairedPc>,
+}
+
+impl Stored {
+    fn with_role(mut self) -> Self {
+        if self.role.is_none() {
+            if self.is_server {
+                self.role = Some(Role::Server);
+            } else if self.paired.is_some() {
+                self.role = Some(Role::Client);
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,12 +219,12 @@ impl Status {
 pub enum Pairing {
     /// The other PC has not shown its code yet.
     Connecting { name: SharedString },
-    /// This desktop waits for a click on the laptop.
+    /// This client waits for a click on the server.
     WaitingForAllow {
         name: SharedString,
         code: PairingCode,
     },
-    /// Another PC wants to connect to this laptop.
+    /// Another PC wants to connect to this server.
     Asked {
         name: SharedString,
         kind: PcKind,
@@ -226,6 +274,8 @@ pub enum PcLinkEvent {
     Disconnected,
     /// A new PC wants to connect and the user has to answer.
     Asked,
+    /// Here, or on the other PC.
+    RoleChanged,
 }
 
 impl gpui::EventEmitter<PcLinkEvent> for PcLink {}
@@ -255,8 +305,9 @@ impl PcLink {
             .read_kvp(&config.store_key)
             .log_err()
             .flatten()
-            .and_then(|text| serde_json::from_str(&text).log_err())
-            .unwrap_or_default();
+            .and_then(|text| serde_json::from_str::<Stored>(&text).log_err())
+            .unwrap_or_default()
+            .with_role();
         let mut this = Self {
             known: Arc::new(Mutex::new(stored.paired.as_ref().map(|pc| pc.id.clone()))),
             config,
@@ -279,8 +330,23 @@ impl PcLink {
         self.config.about.kind
     }
 
+    /// `None` until the user chose one.
+    pub fn role(&self) -> Option<Role> {
+        self.stored.role
+    }
+
     pub fn is_server(&self) -> bool {
-        self.stored.is_server
+        self.stored.role == Some(Role::Server)
+    }
+
+    /// The kind of the PC that is the server, when there are two.
+    pub fn server_pc(&self) -> Option<PcKind> {
+        let other = self.stored.paired.as_ref()?;
+        Some(if self.is_server() {
+            self.this_pc()
+        } else {
+            other.kind
+        })
     }
 
     pub fn paired_pc(&self) -> Option<&PairedPc> {
@@ -316,15 +382,30 @@ impl PcLink {
         }
     }
 
-    pub fn set_is_server(&mut self, is_server: bool, cx: &mut Context<Self>) {
-        if self.stored.is_server == is_server {
+    pub fn set_role(&mut self, role: Role, cx: &mut Context<Self>) {
+        if self.stored.role == Some(role) {
             return;
         }
-        self.stored.is_server = is_server;
+        self.stored.role = Some(role);
+        self.problem = None;
         self.stop_pairing();
         self.disconnected(cx);
         self.save(cx);
+        cx.emit(PcLinkEvent::RoleChanged);
         self.start_network(cx);
+        cx.notify();
+    }
+
+    /// Makes the server the client and the other way around. When the other PC is
+    /// not connected, the user has to do the same there.
+    pub fn switch_roles(&mut self, cx: &mut Context<Self>) {
+        let Some(role) = self.stored.role else {
+            return;
+        };
+        if self.status() == Status::Connected {
+            self.send(Header::SwitchRoles.into()).log_err();
+        }
+        self.set_role(role.other(), cx);
     }
 
     /// Starts looking for the other PC now, instead of a little later.
@@ -334,8 +415,8 @@ impl PcLink {
         }
     }
 
-    /// Laptops in the home network that a desktop can pair with, looked up
-    /// again and again until the receiver is dropped.
+    /// Servers in the home network that a client can pair with, looked up again
+    /// and again until the receiver is dropped.
     pub fn search(&self, cx: &App) -> mpsc::UnboundedReceiver<Vec<FoundPc>> {
         let (sender, receiver) = mpsc::unbounded();
         let port = self.config.port;
@@ -364,7 +445,7 @@ impl PcLink {
         }
     }
 
-    /// Asks a laptop to be allowed.
+    /// Asks a server to be allowed.
     pub fn pair(&mut self, found: FoundPc, cx: &mut Context<Self>) {
         self.problem = None;
         self.pairing = Some(Pairing::Connecting {
@@ -384,7 +465,7 @@ impl PcLink {
         cx.notify();
     }
 
-    /// Stops asking the laptop.
+    /// Stops asking the server.
     pub fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
         self.stop_pairing();
         self.start_network(cx);
@@ -414,7 +495,7 @@ impl PcLink {
         self.stored.paired = None;
         *self.known.lock() = None;
         self.save(cx);
-        if !self.stored.is_server {
+        if !self.is_server() {
             self.start_network(cx);
         }
         cx.notify();
@@ -440,7 +521,7 @@ impl PcLink {
     }
 
     fn start_network(&mut self, cx: &mut Context<Self>) {
-        if self.stored.is_server {
+        if self.is_server() {
             let known = self.known.clone();
             self.run_network(cx, async move |identity, about, port, events| {
                 Server {
@@ -453,7 +534,9 @@ impl PcLink {
                 .run()
                 .await
             });
-        } else if let Some(paired) = self.stored.paired.clone() {
+        } else if let (Some(Role::Client), Some(paired)) =
+            (self.stored.role, self.stored.paired.clone())
+        {
             self.run_network(cx, async move |identity, about, port, events| {
                 Client {
                     identity,
@@ -508,9 +591,13 @@ impl PcLink {
             Event::Failed(error) => {
                 log::warn!("my pcs: {error:#}");
                 self.problem = Some(format!("{error:#}").into());
-                if !self.stored.is_server {
+                if !self.is_server() {
                     self.stop_pairing();
                 }
+            }
+            Event::Asked { pc, answer, .. } if pc.kind == self.this_pc() => {
+                answer.send(false).ok();
+                self.problem = Some(self.same_kind_problem(&pc.name));
             }
             Event::Asked { pc, code, answer } => {
                 self.problem = None;
@@ -529,12 +616,18 @@ impl PcLink {
                 }
             }
             Event::Forgotten => {
-                self.problem = Some("The laptop removed this PC. Connect it again.".into());
+                self.problem = Some("The other PC removed this one. Connect it again.".into());
                 self.forget(cx);
             }
             Event::Connected { session, is_new } => self.on_connected(session, is_new, cx),
         }
         cx.notify();
+    }
+
+    /// Chats remember whether they run on the laptop or on the desktop.
+    pub fn same_kind_problem(&self, name: &str) -> SharedString {
+        let kind = self.this_pc().lowercase();
+        format!("{name} is a {kind} too. Zed can only connect a laptop with a desktop.").into()
     }
 
     fn on_connected(&mut self, session: Session, is_new: bool, cx: &mut Context<Self>) {
@@ -587,7 +680,7 @@ impl PcLink {
 
     fn connection_ended(&mut self, cx: &mut Context<Self>) {
         self.disconnected(cx);
-        if !self.stored.is_server {
+        if !self.is_server() {
             self.start_network(cx);
         }
     }
@@ -677,6 +770,11 @@ impl PcLink {
             Header::Removed => {
                 self.problem = Some("The other PC removed this one. Connect it again.".into());
                 self.forget(cx);
+            }
+            Header::SwitchRoles => {
+                if let Some(role) = self.stored.role {
+                    self.set_role(role.other(), cx);
+                }
             }
             Header::Ping | Header::Unknown => {}
         }

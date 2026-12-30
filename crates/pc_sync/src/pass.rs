@@ -1,4 +1,4 @@
-//! One round in which the desktop makes both PCs the same.
+//! One round in which the client makes both PCs the same.
 
 use std::collections::{BTreeMap, BTreeSet};
 

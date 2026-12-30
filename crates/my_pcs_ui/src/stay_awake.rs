@@ -1,4 +1,4 @@
-//! Keeps the laptop awake, so that the desktop can reach it.
+//! Keeps the server awake, so that the client can reach it.
 
 use std::time::{Duration, SystemTime};
 
@@ -114,7 +114,7 @@ impl StayAwake {
             return;
         };
         let link = link.read(cx);
-        if link.this_pc() != PcKind::Laptop || !link.is_server() {
+        if !link.is_server() {
             self.release();
             cx.defer(|cx| set_may_stay_awake(true, cx));
             return;
@@ -138,7 +138,7 @@ impl StayAwake {
         if !is_needed {
             self.release();
         } else if self.guard.is_none() && self.acquiring.is_none() {
-            let guard = cx.prevent_idle_sleep("The desktop uses this PC");
+            let guard = cx.prevent_idle_sleep("The other PC uses this one");
             self.acquiring = Some(cx.spawn(async move |this, cx| {
                 let guard = guard.await.log_err();
                 this.update(cx, |this, _| {
@@ -178,6 +178,7 @@ fn set_may_stay_awake(may: bool, cx: &mut App) {
 
 pub(crate) fn stay_awake_card(cx: &App) -> Option<AnyElement> {
     let stay_awake = &cx.try_global::<GlobalStayAwake>()?.0;
+    let has_battery = PcLink::global(cx)?.read(cx).this_pc() == PcKind::Laptop;
     let choices = stay_awake.read(cx).choices;
     let row = |title: &'static str, selected: When, with: fn(Choices, When) -> Choices| {
         let buttons = When::ALL.map(|(when, label)| {
@@ -203,7 +204,7 @@ pub(crate) fn stay_awake_card(cx: &App) -> Option<AnyElement> {
         card(cx)
             .child(title_and_note(
                 "Stay awake",
-                "A sleeping laptop is off for your desktop.",
+                "A server that sleeps is off for your other PC.",
             ))
             .child(row("Plugged in", choices.plugged_in, |choices, when| {
                 Choices {
@@ -211,15 +212,17 @@ pub(crate) fn stay_awake_card(cx: &App) -> Option<AnyElement> {
                     ..choices
                 }
             }))
-            .child(row("On battery", choices.on_battery, |choices, when| {
-                Choices {
-                    on_battery: when,
-                    ..choices
-                }
-            }))
-            .child(note(format!(
-                "With {LOW_BATTERY}% battery left, the laptop may always sleep."
-            )))
+            .when(has_battery, |this| {
+                this.child(row("On battery", choices.on_battery, |choices, when| {
+                    Choices {
+                        on_battery: when,
+                        ..choices
+                    }
+                }))
+                .child(note(format!(
+                    "With {LOW_BATTERY}% battery left, the laptop may always sleep."
+                )))
+            })
             .into_any_element(),
     )
 }

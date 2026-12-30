@@ -477,7 +477,7 @@ impl SecondBrainPage {
                     )
                     .child(
                         Label::new(if other_pc(cx).is_some() {
-                            "The folder is made if it does not exist yet. Your desktop gets a \
+                            "The folder is made if it does not exist yet. Your other PC gets a \
                              copy of the notes."
                         } else {
                             "The folder is made if it does not exist yet. If it is a Git \
@@ -681,8 +681,8 @@ impl Render for SecondBrainPage {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().editor_background);
-        if let Some(pc) = self.has_to_move(cx) {
-            return root.child(self.render_moving(pc, cx));
+        if let Some(other) = self.has_to_move(cx) {
+            return root.child(self.render_moving(other, cx));
         }
         if self.store.read(cx).folder().is_none() {
             return root.child(self.render_setup(cx));

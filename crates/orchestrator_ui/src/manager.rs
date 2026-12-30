@@ -141,7 +141,7 @@ impl Orchestrator {
                     }
                     cx.notify();
                 }
-                PcLinkEvent::Asked => {}
+                PcLinkEvent::Asked | PcLinkEvent::RoleChanged => {}
             }));
         }
         let (wake, woken) = mpsc::unbounded();
