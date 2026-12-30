@@ -1967,6 +1967,41 @@ impl NativeAgent {
         }
     }
 
+    /// Drops an idle session and its subagents without saving them, so that newer
+    /// content from another PC can replace what is stored. The task completes when
+    /// nothing of the old session is written any more.
+    pub fn discard_session(
+        &mut self,
+        session_id: &acp_v2::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let mut discarded = vec![session_id.clone()];
+        let mut index = 0;
+        while let Some(parent) = discarded.get(index).cloned() {
+            index += 1;
+            discarded.extend(self.sessions.iter().filter_map(|(id, session)| {
+                let is_child = session
+                    .thread
+                    .read(cx)
+                    .parent_thread_id()
+                    .is_some_and(|id| id == parent);
+                is_child.then(|| id.clone())
+            }));
+        }
+        let mut workers = Vec::new();
+        for id in discarded {
+            if let Some(session) = self.sessions.remove(&id) {
+                session.pending_save.lock().take();
+                workers.push(session.save_worker);
+            }
+        }
+        cx.background_spawn(async move {
+            for result in futures::future::join_all(workers).await {
+                result.log_err();
+            }
+        })
+    }
+
     fn save_thread(&mut self, thread: Entity<Thread>, cx: &mut Context<Self>) {
         let id = thread.read(cx).id().clone();
         let Some(session) = self.sessions.get(&id) else {

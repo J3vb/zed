@@ -13,10 +13,13 @@ path = "src/my_pcs_ui.rs"
 doctest = false
 
 [dependencies]
+agent_ui.workspace = true
+anyhow.workspace = true
 auto_update.workspace = true
 futures.workspace = true
 gpui.workspace = true
 pc_link.workspace = true
+pc_sync.workspace = true
 second_brain_ui.workspace = true
 ui.workspace = true
 util.workspace = true

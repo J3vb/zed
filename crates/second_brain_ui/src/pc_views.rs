@@ -800,10 +800,10 @@ fn render_connection_banner(other: &OtherPc) -> Option<AnyElement> {
 
 /// "Today, 14:10" becomes "today, 14:10".
 pub(crate) fn in_sentence(time: &str) -> String {
-    let is_day_name = ["Today", "Yesterday"]
+    let starts_with_capital = ["Today", "Yesterday", "Just now"]
         .iter()
         .any(|day| time.starts_with(day));
-    if is_day_name {
+    if starts_with_capital {
         time[..1].to_lowercase() + &time[1..]
     } else {
         time.to_string()
