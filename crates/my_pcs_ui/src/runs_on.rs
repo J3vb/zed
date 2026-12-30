@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(crate) fn init(cx: &mut App) {
-    agent_ui::set_message_box_button(button, cx);
+    agent_ui::add_message_box_button(button, cx);
     workspace::set_confirm_closing_zed(confirm_closing, cx);
 }
 

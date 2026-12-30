@@ -13471,6 +13471,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smol",
+ "task_chats",
  "tempfile",
  "ui",
  "util",
@@ -18993,6 +18994,29 @@ dependencies = [
  "shellexpand",
  "util",
  "zed_actions",
+]
+
+[[package]]
+name = "task_chats"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "agent",
+ "agent-client-protocol",
+ "agent_settings",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "fs",
+ "gpui",
+ "language_model",
+ "log",
+ "project",
+ "serde_json",
+ "settings",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
