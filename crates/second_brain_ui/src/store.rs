@@ -9,17 +9,19 @@ use futures::{
     future::Shared,
 };
 use gpui::{App, Context, Entity, EventEmitter, Global, Task, prelude::*};
+use parking_lot::Mutex;
 use second_brain::{
     AgentWrite, AgentWrites, GitSyncConfig, GitSyncCoordinator, NoteWatcher, SecondBrain,
-    SecondBrainConfig, SyncStatus, agent_writes_path, sync::GitSyncGate,
+    SecondBrainConfig, SyncStatus, agent_writes_path,
+    note_sync::{NoteSync, Pc},
+    start_git_sync,
 };
 use util::ResultExt as _;
-
-mod server;
 
 use crate::{
     agent_link::{self, AgentServer},
     note_editor::Draft,
+    pc_notes::{self, PcNotes},
 };
 
 const FOLDER_KEY: &str = "second_brain_folder";
@@ -31,6 +33,8 @@ pub enum StoreEvent {
     AgentWrote(AgentWrite),
     AgentWriteResolved(String),
     SyncStatusChanged,
+    /// The notes on the other PC, or the connection with it.
+    OtherPcChanged,
 }
 
 enum BackgroundEvent {
@@ -48,8 +52,20 @@ struct VersionedBackgroundEvent {
 pub struct OpenedBrain {
     pub brain: Arc<SecondBrain>,
     pub agent_writes: Arc<AgentWrites>,
-    pub sync: Option<GitSyncCoordinator>,
+    pub note_sync: NoteSync,
+    git_sync: Mutex<Option<Arc<GitSyncCoordinator>>>,
     _watcher: Option<NoteWatcher>,
+}
+
+impl OpenedBrain {
+    pub fn git_sync(&self) -> Option<Arc<GitSyncCoordinator>> {
+        self.git_sync.lock().clone()
+    }
+
+    pub(crate) fn stop_git_sync(&self) {
+        let git_sync = self.git_sync.lock().take();
+        drop(git_sync);
+    }
 }
 
 type SharedTask<T> = Shared<Task<Result<Arc<T>, Arc<anyhow::Error>>>>;
@@ -63,12 +79,13 @@ pub struct SecondBrainStore {
     opened: Option<SharedTask<OpenedBrain>>,
     server: Option<SharedTask<AgentServer>>,
     sync_status: Option<SyncStatus>,
-    sync_gate: Arc<GitSyncGate>,
-    server_access: Option<Arc<()>>,
-    generation: u64,
+    pub(crate) generation: u64,
+    pub(crate) pc_notes: PcNotes,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
     /// Text that was not saved yet, kept while another page is shown.
     pub(crate) draft: Option<Draft>,
+    /// Shown first the next time that the page opens.
+    pub(crate) note_to_show: Option<String>,
     _receive_events: Task<()>,
 }
 
@@ -85,6 +102,7 @@ impl SecondBrainStore {
         if store.read(cx).folder.is_some() {
             agent_link::register(&store, cx);
         }
+        pc_notes::init(&store, cx);
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -102,11 +120,11 @@ impl SecondBrainStore {
             opened: None,
             server: None,
             sync_status: None,
-            sync_gate: Arc::default(),
-            server_access: None,
             generation: 0,
+            pc_notes: PcNotes::default(),
             events_tx,
             draft: None,
+            note_to_show: None,
             _receive_events: cx.spawn(async move |this, cx| {
                 while let Some(versioned) = events_rx.next().await {
                     let result = this.update(cx, |this, cx| {
@@ -114,10 +132,14 @@ impl SecondBrainStore {
                             return;
                         }
                         match versioned.event {
-                            BackgroundEvent::NotesChanged => cx.emit(StoreEvent::NotesChanged),
+                            BackgroundEvent::NotesChanged => {
+                                cx.emit(StoreEvent::NotesChanged);
+                                this.notes_changed(cx);
+                            }
                             BackgroundEvent::AgentWrote(write) => {
                                 cx.emit(StoreEvent::AgentWrote(write))
                             }
+                            BackgroundEvent::SyncStatusChanged(_) if this.syncs_between_pcs() => {}
                             BackgroundEvent::SyncStatusChanged(status) => {
                                 this.sync_status = Some(status);
                                 cx.emit(StoreEvent::SyncStatusChanged);
@@ -138,17 +160,13 @@ impl SecondBrainStore {
     }
 
     pub fn sync_status(&self) -> Option<&SyncStatus> {
-        self.sync_status.as_ref().filter(|_| !self.server_mode())
+        self.sync_status.as_ref()
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) -> Task<Result<SyncStatus>> {
-        if self.server_mode() {
-            return Task::ready(Err(anyhow!("Git sync is paused in server mode")));
-        }
         let work = self.run(cx, |opened| {
             let sync = opened
-                .sync
-                .as_ref()
+                .git_sync()
                 .context("git sync is not enabled for this folder")?;
             Ok(sync.sync_now()?)
         });
@@ -165,6 +183,11 @@ impl SecondBrainStore {
             .ok();
             result
         })
+    }
+
+    pub(crate) fn forget_git_status(&mut self, cx: &mut Context<Self>) {
+        self.sync_status = None;
+        cx.emit(StoreEvent::SyncStatusChanged);
     }
 
     pub fn ask_first(&self) -> bool {
@@ -194,8 +217,6 @@ impl SecondBrainStore {
 
     /// Creates the folder when needed, and uses it on this PC from now on.
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) -> Task<Result<()>> {
-        // Existing approvals must never follow the user to a different notebook.
-        self.stop_sharing();
         let previous_folder = self.folder.replace(folder.clone());
         let previous_generation = self.generation;
         self.generation = self.generation.wrapping_add(1);
@@ -203,6 +224,7 @@ impl SecondBrainStore {
             self.opened.take(),
             self.server.take(),
             self.sync_status.take(),
+            std::mem::take(&mut self.pc_notes),
         );
         let opened = self.open(cx);
         cx.spawn(async move |this, cx| {
@@ -219,10 +241,11 @@ impl SecondBrainStore {
                 } else {
                     this.folder = previous_folder;
                     this.generation = previous_generation;
-                    (this.opened, this.server, this.sync_status) = previous;
+                    (this.opened, this.server, this.sync_status, this.pc_notes) = previous;
                     None
                 };
                 cx.emit(StoreEvent::FolderChanged);
+                this.refresh_overview(cx).detach();
                 cx.notify();
                 to_drop
             })?;
@@ -246,12 +269,12 @@ impl SecondBrainStore {
         let state_dir = self.state_dir.clone();
         let ask_first = self.ask_first;
         let generation = self.generation;
+        let this_pc = pc_notes::other_pc(cx).map_or(Pc::Desktop, |other| other.pc.other());
         let events_tx = self.events_tx.clone();
-        let sync_gate = self.sync_gate.clone();
         let opened = cx
             .background_spawn(async move {
                 open_brain(
-                    folder, &state_dir, ask_first, generation, events_tx, sync_gate,
+                    folder, &state_dir, ask_first, this_pc, generation, events_tx,
                 )
                 .map(Arc::new)
                 .map_err(Arc::new)
@@ -344,9 +367,9 @@ fn open_brain(
     folder: Option<PathBuf>,
     state_dir: &Path,
     ask_first: bool,
+    this_pc: Pc,
     generation: u64,
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
-    sync_gate: Arc<GitSyncGate>,
 ) -> Result<OpenedBrain> {
     let folder = folder.context("no folder for the notes was chosen")?;
     check_not_inside_repository(&folder)?;
@@ -374,9 +397,10 @@ fn open_brain(
                 .ok();
         })),
     ));
-    let sync = if is_git_repository {
+    let note_sync = NoteSync::open(brain.clone(), state_dir, this_pc)?;
+    let git_sync = if is_git_repository && !note_sync.is_on() {
         let sync_events_tx = events_tx.clone();
-        match GitSyncCoordinator::start_with_gate(
+        match start_git_sync(
             brain.clone(),
             GitSyncConfig::default(),
             Some(Arc::new(move |status| {
@@ -387,7 +411,6 @@ fn open_brain(
                     })
                     .ok();
             })),
-            sync_gate,
         ) {
             Ok(coordinator) => {
                 events_tx
@@ -396,7 +419,7 @@ fn open_brain(
                         event: BackgroundEvent::SyncStatusChanged(coordinator.status()),
                     })
                     .ok();
-                Some(coordinator)
+                Some(Arc::new(coordinator))
             }
             Err(error) => {
                 log::error!("Failed to start Second Brain Git sync: {error:#}");
@@ -430,7 +453,8 @@ fn open_brain(
     Ok(OpenedBrain {
         brain,
         agent_writes,
-        sync,
+        note_sync,
+        git_sync: Mutex::new(git_sync),
         _watcher: watcher,
     })
 }

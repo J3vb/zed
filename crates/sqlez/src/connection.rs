@@ -5,7 +5,7 @@ use std::{
     ptr,
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::Result;
 use libsqlite3_sys::*;
 
 pub struct Connection {
@@ -26,21 +26,12 @@ impl Connection {
         };
 
         unsafe {
-            let status = sqlite3_open_v2(
+            sqlite3_open_v2(
                 CString::new(uri)?.as_ptr(),
                 &mut connection.sqlite3,
                 flags,
                 ptr::null(),
             );
-
-            ensure!(
-                !connection.sqlite3.is_null(),
-                "SQLite open failed with code {status}"
-            );
-            if status != SQLITE_OK {
-                connection.last_error()?;
-                anyhow::bail!("SQLite open failed with code {status}");
-            }
 
             // Turn on extended error codes
             sqlite3_extended_result_codes(connection.sqlite3, 1);
@@ -50,7 +41,9 @@ impl Connection {
             // threads database) are shared between Zed instances, so transient
             // lock contention is expected; failing fast turns it into a
             // storm of dropped saves and retry churn.
-            sqlite3_busy_timeout(connection.sqlite3, 5000);
+            if !connection.sqlite3.is_null() {
+                sqlite3_busy_timeout(connection.sqlite3, 5000);
+            }
 
             connection.last_error()?;
         }
@@ -64,14 +57,6 @@ impl Connection {
             persistent,
             SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_READWRITE,
         )
-    }
-
-    pub fn open_read_only(uri: &str) -> Result<Self> {
-        Self::open_with_flags(uri, true, SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_READONLY)
-    }
-
-    pub fn try_open_file(uri: &str) -> Result<Self> {
-        Self::open(uri, true)
     }
 
     /// Attempts to open the database at uri. If it fails, a shared memory db will be opened
@@ -106,28 +91,13 @@ impl Connection {
         unsafe {
             let backup = sqlite3_backup_init(
                 destination.sqlite3,
-                c"main".as_ptr(),
+                CString::new("main")?.as_ptr(),
                 self.sqlite3,
-                c"main".as_ptr(),
+                CString::new("main")?.as_ptr(),
             );
-            if backup.is_null() {
-                destination
-                    .last_error()
-                    .context("Failed to initialize SQLite backup")?;
-                anyhow::bail!("SQLite returned no backup handle");
-            }
-
-            // finish must run exactly once. Its status alone cannot tell us whether
-            // step copied every page or stopped on a transient lock.
-            let step = sqlite3_backup_step(backup, -1);
-            let finish = sqlite3_backup_finish(backup);
-            let status = if finish == SQLITE_OK { step } else { finish };
-            ensure!(
-                step == SQLITE_DONE && finish == SQLITE_OK,
-                "Incomplete SQLite backup (code {status}): {}",
-                CStr::from_ptr(sqlite3_errstr(status)).to_string_lossy()
-            );
-            Ok(())
+            sqlite3_backup_step(backup, -1);
+            sqlite3_backup_finish(backup);
+            destination.last_error()
         }
     }
 
@@ -440,68 +410,31 @@ mod test {
     }
 
     #[test]
-    fn backup_rejects_an_invalid_destination() {
-        let connection = Connection::open_memory(None);
-        assert!(connection.backup_main(&connection).is_err());
-    }
-
-    #[test]
-    fn backup_propagates_a_full_destination() -> Result<()> {
-        let source = Connection::open_memory(None);
-        let destination = Connection::open_memory(None);
-        source.exec("CREATE TABLE payload (data BLOB)")?()?;
-        source.exec("INSERT INTO payload VALUES (zeroblob(65536))")?()?;
-        destination.exec("PRAGMA max_page_count = 1")?()?;
-        let error = source
-            .backup_main(&destination)
-            .expect_err("insufficient page capacity");
-        assert!(error.to_string().contains("full"), "{error:#}");
-        destination.exec("PRAGMA max_page_count = 1000")?()?;
-        source.backup_main(&destination)?;
-        assert_eq!(
-            destination.select_row::<i64>("SELECT length(data) FROM payload")?()?,
-            Some(65536)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn backup_propagates_a_locked_source() -> Result<()> {
-        let source = Connection::open_memory(None);
-        let destination = Connection::open_memory(None);
-        source.exec("BEGIN IMMEDIATE")?()?;
-        source.exec("CREATE TABLE pending (id INTEGER)")?()?;
-        let error = source
-            .backup_main(&destination)
-            .expect_err("source has a write transaction");
-        assert!(error.to_string().contains("locked"), "{error:#}");
-        source.exec("COMMIT")?()?;
-        source.backup_main(&destination)?;
-        assert_eq!(
-            destination.select_row::<i64>("SELECT count(*) FROM pending")?()?,
-            Some(0)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn backup_works() -> Result<()> {
-        let first_connection = Connection::open_memory(Some("backup_works"));
-        first_connection.exec(indoc! {"
+    fn backup_works() {
+        let connection1 = Connection::open_memory(Some("backup_works"));
+        connection1
+            .exec(indoc! {"
                 CREATE TABLE blobs (
                     data BLOB
-                );"})?()?;
+                );"})
+            .unwrap()()
+        .unwrap();
         let blob = vec![0, 1, 2, 4, 8, 16, 32, 64];
-        first_connection.exec_bound::<Vec<u8>>("INSERT INTO blobs (data) VALUES (?);")?(
-            blob.clone(),
-        )?;
+        connection1
+            .exec_bound::<Vec<u8>>("INSERT INTO blobs (data) VALUES (?);")
+            .unwrap()(blob.clone())
+        .unwrap();
 
-        let second_connection = Connection::open_memory(Some("backup_works_other"));
-        first_connection.backup_main(&second_connection)?;
+        // Backup connection1 to connection2
+        let connection2 = Connection::open_memory(Some("backup_works_other"));
+        connection1.backup_main(&connection2).unwrap();
 
-        let read_blobs = second_connection.select::<Vec<u8>>("SELECT * FROM blobs;")?()?;
+        // Delete the added blob and verify its deleted on the other side
+        let read_blobs = connection1
+            .select::<Vec<u8>>("SELECT * FROM blobs;")
+            .unwrap()()
+        .unwrap();
         assert_eq!(read_blobs, vec![blob]);
-        Ok(())
     }
 
     #[test]

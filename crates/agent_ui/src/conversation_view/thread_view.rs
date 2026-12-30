@@ -977,6 +977,12 @@ impl ThreadView {
         if !thread.uses_reported_activity() || !thread.is_observation_closed() {
             return None;
         }
+        Some(self.unsent_input(cx))
+    }
+
+    /// What someone typed but did not send yet, to put back after a reload.
+    pub(super) fn unsent_input(&self, cx: &App) -> ThreadRecovery {
+        let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
         let draft = if editor.editor().read(cx).read_only(cx) {
             thread
@@ -986,7 +992,7 @@ impl ThreadView {
         } else {
             editor.draft_content_blocks_snapshot(cx)
         };
-        Some(ThreadRecovery {
+        ThreadRecovery {
             session_id: thread.session_id().clone(),
             work_dirs: thread.work_dirs().cloned(),
             title: thread.title(),
@@ -1013,7 +1019,7 @@ impl ThreadView {
                     }
                 })
                 .collect(),
-        })
+        }
     }
 
     pub(super) fn restore_recovery(
@@ -5859,6 +5865,16 @@ impl ThreadView {
         #[cfg(not(feature = "audio"))]
         let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
 
+        let message_box_button = (!self.is_subagent())
+            .then(|| {
+                cx.try_global::<super::MessageBoxButton>()?.0.clone()(
+                    &self.server_view,
+                    &self.thread,
+                    cx,
+                )
+            })
+            .flatten();
+
         h_flex()
             .py_2()
             .bg(editor_bg_color)
@@ -5965,6 +5981,7 @@ impl ThreadView {
                                     .children(discard_draft_button)
                                     .children(self.render_token_usage(cx))
                                     .children(self.render_thread_only_indicator(cx))
+                                    .children(message_box_button)
                                     .children(self.profile_selector.clone())
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this.child(config_view),
@@ -14813,6 +14830,11 @@ impl Render for ThreadView {
                 |this, version| this.child(self.render_new_version_callout(&version, cx)),
             )
             .children(self.render_token_limit_callout(cx))
+            .children(cx.try_global::<super::ChatBanner>().and_then(|banner| {
+                (!self.is_subagent())
+                    .then(|| banner.0(&self.server_view, &self.thread, cx))
+                    .flatten()
+            }))
             .children(self.render_request_elicitations(cx))
             .child(self.render_message_editor(window, cx))
     }

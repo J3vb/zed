@@ -195,6 +195,14 @@ impl SharedThread {
 }
 
 impl DbThread {
+    /// Approvals, folders and unsent text never go to another PC.
+    pub fn clear_what_belongs_to_this_pc(&mut self) {
+        self.sandbox_grants = DbSandboxGrants::default();
+        self.sandboxed_terminal_temp_dir = None;
+        self.draft_prompt = None;
+        self.ui_scroll_position = None;
+    }
+
     pub const VERSION: &'static str = "0.3.0";
 
     pub fn to_markdown(&self) -> String {

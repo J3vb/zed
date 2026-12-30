@@ -5,21 +5,14 @@ mod engine;
 mod models;
 mod speech_text;
 
-use std::sync::Arc;
-
 use anyhow::Result;
 use audio::{VOICE_INPUT_SAMPLE_RATE, VoiceDevices};
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{App, Context, EventEmitter, Global, SharedString, Task};
+use gpui::{Context, EventEmitter, SharedString, Task};
 use settings::{RegisterSetting, Settings, SpokenVoice};
 
-use speech_text::SentenceSplitter;
-
-pub use engine::{
-    LISTENING_SAMPLE_RATE, ListeningResampler, LocalVoiceEngine, VoiceCommand, VoiceEngine,
-    VoiceEvent, VoiceEventSender,
-};
-pub use speech_text::Language;
+use engine::{Listener, Speaker, VoiceEvent, VoiceEventSender};
+use speech_text::{Language, SentenceSplitter};
 
 pub use models::{DOWNLOAD_BYTES, VoiceModels};
 
@@ -49,17 +42,6 @@ pub enum VoiceStatus {
     Speaking,
 }
 
-impl VoiceStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Starting => "Getting ready…",
-            Self::Listening => "Listening",
-            Self::Hearing => "Hearing you",
-            Self::Speaking => "Speaking",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum VoiceSessionEvent {
     /// The person finished talking.
@@ -71,37 +53,14 @@ pub enum VoiceSessionEvent {
     Failed(SharedString),
 }
 
-/// Speech models on another computer, which are used instead of the ones here
-/// while that computer is connected.
-#[derive(Clone, Copy)]
-pub struct RemoteVoice {
-    pub is_connected: fn(&App) -> bool,
-    /// Expects audio at [`VOICE_INPUT_SAMPLE_RATE`].
-    pub start: fn(VoiceEventSender, &mut App) -> Result<Arc<dyn VoiceEngine>>,
-}
-
-impl Global for RemoteVoice {}
-
-impl RemoteVoice {
-    fn connected(cx: &App) -> Option<Self> {
-        cx.try_global::<Self>()
-            .copied()
-            .filter(|remote| (remote.is_connected)(cx))
-    }
-}
-
-/// False when the models have to be downloaded first.
-pub fn is_ready_to_talk(cx: &App) -> bool {
-    RemoteVoice::connected(cx).is_some() || VoiceModels::in_data_dir().is_installed()
-}
-
 /// One spoken conversation. Dropping it closes the microphone and removes the
 /// models from memory.
 pub struct VoiceSession {
-    engine: Option<Arc<dyn VoiceEngine>>,
+    listener: Option<Listener>,
+    speaker: Option<Speaker>,
     devices: Option<VoiceDevices>,
     events: VoiceEventSender,
-    answer: u64,
+    models: VoiceModels,
     is_ready: bool,
     is_hearing: bool,
     interrupted: bool,
@@ -117,13 +76,14 @@ pub struct VoiceSession {
 impl EventEmitter<VoiceSessionEvent> for VoiceSession {}
 
 impl VoiceSession {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(models: VoiceModels, cx: &mut Context<Self>) -> Self {
         let (events, mut received) = mpsc::unbounded();
         Self {
-            engine: None,
+            listener: None,
+            speaker: None,
             devices: None,
             events,
-            answer: 0,
+            models,
             is_ready: false,
             is_hearing: false,
             interrupted: false,
@@ -147,25 +107,14 @@ impl VoiceSession {
 
     pub fn start(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let events = self.events.clone();
-        let engine: Arc<dyn VoiceEngine> = match RemoteVoice::connected(cx) {
-            Some(remote) => (remote.start)(events.clone(), cx)?,
-            None => Arc::new(LocalVoiceEngine::start(
-                VoiceModels::in_data_dir(),
-                VOICE_INPUT_SAMPLE_RATE,
-                events.clone(),
-            )?),
-        };
-        if VoiceChatSettings::get_global(cx).spoken_answers {
-            engine.send(VoiceCommand::PrepareVoice)?;
-        }
-        let microphone = Arc::downgrade(&engine);
+        let listener =
+            Listener::start(self.models.clone(), VOICE_INPUT_SAMPLE_RATE, events.clone())?;
+        let microphone = listener.audio();
         self.devices = Some(VoiceDevices::open(
             move |audio| match audio {
                 Ok(samples) => {
-                    if let Some(engine) = microphone.upgrade()
-                        && let Err(error) = engine.send(VoiceCommand::Audio(samples))
-                    {
-                        log::debug!("voice: microphone audio was not used: {error:#}");
+                    if microphone.send(samples).is_err() {
+                        log::debug!("voice: microphone audio arrived after listening stopped");
                     }
                 }
                 Err(error) => {
@@ -179,7 +128,17 @@ impl VoiceSession {
             },
             cx,
         )?);
-        self.engine = Some(engine);
+        self.listener = Some(listener);
+        if VoiceChatSettings::get_global(cx).spoken_answers {
+            self.start_speaker()?;
+        }
+        Ok(())
+    }
+
+    fn start_speaker(&mut self) -> Result<()> {
+        if self.speaker.is_none() {
+            self.speaker = Some(Speaker::start(self.models.clone(), self.events.clone())?);
+        }
         Ok(())
     }
 
@@ -228,11 +187,8 @@ impl VoiceSession {
     pub fn stop_speaking(&mut self, cx: &mut Context<Self>) {
         self.splitter = SentenceSplitter::default();
         self.sentences_in_progress = 0;
-        self.answer += 1;
-        if let Some(engine) = &self.engine
-            && let Err(error) = engine.send(VoiceCommand::StartAnswer(self.answer))
-        {
-            log::error!("voice: {error:#}");
+        if let Some(speaker) = &self.speaker {
+            speaker.interrupt();
         }
         if let Some(devices) = &self.devices {
             devices.player().clear();
@@ -245,18 +201,16 @@ impl VoiceSession {
         if sentences.is_empty() || !settings.spoken_answers {
             return;
         }
-        let Some(engine) = self.engine.clone() else {
+        if let Err(error) = self.start_speaker() {
+            self.fail(format!("{error:#}"), cx);
+            return;
+        }
+        let Some(speaker) = &self.speaker else {
             return;
         };
-        for text in sentences {
-            self.language = Language::detect(&text).unwrap_or(self.language);
-            let command = VoiceCommand::Say {
-                answer: self.answer,
-                text,
-                language: self.language,
-                voice: settings.voice,
-            };
-            if let Err(error) = engine.send(command) {
+        for sentence in sentences {
+            self.language = Language::detect(&sentence).unwrap_or(self.language);
+            if let Err(error) = speaker.say(sentence, self.language, settings.voice) {
                 self.fail(format!("{error:#}"), cx);
                 return;
             }
@@ -293,7 +247,11 @@ impl VoiceSession {
                 samples,
                 sample_rate,
             } => {
-                if answer == self.answer {
+                let is_current = self
+                    .speaker
+                    .as_ref()
+                    .is_some_and(|speaker| speaker.current_answer() == answer);
+                if is_current {
                     self.sentences_in_progress = self.sentences_in_progress.saturating_sub(1);
                     if let Some(devices) = &self.devices {
                         devices.player().play(samples, sample_rate);

@@ -60,6 +60,8 @@ Filename: "{app}\ZedPersonal.exe"; Description: "Launch Zed Personal"; Flags: no
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin'))
+; Zed adds this itself, see "Open Zed when Windows starts" on the My PCs page.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Zed-Personal"; Flags: dontcreatekey uninsdeletevalue
 
 [Code]
 procedure Explode(var Dest: TArrayOfString; Text: String; Separator: String);

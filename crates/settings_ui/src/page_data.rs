@@ -9920,16 +9920,14 @@ fn network_page() -> SettingsPage {
         [
             SettingsPageItem::SectionHeader("Network"),
             SettingsPageItem::SubPageLink(SubPageLink {
-                title: "Server & Client".into(),
+                title: "My PCs".into(),
                 r#type: Default::default(),
-                json_path: Some(personal_network_ui::SETTINGS_PATH),
-                description: Some(
-                    "Share projects from this laptop or connect to a private server.".into(),
-                ),
-                search_aliases: &["personal", "laptop", "desktop", "pair", "backup", "devices"],
+                json_path: Some(my_pcs_ui::SETTINGS_PATH),
+                description: Some("Connect your laptop and desktop at home.".into()),
+                search_aliases: &["laptop", "desktop", "server", "sync"],
                 in_json: false,
                 files: USER,
-                render: |_, scroll, window, cx| personal_network_ui::settings(scroll, window, cx),
+                render: |_, scroll, window, cx| my_pcs_ui::settings_page(scroll, window, cx),
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Proxy",

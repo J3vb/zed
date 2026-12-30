@@ -19,7 +19,6 @@ mod persistence;
 pub mod searchable;
 pub mod security_modal;
 pub mod shared_screen;
-pub mod shutdown;
 pub use shared_screen::SharedScreen;
 pub mod focus_follows_mouse;
 mod status_bar;
@@ -1933,7 +1932,7 @@ impl Workspace {
                 }
 
                 project::Event::Closed => {
-                    shutdown::close_disconnected_window(window, cx);
+                    window.remove_window();
                 }
 
                 project::Event::DeletedEntry(_, entry_id) => {
@@ -3840,9 +3839,11 @@ impl Workspace {
         cx.defer(|cx| {
             cx.windows().iter().find(|window| {
                 window
-                    .update(cx, |_, window, cx| {
+                    .update(cx, |_, window, _| {
                         if window.is_window_active() {
-                            shutdown::close_disconnected_window(window, cx);
+                            //This can only get called when the window's project connection has been lost
+                            //so we don't need to prompt the user for anything and instead just close the window
+                            window.remove_window();
                             true
                         } else {
                             false
@@ -12662,17 +12663,77 @@ pub fn join_in_room_project(
 }
 
 pub fn reload(cx: &mut App) {
+    let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
+    let mut workspace_windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect::<Vec<_>>();
+
+    // If multiple windows have unsaved changes, and need a save prompt,
+    // prompt in the active window before switching to a different window.
+    workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
+
+    let mut prompt = None;
+    if let (true, Some(window)) = (should_confirm, workspace_windows.first()) {
+        prompt = window
+            .update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Info,
+                    "Are you sure you want to restart?",
+                    None,
+                    &["Restart", "Cancel"],
+                    cx,
+                )
+            })
+            .ok();
+    }
+
     cx.spawn(async move |cx| {
-        if shutdown::prepare_to_quit(shutdown::Reason::Restart, cx).await {
-            cx.update(|cx| cx.restart());
+        if let Some(prompt) = prompt {
+            let answer = prompt.await?;
+            if answer != 0 {
+                return anyhow::Ok(());
+            }
         }
+
+        if !prepare_windows_to_quit(&workspace_windows, cx).await {
+            return anyhow::Ok(());
+        }
+        cx.update(|cx| cx.restart());
+        anyhow::Ok(())
     })
-    .detach();
+    .detach_and_log_err(cx);
+}
+
+type ConfirmClosing = dyn Fn(WindowHandle<MultiWorkspace>, &mut App) -> Option<Task<bool>>;
+
+struct GlobalConfirmClosing(Rc<ConfirmClosing>);
+
+impl Global for GlobalConfirmClosing {}
+
+/// `confirm` is asked before the last window closes, and gives nothing when there
+/// is nothing to ask.
+pub fn set_confirm_closing_zed(
+    confirm: impl Fn(WindowHandle<MultiWorkspace>, &mut App) -> Option<Task<bool>> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(GlobalConfirmClosing(Rc::new(confirm)));
+}
+
+pub async fn confirm_closing_zed(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> bool {
+    let answer = cx.update(|cx| {
+        let confirm = cx.try_global::<GlobalConfirmClosing>()?.0.clone();
+        confirm(window, cx)
+    });
+    match answer {
+        Some(answer) => answer.await,
+        None => true,
+    }
 }
 
 pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
-    reason: shutdown::Reason,
     cx: &mut AsyncApp,
 ) -> bool {
     // If the user cancels any save prompt, then keep the app open.
@@ -12698,9 +12759,6 @@ pub async fn prepare_windows_to_quit(
 
     if cancelled {
         flush_windows_serialization(&prepared_windows, cx).await;
-        if cx.update(|cx| shutdown::has_active_work(reason, cx)) {
-            return false;
-        }
         for window in prepared_windows {
             window
                 .update(cx, |_, window, _cx| {

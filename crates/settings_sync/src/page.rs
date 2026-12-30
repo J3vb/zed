@@ -78,7 +78,12 @@ impl Page {
     fn missing_step(&self, cx: &App) -> Option<&'static str> {
         let store = SecondBrainStore::global(cx);
         let sync = self.sync.read(cx);
-        if store.read(cx).folder().is_none() {
+        if store.read(cx).syncs_between_pcs() {
+            Some(
+                "Settings are no longer synced. Your notes now go directly between your PCs, and \
+                 each PC keeps the settings it has.",
+            )
+        } else if store.read(cx).folder().is_none() {
             Some("First choose a folder on the Second Brain page. Your settings go in that folder.")
         } else if !sync.has_repository && sync.task.is_none() && sync.error.is_none() {
             Some(
@@ -99,11 +104,6 @@ impl Page {
         } else {
             Label::new("Off for this PC.")
         }];
-        if store.server_mode() {
-            lines.push(
-                Label::new("Paused, because this PC is in Server mode.").color(Color::Warning),
-            );
-        }
         match store.sync_status().map(|status| &status.state) {
             Some(SyncState::Offline { .. }) => lines.push(
                 Label::new("GitHub can't be reached now. Zed tries again later.")

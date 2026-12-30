@@ -2,6 +2,8 @@
 
 Je thema, lettertypes, indeling, editorvoorkeuren, sneltoetsen, eigen thema's en snippets gaan mee via je privé-repo van de Second Brain. Ze staan daar in `settings/pcs/`, met één bestand per pc.
 
+> Gaan je notities rechtstreeks tussen je laptop en desktop (zie [My PCs](my-pcs.md))? Dan staat deze sync uit en houdt elke pc zijn eigen instellingen.
+
 ## Eén keer instellen
 
 1. Clone je privé-repo op elke pc.
@@ -14,7 +16,6 @@ Je thema, lettertypes, indeling, editorvoorkeuren, sneltoetsen, eigen thema's en
 
 - Een wijziging blijft op de pc waar je ze maakt, tot je op **Share with all my PCs** klikt. Andere pc's nemen ze dan vanzelf over.
 - Heb je iets op een pc anders gezet, dan blijft dat zo. De pagina toont wat verschilt.
-- In Server mode staat de sync van die pc stil.
 - De kopie staat in de datamap van Zed, in `settings_sync/before-using-shared`.
 
 ## Wat nooit meegaat

@@ -11,9 +11,6 @@ use crate::local_engine::{ProgramSource, generate_api_key, is_program_path, port
 use crate::local_engine_install::InstallProgress;
 use crate::local_models::{EngineState, LocalModelStore, ModelState, update_llama_cpp_settings};
 
-#[path = "local_personal_access.rs"]
-mod personal_access;
-
 const DEFAULT_PORT: u16 = 8080;
 const SLEEP_CHOICES: [(u64, &str); 4] =
     [(0, "Never"), (15, "15 min"), (30, "30 min"), (60, "1 hour")];
@@ -168,10 +165,6 @@ impl LocalServerSettings {
     }
 
     pub fn set_allow_network(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if self.store.read(cx).connection_locked() {
-            self.fail("Stop the personal server in Settings → Network before allowing direct model access.", cx);
-            return;
-        }
         let has_key = self
             .store
             .read(cx)
@@ -192,9 +185,7 @@ impl LocalServerSettings {
                 return;
             }
             this.update(cx, |this, cx| {
-                if !this.store.read(cx).connection_locked() {
-                    this.update_server(cx, move |server| server.allow_network = Some(allow))
-                }
+                this.update_server(cx, move |server| server.allow_network = Some(allow))
             })
             .ok();
         })
@@ -305,10 +296,9 @@ impl LocalServerSettings {
             }
         };
         let needs_restart = store.needs_restart(cx);
-        let locked = store.connection_locked();
         let can_start = store.is_local() && !owns_engine && !is_online && install.is_none();
         let install_button = (can_start && is_missing).then(|| install_button(&self.store));
-        let can_start = can_start && !is_missing && !locked;
+        let can_start = can_start && !is_missing;
         h_flex()
             .p_3()
             .gap_3()
@@ -345,7 +335,7 @@ impl LocalServerSettings {
                         this.child(install_controls(&self.store, fraction, cx))
                     })
                     .children(install_button)
-                    .when(needs_restart && !locked, |this| {
+                    .when(needs_restart, |this| {
                         this.child(
                             Button::new("restart-local-server", "Restart")
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
@@ -354,7 +344,7 @@ impl LocalServerSettings {
                                 })),
                         )
                     })
-                    .when(owns_engine && !locked, |this| {
+                    .when(owns_engine, |this| {
                         this.child(
                             Button::new("stop-local-server", "Stop")
                                 .style(ButtonStyle::Outlined)
@@ -418,9 +408,6 @@ impl LocalServerSettings {
     fn render_key(&self, cx: &mut Context<Self>) -> Div {
         let controls = h_flex().gap_2();
         let store = self.store.read(cx);
-        if store.connection_locked() {
-            return controls.child(hint("The model connection is locked."));
-        }
         if let Some(variable) = store.api_key_variable() {
             return controls.child(hint(format!("Set through {variable}")));
         }
@@ -512,8 +499,6 @@ impl LocalServerSettings {
         let server = LlamaCppLanguageModelProvider::settings(cx).server.clone();
         let store = self.store.read(cx);
         let port = port_of(store.api_url());
-        let locked = store.connection_locked();
-        let direct = store.direct_access(cx);
         let address = store
             .network_address()
             .zip(port)
@@ -574,13 +559,8 @@ impl LocalServerSettings {
             ))
             .child(row(
                 "Allow other PCs",
-                if locked {
-                    "Direct model access is disabled during personal server mode."
-                } else {
-                    "Requires the key over unencrypted HTTP — enable only on a trusted private network."
-                },
+                "Requires the key over unencrypted HTTP — enable only on a trusted private network.",
                 Switch::new("allow-other-pcs", ToggleState::from(server.allow_network))
-                    .disabled(locked)
                     .color(SwitchColor::Accent)
                     .aria_label("Allow other PCs")
                     .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
@@ -588,8 +568,7 @@ impl LocalServerSettings {
                     })),
                 cx,
             ))
-            .children(self.render_private_access(cx))
-            .when_some(address.filter(|_| direct && !locked), |this, address| {
+            .when_some(address.filter(|_| server.allow_network), |this, address| {
                 this.child(row(
                     "Address for the other PC",
                     "The firewall also has to let that PC in.",
@@ -610,7 +589,7 @@ impl LocalServerSettings {
                     .child(
                         Button::new("save-local-server-port", "Save")
                             .style(ButtonStyle::Outlined)
-                            .disabled(locked || !port_changed)
+                            .disabled(!port_changed)
                             .on_click(cx.listener(|this, _, _, cx| this.save_port(cx))),
                     ),
                 cx,
@@ -686,7 +665,6 @@ impl LocalServerSettings {
 
 impl Render for LocalServerSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = self.store.read(cx).connection_locked();
         let place = choices(
             "models-run-on",
             [
@@ -700,11 +678,6 @@ impl Render for LocalServerSettings {
                 cx.notify();
             },
         );
-        let selected = if locked {
-            Place::ThisComputer
-        } else {
-            self.place
-        };
         v_flex()
             .w_full()
             .max_w(rems(54.))
@@ -714,10 +687,9 @@ impl Render for LocalServerSettings {
                 h_flex()
                     .gap_3()
                     .child(Label::new("Models run on"))
-                    .when(!locked, |this| this.child(place))
-                    .when(locked, |this| this.child(hint("This PC only"))),
+                    .child(place),
             )
-            .child(match selected {
+            .child(match self.place {
                 Place::ThisComputer => self.render_this_computer(cx),
                 Place::OtherComputer => self.render_other_computer(cx),
             })

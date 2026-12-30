@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use crate::SecondBrainError;
 use crate::project::validate_project_slug;
-use crate::secrets::{ScanOptions, scan_filename, scan_text};
+use crate::secrets::{
+    ALLOW_NONSECRET_MARKER, ScanOptions, SecretFinding, scan_filename, scan_text,
+};
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -44,6 +46,9 @@ pub struct NoteFrontmatter {
     pub updated: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
+    /// The kind of PC it was changed on, once the notes are on two PCs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_on: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_of: Option<String>,
     #[serde(flatten)]
@@ -67,6 +72,7 @@ pub struct NoteDocument {
     pub tags: Vec<String>,
     pub updated: Option<String>,
     pub updated_by: Option<String>,
+    pub updated_on: Option<String>,
     pub conflict_of: Option<String>,
     pub revision: String,
     pub content: String,
@@ -770,6 +776,7 @@ pub fn read_note_from_disk(
         tags: parsed.frontmatter.tags,
         updated: parsed.frontmatter.updated,
         updated_by: parsed.frontmatter.updated_by,
+        updated_on: parsed.frontmatter.updated_on,
         conflict_of: parsed.frontmatter.conflict_of,
         revision: parsed.revision,
         content,
@@ -782,6 +789,7 @@ pub fn write_note_to_disk(
     notes_dir: &Path,
     lock_manager: &PathLockManager,
     request: &WriteNoteRequest,
+    this_pc: Option<&str>,
 ) -> Result<WriteNoteResult, SecondBrainError> {
     let resolved_relative = resolve_write_target_path(
         &request.path,
@@ -791,12 +799,14 @@ pub fn write_note_to_disk(
     let validated = validate_note_path(notes_dir, &resolved_relative)?;
     ensure_note_size_within_limit(request.content.len() as u64)?;
 
+    let approved = approved_lines(&validated.absolute_path);
     scan_write_inputs(
         &validated.relative_path,
         &request.title,
         &request.tags,
         None,
         &request.content,
+        &approved,
     )?;
 
     let _lock = lock_manager.acquire(&validated.relative_path)?;
@@ -841,12 +851,13 @@ pub fn write_note_to_disk(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToString::to_string),
+        updated_on: this_pc.map(ToString::to_string),
         conflict_of: None,
         extra: existing_extra,
     };
 
     let rendered = render_markdown_note(&frontmatter, &request.content)?;
-    scan_rendered_markdown(&validated.relative_path, &rendered)?;
+    scan_rendered_markdown(&validated.relative_path, &rendered, &approved)?;
 
     // Only write the conflict backup after the new note passes size and secret
     // validation so a rejected write never leaves an orphaned backup behind.
@@ -875,6 +886,7 @@ pub fn append_note_to_disk(
     notes_dir: &Path,
     lock_manager: &PathLockManager,
     request: &AppendNoteRequest,
+    this_pc: Option<&str>,
 ) -> Result<AppendNoteResult, SecondBrainError> {
     let resolved_relative = resolve_write_target_path(
         &request.path,
@@ -884,12 +896,14 @@ pub fn append_note_to_disk(
     let validated = validate_note_path(notes_dir, &resolved_relative)?;
     ensure_note_size_within_limit(request.content.len() as u64)?;
 
+    let approved = approved_lines(&validated.absolute_path);
     scan_write_inputs(
         &validated.relative_path,
         "",
         &[],
         request.heading.as_deref(),
         &request.content,
+        &HashSet::new(),
     )?;
 
     let _lock = lock_manager.acquire(&validated.relative_path)?;
@@ -926,6 +940,7 @@ pub fn append_note_to_disk(
             tags: Vec::new(),
             updated: None,
             updated_by: None,
+            updated_on: None,
             conflict_of: None,
             extra: BTreeMap::new(),
         };
@@ -944,9 +959,10 @@ pub fn append_note_to_disk(
     if updated_by.is_some() {
         frontmatter.updated_by = updated_by;
     }
+    frontmatter.updated_on = this_pc.map(ToString::to_string);
 
     let rendered = render_markdown_note(&frontmatter, &new_body)?;
-    scan_rendered_markdown(&validated.relative_path, &rendered)?;
+    scan_rendered_markdown(&validated.relative_path, &rendered, &approved)?;
     let revision = sha256_hex(rendered.as_bytes());
     write_bounded_note_file(&validated.absolute_path, rendered.as_bytes())?;
 
@@ -1088,6 +1104,7 @@ fn scan_write_inputs(
     tags: &[String],
     heading: Option<&str>,
     content: &str,
+    approved: &HashSet<String>,
 ) -> Result<(), SecondBrainError> {
     let options = ScanOptions {
         allow_inline_override: false,
@@ -1101,7 +1118,7 @@ fn scan_write_inputs(
     if let Some(heading_text) = heading {
         findings.extend(scan_text(heading_text, options));
     }
-    findings.extend(scan_text(content, options));
+    findings.extend(scan_except_approved(content, approved));
 
     if !findings.is_empty() {
         return Err(SecondBrainError::SecretDetected { findings });
@@ -1128,18 +1145,77 @@ pub fn title_fallback_from_path(relative_path: &str) -> String {
         .to_string()
 }
 
-fn scan_rendered_markdown(relative_path: &str, rendered: &str) -> Result<(), SecondBrainError> {
+fn scan_rendered_markdown(
+    relative_path: &str,
+    rendered: &str,
+    approved: &HashSet<String>,
+) -> Result<(), SecondBrainError> {
     let mut findings = scan_filename(relative_path);
-    findings.extend(scan_text(
-        rendered,
-        ScanOptions {
-            allow_inline_override: false,
-        },
-    ));
+    findings.extend(scan_except_approved(rendered, approved));
     if !findings.is_empty() {
         return Err(SecondBrainError::SecretDetected { findings });
     }
     Ok(())
+}
+
+/// The lines of the note on disk that the person marked as not being a secret.
+/// They can stay, but a write can not add new ones.
+fn approved_lines(path: &Path) -> HashSet<String> {
+    let Ok(bytes) = read_bounded_note_bytes(path) else {
+        return HashSet::new();
+    };
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|line| line.contains(ALLOW_NONSECRET_MARKER))
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn scan_except_approved(text: &str, approved: &HashSet<String>) -> Vec<SecretFinding> {
+    let mut findings = scan_text(
+        text,
+        ScanOptions {
+            allow_inline_override: false,
+        },
+    );
+    if !approved.is_empty() {
+        let lines = text.lines().collect::<Vec<_>>();
+        findings.retain(|finding| {
+            finding
+                .line
+                .checked_sub(1)
+                .and_then(|index| lines.get(index))
+                .is_none_or(|line| !approved.contains(*line))
+        });
+    }
+    findings
+}
+
+/// Writes `text`, or removes the file without it, when the file still has the
+/// revision in `expected`. `None` stands for a file that is not there.
+pub(crate) fn replace_if_unchanged(
+    path: &Path,
+    expected: Option<&str>,
+    text: Option<&str>,
+) -> Result<bool, SecondBrainError> {
+    let io_error = |source| SecondBrainError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let current = if path.try_exists().map_err(io_error)? {
+        Some(sha256_hex(&read_bounded_note_bytes(path)?))
+    } else {
+        None
+    };
+    if current.as_deref() != expected {
+        return Ok(false);
+    }
+    match text {
+        Some(text) => write_bounded_note_file(path, text.as_bytes())?,
+        None if current.is_some() => fs::remove_file(path).map_err(io_error)?,
+        None => {}
+    }
+    Ok(true)
 }
 
 pub fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> Result<(), SecondBrainError> {
@@ -1275,6 +1351,7 @@ pub fn create_note_on_disk(
     notes_dir: &Path,
     lock_manager: &PathLockManager,
     request: &CreateNoteRequest,
+    this_pc: Option<&str>,
 ) -> Result<CreateNoteResult, SecondBrainError> {
     let trimmed_title = request.title.trim();
     if trimmed_title.is_empty() {
@@ -1316,6 +1393,7 @@ pub fn create_note_on_disk(
         &request.tags,
         None,
         &request.content,
+        &HashSet::new(),
     )?;
 
     let frontmatter = NoteFrontmatter {
@@ -1329,11 +1407,12 @@ pub fn create_note_on_disk(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToString::to_string),
+        updated_on: this_pc.map(ToString::to_string),
         conflict_of: None,
         extra: BTreeMap::new(),
     };
     let rendered = render_markdown_note(&frontmatter, &request.content)?;
-    scan_rendered_markdown(&first_candidate, &rendered)?;
+    scan_rendered_markdown(&first_candidate, &rendered, &HashSet::new())?;
     let revision = sha256_hex(rendered.as_bytes());
 
     for attempt in 1u32..=10_000 {
@@ -1370,6 +1449,7 @@ pub fn move_note_on_disk(
     notes_dir: &Path,
     lock_manager: &PathLockManager,
     request: &MoveNoteRequest,
+    this_pc: Option<&str>,
 ) -> Result<MoveNoteResult, SecondBrainError> {
     let source = validate_note_path(notes_dir, &request.source_path)?;
     if let Some(slug) = request.target_project.as_deref() {
@@ -1452,6 +1532,7 @@ pub fn move_note_on_disk(
         }
         updated_frontmatter.project = candidate.project.clone();
         updated_frontmatter.updated = Some(now_rfc3339());
+        updated_frontmatter.updated_on = this_pc.map(ToString::to_string);
         if let Some(updated_by) = request
             .updated_by
             .as_deref()
@@ -1462,7 +1543,11 @@ pub fn move_note_on_disk(
         }
 
         let rendered = render_markdown_note(&updated_frontmatter, &parsed.body)?;
-        scan_rendered_markdown(&candidate.relative_path, &rendered)?;
+        scan_rendered_markdown(
+            &candidate.relative_path,
+            &rendered,
+            &approved_lines(&source.absolute_path),
+        )?;
         let revision = sha256_hex(rendered.as_bytes());
 
         // Write destination atomically before deleting source so a failure mid-move never loses text.
@@ -1659,6 +1744,7 @@ mod tests {
                 updated_by: Some("tester".to_string()),
                 active_project: None,
             },
+            None,
         )
         .expect("initial near-limit write must succeed");
         let initial_revision = match initial {
@@ -1678,6 +1764,7 @@ mod tests {
                 updated_by: Some("tester".to_string()),
                 active_project: None,
             },
+            None,
         );
         assert!(
             matches!(overflow_append, Err(SecondBrainError::InvalidArguments(_))),
@@ -1703,6 +1790,7 @@ mod tests {
                 updated_by: Some("tester".to_string()),
                 active_project: None,
             },
+            None,
         );
         assert!(matches!(
             overflow_write,
@@ -1727,6 +1815,7 @@ mod tests {
                 updated_by: Some("tester".to_string()),
                 active_project: None,
             },
+            None,
         )
         .expect("small append within limit must still succeed");
     }

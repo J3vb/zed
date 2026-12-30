@@ -762,7 +762,6 @@ fn main() {
         call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         notifications::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         collab_ui::init(&app_state, cx);
-        personal_network_ui::init(cx);
         git_ui::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);
@@ -770,7 +769,11 @@ fn main() {
         svg_preview::init(cx);
         onboarding::init(cx);
         settings_ui::init(cx);
+        pc_link::init(cx);
+        pc_sync::init(cx);
+        my_pcs_ui::init(cx);
         left_menu::init(cx);
+        pc_backup::init(cx);
         keymap_editor::init(cx);
         extensions_ui::init(cx);
         edit_prediction::init(cx);

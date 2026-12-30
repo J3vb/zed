@@ -1,10 +1,6 @@
-use std::{
-    net::IpAddr,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result};
 use collections::HashMap;
 use credentials_provider::CredentialsProvider;
 use fs::Fs;
@@ -28,16 +24,11 @@ use util::{ResultExt as _, command::new_command};
 
 use crate::{
     local_engine::{
-        EngineConfig, ListenerCheck, ProgramSource, generate_api_key, last_log_line, log_path,
-        network_address, nvidia_smi_program,
+        EngineConfig, ProgramSource, generate_api_key, last_log_line, log_path, network_address,
+        nvidia_smi_program,
     },
     local_engine_install::{InstallProgress, install},
 };
-
-use personal_server::PRIVATE_MODEL_LOCK;
-
-#[path = "local_personal_server.rs"]
-mod personal_server;
 
 const HUGGING_FACE_URL: &str = "https://huggingface.co";
 const HUB_RESULT_LIMIT: &str = "40";
@@ -109,11 +100,6 @@ pub(crate) struct LocalModelStore {
     api_url: SharedString,
     engine: EngineState,
     engine_process: Option<util::process::Child>,
-    personal_server_running: bool,
-    verified_process: Option<(u32, Instant)>,
-    replacing_key: bool,
-    key_replaced: bool,
-    listener_check: ListenerCheck,
     /// Awaits previously killed `llama-server` processes so rapid restarts never leak or race on the port.
     stop_task: Option<futures::future::Shared<Task<()>>>,
     /// What the running `engine_process` was started with.
@@ -191,9 +177,6 @@ impl LocalModelStore {
                     this.detect_program(cx);
                 }
                 let api_url = LlamaCppLanguageModelProvider::api_url(cx);
-                if this.block_unsafe_connection(&api_url, cx) {
-                    return;
-                }
                 if this.api_url != api_url {
                     this.api_url = api_url.clone();
                     this.watch_task = None;
@@ -248,11 +231,6 @@ impl LocalModelStore {
             api_url,
             engine: EngineState::Connecting,
             engine_process: None,
-            personal_server_running: false,
-            verified_process: None,
-            replacing_key: false,
-            key_replaced: false,
-            listener_check: ListenerCheck::System,
             stop_task: None,
             running_config: None,
             engine_task: None,
@@ -616,7 +594,6 @@ impl LocalModelStore {
             Err(error) => error.to_string(),
         };
         self.engine_process = None;
-        self.verified_process = None;
         self.running_config = None;
         self.models_to_load.clear();
         self.set_error(format!("llama-server stopped ({status})."), cx);
@@ -739,7 +716,7 @@ impl LocalModelStore {
     }
 
     pub fn run(&mut self, action: ModelAction, model: String, cx: &mut Context<Self>) {
-        if self.replacing_key || self.is_pending(&model) {
+        if self.is_pending(&model) {
             return;
         }
         if action == ModelAction::Download && !is_valid_hub_download_id(&model) {
@@ -802,20 +779,12 @@ impl LocalModelStore {
 
     /// Runs `llama-server` as set up on the Server tab. It stops when Zed quits.
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
-        if self.connection_locked() {
-            self.set_error(PRIVATE_MODEL_LOCK, cx);
-            return;
-        }
         if self.is_local() && !self.owns_engine() {
             self.launch_engine(cx);
         }
     }
 
     pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
-        if self.connection_locked() {
-            self.set_error(PRIVATE_MODEL_LOCK, cx);
-            return;
-        }
         self.engine_task = None;
         self.models_to_load.clear();
         let Some(stop_task) = self.stop_running_process(cx) else {
@@ -832,10 +801,6 @@ impl LocalModelStore {
 
     /// Restarts the server with the current settings and the same models in memory.
     pub fn restart_engine(&mut self, cx: &mut Context<Self>) {
-        if self.connection_locked() {
-            self.set_error(PRIVATE_MODEL_LOCK, cx);
-            return;
-        }
         let loaded = self
             .engine
             .entries()
@@ -854,7 +819,6 @@ impl LocalModelStore {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<futures::future::Shared<Task<()>>> {
-        self.verified_process = None;
         self.running_config = None;
         let mut process = self.engine_process.take()?;
         process.kill().log_err();
@@ -875,7 +839,6 @@ impl LocalModelStore {
 
     fn launch_engine(&mut self, cx: &mut Context<Self>) {
         self.error = None;
-        self.key_replaced = false;
         let stop_task = self.stop_task.clone();
         let load_key = self.api_key_state.load_cached(
             self.api_url.clone(),
@@ -962,10 +925,6 @@ impl LocalModelStore {
 
     /// Stores the key in the system keychain, for the provider and this store.
     pub fn set_api_key(&mut self, api_key: String, cx: &mut Context<Self>) -> Task<Result<()>> {
-        if self.connection_locked() {
-            return Task::ready(Err(anyhow!(PRIVATE_MODEL_LOCK)));
-        }
-        self.key_replaced = false;
         let stored = LlamaCppLanguageModelProvider::set_api_key(api_key, cx);
         cx.spawn(async move |this, cx| {
             stored.await?;
@@ -987,9 +946,6 @@ impl LocalModelStore {
         api_key: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        if self.connection_locked() {
-            return Task::ready(Err(anyhow!(PRIVATE_MODEL_LOCK)));
-        }
         if api_url == self.api_url.as_ref() {
             return match api_key {
                 Some(api_key) => self.set_api_key(api_key, cx),
@@ -1000,18 +956,16 @@ impl LocalModelStore {
             };
         }
         let credentials_provider = self.credentials_provider.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             if let Some(api_key) = api_key {
                 credentials_provider
                     .write_credentials(&api_url, "Bearer", api_key.as_bytes(), cx)
                     .await
                     .context("Couldn't store the API key")?;
             }
-            this.read_with(cx, |this, cx| {
-                ensure!(!this.connection_locked(), "{PRIVATE_MODEL_LOCK}");
-                update_llama_cpp_settings(cx, |settings| settings.api_url = Some(api_url));
-                Ok::<_, anyhow::Error>(())
-            })??;
+            cx.update(|cx| {
+                update_llama_cpp_settings(cx, |settings| settings.api_url = Some(api_url))
+            });
             Ok(())
         })
     }

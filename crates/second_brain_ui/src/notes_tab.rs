@@ -10,6 +10,7 @@ use ui::{ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
 use crate::{
     note_editor::NoteTarget,
+    pc_views::in_sentence,
     second_brain_page::{Filter, MAX_LISTED_NOTES, SecondBrainPage},
 };
 
@@ -66,6 +67,9 @@ impl SecondBrainPage {
     ) -> impl IntoElement + use<> {
         let content = match (&self.editor, &self.data.document) {
             (Some(editor), _) => self.render_editor(editor, window, cx).into_any_element(),
+            (None, Some(_)) if let Some(texts) = &self.data.conflict => {
+                self.render_conflict(texts, cx).into_any_element()
+            }
             (None, Some(document)) => self
                 .render_document(document, window, cx)
                 .into_any_element(),
@@ -228,16 +232,26 @@ impl SecondBrainPage {
                     .child(Label::new(name).size(LabelSize::Small).color(Color::Muted)),
             );
             for note in notes {
-                let details = match note.updated.as_deref().and_then(relative_time) {
-                    Some(time) => format!("{} · {time}", author(note.updated_by.as_deref())),
-                    None => author(note.updated_by.as_deref()).to_string(),
-                };
+                let place = self.note_place(
+                    &note.path,
+                    note.updated_on.as_deref(),
+                    note.updated.as_deref(),
+                    cx,
+                );
+                let (details, color) = place.unwrap_or_else(|| {
+                    let author = author(note.updated_by.as_deref());
+                    let details = match note.updated.as_deref().and_then(relative_time) {
+                        Some(time) => format!("{author} · {time}"),
+                        None => author.to_string(),
+                    };
+                    (details, Color::Muted)
+                });
                 group = group.child(
                     self.render_row(index, &note.path, note.title.clone(), cx)
                         .child(
                             Label::new(details)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(color)
                                 .truncate(),
                         ),
                 );
@@ -350,6 +364,14 @@ impl SecondBrainPage {
     ) -> impl IntoElement + use<> {
         let project = self.project_name(document.project.as_deref());
         let details = match document.updated.as_deref().and_then(relative_time) {
+            Some(time)
+                if let Some(pc @ ("laptop" | "desktop")) = document.updated_on.as_deref() =>
+            {
+                format!(
+                    "{project}, last changed on the {pc}, {}",
+                    in_sentence(&time)
+                )
+            }
             Some(time) => format!(
                 "{project} · last changed by {}, {time}",
                 author(document.updated_by.as_deref())

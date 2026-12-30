@@ -657,6 +657,38 @@ impl LlamaCppLanguageModelProvider {
         }
     }
 
+    /// Goes on with the same server at another URL, with the same API key.
+    pub fn move_to_url(api_url: String, cx: &mut App) -> Task<Result<()>> {
+        let Some(state) = cx
+            .try_global::<GlobalState>()
+            .and_then(|state| state.0.upgrade())
+        else {
+            return Task::ready(Err(anyhow::anyhow!("llama.cpp isn't available")));
+        };
+        let credentials_provider = state.read(cx).credentials_provider.clone();
+        let old_url = Self::api_url(cx);
+        let fs = <dyn Fs>::global(cx);
+        cx.spawn(async move |cx| {
+            let credentials = credentials_provider.read_credentials(&old_url, cx).await?;
+            if let Some((username, key)) = &credentials {
+                credentials_provider
+                    .write_credentials(&api_url, username, key, cx)
+                    .await?;
+            }
+            cx.update(|cx| {
+                update_settings_file(fs, cx, move |settings, _| {
+                    settings
+                        .language_models
+                        .get_or_insert_default()
+                        .llama_cpp
+                        .get_or_insert_default()
+                        .api_url = Some(api_url);
+                });
+            });
+            Ok(())
+        })
+    }
+
     fn has_custom_url(cx: &App) -> bool {
         Self::settings(cx).api_url != LLAMA_CPP_API_URL
     }

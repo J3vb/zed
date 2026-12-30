@@ -39,11 +39,6 @@ pub fn global(cx: &App) -> Arc<dyn CredentialsProvider> {
         .unwrap_or_else(|| new(cx))
 }
 
-/// Network identities must never fall back to the development plaintext file.
-pub fn system_keychain() -> Arc<dyn CredentialsProvider> {
-    Arc::new(KeychainCredentialsProvider)
-}
-
 fn should_use_development_provider(
     release_channel: Option<ReleaseChannel>,
     is_debug_build: bool,

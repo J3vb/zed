@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use fs::Fs;
 
 use gpui::{
@@ -611,8 +611,32 @@ impl MultiWorkspace {
             log::error!("cannot close a window whose root is not a MultiWorkspace");
             return;
         };
-        cx.spawn(async move |_, cx| crate::shutdown::close_window(window_handle, cx).await)
-            .detach_and_log_err(cx);
+        let is_last = !cx.windows().into_iter().any(|window| {
+            window.window_id() != window_handle.window_id()
+                && window.downcast::<MultiWorkspace>().is_some()
+        });
+        cx.spawn(async move |_, cx| {
+            if is_last && !crate::confirm_closing_zed(window_handle, cx).await {
+                return anyhow::Ok(());
+            }
+            if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
+                .await
+                .context("preparing the window to close")?
+            {
+                return anyhow::Ok(());
+            }
+
+            crate::flush_windows_serialization(&[window_handle], cx).await;
+
+            window_handle
+                .update(cx, |_, window, _cx| {
+                    window.remove_window();
+                })
+                .context("removing the closed window")?;
+
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
     }
 
     fn subscribe_to_workspace(
@@ -985,6 +1009,20 @@ impl MultiWorkspace {
         for group in &mut self.project_groups {
             group.expanded = expanded;
         }
+    }
+
+    /// Lists a project without opening it, below the others.
+    pub fn add_project_group(&mut self, key: ProjectGroupKey, cx: &mut Context<Self>) {
+        if key.path_list().is_empty() || self.project_groups.iter().any(|group| group.key == key) {
+            return;
+        }
+        self.project_groups.push(ProjectGroupState {
+            key,
+            expanded: true,
+        });
+        cx.emit(MultiWorkspaceEvent::ProjectGroupsChanged);
+        self.serialize(cx);
+        cx.notify();
     }
 
     pub fn move_project_group_up(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) -> bool {

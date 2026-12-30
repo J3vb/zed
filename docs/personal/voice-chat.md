@@ -6,21 +6,11 @@
 
 Praat je door een antwoord heen, dan stopt het voorlezen en gaat je nieuwe bericht weg. Met **Stop** gaat de microfoon uit. Dat gebeurt ook als de chat niet meer in beeld is.
 
+Is er geen model gekozen of bereikbaar, dan blijft je tekst in het berichtvak staan en meldt Zed dat. Kies een model en verstuur daarna.
+
 Instellingen staan op de AI-pagina onder **Voice**: antwoorden voorlezen, automatisch versturen en de stem.
 
 Je stem wordt op deze pc omgezet in tekst. De tekst gaat daarna naar de agent van die chat, net als een getypt bericht.
-
-## Praten vanaf de desktop, spraak op de laptop
-
-Zolang de desktop met de laptop verbonden is, draaien de spraakmodellen op de laptop. De desktop hoeft dan niets te downloaden.
-
-1. Download de spraakmodellen één keer op de laptop: open daar een chat en klik op de microfoon.
-2. Verbind de desktop met de laptop, met een project waarvoor de agent is toegestaan.
-3. Klik bij een chat van de laptop op **Talk**. De microfoon in een gewone chat op de desktop werkt ook, en gebruikt dan ook de laptop.
-
-Je stem gaat via de versleutelde verbinding naar de laptop en wordt daar niet bewaard. Er kan één apparaat tegelijk praten. Praat je terwijl de agent op de laptop nog bezig is, dan stopt het voorlezen en wordt je bericht verstuurd zodra de agent klaar is.
-
-Beide pc's hebben dezelfde versie van Zed Personal nodig.
 
 ## Gebruikte modellen
 

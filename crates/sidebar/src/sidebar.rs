@@ -2587,6 +2587,7 @@ impl Sidebar {
                 })
         };
 
+        let not_in_git = my_pcs_ui::project_badge(key.path_list(), cx);
         let header = h_flex()
             .id(id)
             .group(&group_name)
@@ -2675,6 +2676,7 @@ impl Sidebar {
             .child(
                 h_flex()
                     .children(opaque_window.then(|| gradient_overlay()))
+                    .children(not_in_git)
                     .child(
                         h_flex()
                             .gap_px()
@@ -6574,6 +6576,18 @@ impl Sidebar {
             format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
         };
 
+        let status = if thread.status == AgentThreadStatus::Completed
+            && my_pcs_ui::works_there(&thread.metadata, cx)
+        {
+            AgentThreadStatus::Running
+        } else {
+            thread.status
+        };
+        let is_running = status == AgentThreadStatus::Running;
+        let (timestamp, timestamp_color) =
+            my_pcs_ui::thread_line(&thread.metadata, is_running, &timestamp, cx)
+                .unwrap_or((timestamp, Color::Muted));
+
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
             cx.flag_value::<AgentThreadWorktreeLabelFlag>(),
@@ -6596,12 +6610,13 @@ impl Sidebar {
             .when(is_draft, |this| {
                 this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))
             })
-            .status(thread.status)
+            .status(status)
             .when_some(icon_svg, |this, svg| {
                 this.custom_icon_from_external_svg(svg)
             })
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .timestamp_color(timestamp_color)
             .highlight_positions(thread.highlight_positions.to_vec())
             .title_generating(title_generating)
             .notified(has_notification)

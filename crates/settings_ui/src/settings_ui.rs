@@ -3612,7 +3612,7 @@ impl SettingsWindow {
                             .iter()
                             .enumerate()
                             .flat_map(|(index, page)| {
-                                (index == 0)
+                                (index == 0 && page.section_header != self.current_page().title)
                                     .then(|| page.section_header.clone())
                                     .into_iter()
                                     .chain(std::iter::once(page.link.title.clone()))
@@ -7829,9 +7829,6 @@ pub mod test {
         }
     }
 }
-
-#[cfg(test)]
-mod personal_network_tests;
 
 #[cfg(test)]
 mod project_settings_update_tests {

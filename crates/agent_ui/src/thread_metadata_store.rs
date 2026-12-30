@@ -29,8 +29,6 @@ use ui::{App, Context, SharedString, ThreadItemWorktreeInfo, WorktreeKind};
 use util::{ResultExt as _, paths::PathStyle};
 use workspace::{PathList, SerializedWorkspaceLocation, WorkspaceDb};
 
-mod personal_host;
-
 use crate::{DEFAULT_THREAD_TITLE, agent_connection_store::AgentConnectedState};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -1384,7 +1382,6 @@ impl ThreadMetadataStore {
     }
 
     fn new(db: ThreadMetadataDb, cx: &mut Context<Self>) -> Self {
-        personal_host::observe_hosts(cx);
         let weak_store = cx.weak_entity();
 
         cx.observe_new::<crate::ConversationView>(move |_view, _window, cx| {
@@ -1479,15 +1476,6 @@ impl ThreadMetadataStore {
             return;
         };
 
-        self.update_thread_metadata(thread_id, &thread, cx);
-    }
-
-    fn update_thread_metadata(
-        &mut self,
-        thread_id: ThreadId,
-        thread: &Entity<acp_thread::AcpThread>,
-        cx: &mut Context<Self>,
-    ) {
         let thread_ref = thread.read(cx);
         // Collab-hosted threads don't own their metadata locally.
         if thread_ref.project().read(cx).is_via_collab() {
@@ -2103,7 +2091,7 @@ mod tests {
         }
     }
 
-    pub(super) fn init_test(cx: &mut TestAppContext) {
+    fn init_test(cx: &mut TestAppContext) {
         let fs = FakeFs::new(cx.executor());
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -2120,7 +2108,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    pub(super) fn setup_panel_with_project(
+    fn setup_panel_with_project(
         project: Entity<Project>,
         cx: &mut TestAppContext,
     ) -> (Entity<crate::AgentPanel>, VisualTestContext) {
