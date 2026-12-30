@@ -14,8 +14,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::agent_writes::{AgentWrites, ChangeRequest, FactOutcome, FactRequest, FactTarget};
-use crate::project::{ProjectScope, validate_project_slug};
+use crate::project::ProjectScope;
 use crate::storage::{AppendNoteRequest, WriteNoteRequest};
+use crate::workspace_project::{project_slug_from_name, with_project_slug};
 use crate::{ListNotesQuery, SearchNotesQuery, SecondBrain, SecondBrainError};
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
@@ -530,7 +531,9 @@ impl McpHandler {
 
         let args: Args = serde_json::from_value(arguments)
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
-        let document = self.brain.read_note(&args.path, args.max_chars)?;
+        let document = self
+            .brain
+            .read_note(&with_project_slug(&args.path), args.max_chars)?;
         serde_json::to_value(document)
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))
     }
@@ -557,11 +560,15 @@ impl McpHandler {
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
         let active_project = self.resolve_active_project(args.cwd.as_deref())?;
         let outcome = self.brain.write_note(WriteNoteRequest {
-            path: args.path,
+            path: with_project_slug(&args.path),
             title: args.title,
             tags: args.tags,
             content: args.content,
-            project: args.project,
+            project: args
+                .project
+                .as_deref()
+                .map(project_slug_from_name)
+                .transpose()?,
             expected_revision: args.expected_revision,
             updated_by: args.updated_by,
             active_project,
@@ -589,10 +596,14 @@ impl McpHandler {
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
         let active_project = self.resolve_active_project(args.cwd.as_deref())?;
         let outcome = self.brain.append_note(AppendNoteRequest {
-            path: args.path,
+            path: with_project_slug(&args.path),
             content: args.content,
             heading: args.heading,
-            project: args.project,
+            project: args
+                .project
+                .as_deref()
+                .map(project_slug_from_name)
+                .transpose()?,
             updated_by: args.updated_by,
             active_project,
         })?;
@@ -622,9 +633,9 @@ impl McpHandler {
             .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
         let project = args.project.as_deref().map(str::trim);
         let target = match (project.filter(|value| !value.is_empty()), args.cwd) {
-            (Some("shared"), _) => FactTarget::Shared,
-            (Some(slug), _) => {
-                validate_project_slug(slug)?;
+            (Some(name), _) if name.eq_ignore_ascii_case("shared") => FactTarget::Shared,
+            (Some(name), _) => {
+                let slug = project_slug_from_name(name)?;
                 let projects = self.brain.list_projects()?;
                 if !projects.iter().any(|project| project.slug == slug) {
                     return Err(SecondBrainError::InvalidArguments(format!(
@@ -632,7 +643,7 @@ impl McpHandler {
                          the project you are working in"
                     )));
                 }
-                FactTarget::Project(slug.to_string())
+                FactTarget::Project(slug)
             }
             (None, Some(cwd)) => {
                 let cwd_path = validate_local_cwd_path(cwd.trim())?;
@@ -662,7 +673,7 @@ impl McpHandler {
             reason: args.reason,
             agent: args.agent,
             target,
-            note: args.note,
+            note: args.note.as_deref().map(with_project_slug),
         })?;
         Ok(match outcome {
             FactOutcome::Saved(entry) => json!({ "status": "saved", "path": entry.path }),
@@ -694,7 +705,7 @@ fn call_propose_change(
     let args: Args = serde_json::from_value(arguments)
         .map_err(|error| SecondBrainError::InvalidArguments(error.to_string()))?;
     let entry = agent_writes.propose_change(ChangeRequest {
-        path: args.path,
+        path: with_project_slug(&args.path),
         old_text: args.old_text,
         new_text: args.new_text,
         reason: args.reason,
@@ -1151,7 +1162,7 @@ fn agent_write_tool_definitions() -> Vec<Value> {
                     "reason": { "type": "string", "description": "Why this is worth keeping, in a few words. Shown to the person." },
                     "agent": { "type": "string", "description": "Your name, such as 'Claude' or 'Codex'. Shown to the person." },
                     "cwd": { "type": "string", "description": "Absolute path of the folder you are working in. Decides which project the fact belongs to." },
-                    "project": { "type": "string", "description": "Only for a fact about something else than the project in cwd: 'shared' for what holds for all projects, or a slug from list_projects." },
+                    "project": { "type": "string", "description": "Only for a fact about something else than the project in cwd: 'shared' for what holds for all projects, or the name of a project from list_projects." },
                     "note": { "type": "string", "description": "Optional note inside the project, such as 'memory/decisions.md'. Default: memory/facts.md." }
                 },
                 "required": ["text", "reason", "agent"],
