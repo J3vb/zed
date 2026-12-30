@@ -1004,6 +1004,20 @@ impl MultiWorkspace {
         }
     }
 
+    /// Lists a project without opening it, below the others.
+    pub fn add_project_group(&mut self, key: ProjectGroupKey, cx: &mut Context<Self>) {
+        if key.path_list().is_empty() || self.project_groups.iter().any(|group| group.key == key) {
+            return;
+        }
+        self.project_groups.push(ProjectGroupState {
+            key,
+            expanded: true,
+        });
+        cx.emit(MultiWorkspaceEvent::ProjectGroupsChanged);
+        self.serialize(cx);
+        cx.notify();
+    }
+
     pub fn move_project_group_up(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) -> bool {
         let Some(index) = self
             .project_groups

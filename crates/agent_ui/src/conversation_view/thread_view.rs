@@ -977,6 +977,12 @@ impl ThreadView {
         if !thread.uses_reported_activity() || !thread.is_observation_closed() {
             return None;
         }
+        Some(self.unsent_input(cx))
+    }
+
+    /// What someone typed but did not send yet, to put back after a reload.
+    pub(super) fn unsent_input(&self, cx: &App) -> ThreadRecovery {
+        let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
         let draft = if editor.editor().read(cx).read_only(cx) {
             thread
@@ -986,7 +992,7 @@ impl ThreadView {
         } else {
             editor.draft_content_blocks_snapshot(cx)
         };
-        Some(ThreadRecovery {
+        ThreadRecovery {
             session_id: thread.session_id().clone(),
             work_dirs: thread.work_dirs().cloned(),
             title: thread.title(),
@@ -1013,7 +1019,7 @@ impl ThreadView {
                     }
                 })
                 .collect(),
-        })
+        }
     }
 
     pub(super) fn restore_recovery(

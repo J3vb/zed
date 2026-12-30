@@ -77,6 +77,61 @@ impl ThreadStore {
         })
     }
 
+    /// Loads a thread with everything its subagents did, parents first.
+    pub fn load_thread_with_subagents(
+        &self,
+        id: acp_v2::SessionId,
+        cx: &mut App,
+    ) -> Task<Result<Vec<(acp_v2::SessionId, DbThread)>>> {
+        let database_future = ThreadsDatabase::connect(cx);
+        cx.background_spawn(async move {
+            let database = database_future.await.map_err(|err| anyhow!(err))?;
+            let all_threads = database.list_threads().await?;
+            let mut ids = vec![id];
+            let mut threads = Vec::new();
+            while let Some(id) = ids.get(threads.len()).cloned() {
+                ids.extend(
+                    all_threads
+                        .iter()
+                        .filter(|thread| thread.parent_session_id.as_ref() == Some(&id))
+                        .map(|thread| thread.id.clone()),
+                );
+                let thread = database
+                    .load_thread(id.clone())
+                    .await?
+                    .ok_or_else(|| anyhow!("thread {} is not stored", id.0))?;
+                threads.push((id, thread));
+            }
+            Ok(threads)
+        })
+    }
+
+    /// Replaces a stored thread and its subagents with content from another PC.
+    /// What belongs to this PC stays: approvals, folders and unsent text.
+    pub fn replace_thread_with_subagents(
+        &mut self,
+        threads: Vec<(acp_v2::SessionId, DbThread)>,
+        folder_paths: PathList,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let database_future = ThreadsDatabase::connect(cx);
+        cx.spawn(async move |this, cx| {
+            let database = database_future.await.map_err(|err| anyhow!(err))?;
+            for (id, mut thread) in threads {
+                thread.clear_what_belongs_to_this_pc();
+                if let Some(stored) = database.load_thread(id.clone()).await? {
+                    thread.sandbox_grants = stored.sandbox_grants;
+                    thread.sandboxed_terminal_temp_dir = stored.sandboxed_terminal_temp_dir;
+                    thread.draft_prompt = stored.draft_prompt;
+                }
+                database
+                    .save_thread(id, thread, folder_paths.clone())
+                    .await?;
+            }
+            this.update(cx, |this, cx| this.reload(cx))
+        })
+    }
+
     pub fn delete_thread(
         &mut self,
         id: acp_v2::SessionId,

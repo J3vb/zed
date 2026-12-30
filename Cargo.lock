@@ -11844,10 +11844,13 @@ checksum = "e5ce46fe64a9d73be07dcbe690a38ce1b293be448fd8ce1e6c1b8062c9f72c6a"
 name = "my_pcs_ui"
 version = "0.1.0"
 dependencies = [
+ "agent_ui",
+ "anyhow",
  "auto_update",
  "futures 0.3.34",
  "gpui",
  "pc_link",
+ "pc_sync",
  "ui",
  "util",
  "workspace",
@@ -13423,6 +13426,37 @@ dependencies = [
  "windows 0.62.2",
  "zed_credentials_provider",
  "zeroize",
+]
+
+[[package]]
+name = "pc_sync"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "agent-client-protocol",
+ "agent_servers",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "collections",
+ "db",
+ "futures 0.3.34",
+ "gpui",
+ "hex",
+ "log",
+ "pc_link",
+ "project",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "tempfile",
+ "util",
+ "uuid",
+ "walkdir",
+ "workspace",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -17650,6 +17684,7 @@ dependencies = [
  "left_menu",
  "log",
  "menu",
+ "my_pcs_ui",
  "notifications",
  "platform_title_bar",
  "pretty_assertions",
@@ -23636,6 +23671,7 @@ dependencies = [
  "parking_lot",
  "paths",
  "pc_link",
+ "pc_sync",
  "picker",
  "pkg-config",
  "pretty_assertions",
