@@ -11848,6 +11848,7 @@ dependencies = [
  "futures 0.3.34",
  "gpui",
  "pc_link",
+ "second_brain_ui",
  "ui",
  "util",
  "workspace",
@@ -17014,9 +17015,12 @@ dependencies = [
  "language",
  "log",
  "markdown",
+ "parking_lot",
  "paths",
+ "pc_link",
  "project",
  "second_brain",
+ "serde",
  "serde_json",
  "settings",
  "tempfile",
@@ -17028,6 +17032,7 @@ dependencies = [
  "url",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

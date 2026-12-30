@@ -216,7 +216,7 @@ struct PendingPut {
 
 pub struct NoteSync {
     brain: Arc<SecondBrain>,
-    pc: Pc,
+    pc: Mutex<Pc>,
     directory: PathBuf,
     state: Mutex<State>,
     failed: Mutex<BTreeMap<String, String>>,
@@ -244,7 +244,7 @@ impl NoteSync {
 
         let this = Self {
             brain,
-            pc,
+            pc: Mutex::new(pc),
             directory,
             state: Mutex::new(state),
             failed: Mutex::default(),
@@ -259,7 +259,14 @@ impl NoteSync {
     }
 
     pub fn pc(&self) -> Pc {
-        self.pc
+        *self.pc.lock()
+    }
+
+    pub fn set_pc(&self, pc: Pc) {
+        *self.pc.lock() = pc;
+        if self.is_on() {
+            self.brain.set_this_pc(Some(pc.name().to_string()));
+        }
     }
 
     pub fn is_on(&self) -> bool {
@@ -271,19 +278,8 @@ impl NoteSync {
         let backup = self.back_up()?;
         self.change_state(|state| state.is_on = true)?;
         self.check_folder()?;
-        self.brain.set_this_pc(Some(self.pc.name().to_string()));
+        self.brain.set_this_pc(Some(self.pc().name().to_string()));
         Ok(backup)
-    }
-
-    pub fn turn_off(&self) -> Result<()> {
-        self.change_state(|state| {
-            *state = State {
-                kept: std::mem::take(&mut state.kept),
-                ..State::default()
-            }
-        })?;
-        self.brain.set_this_pc(None);
-        Ok(())
     }
 
     fn back_up(&self) -> Result<PathBuf> {
@@ -414,32 +410,8 @@ impl NoteSync {
         }
     }
 
-    /// Fails when a folder can not be read, so its notes never look deleted.
     fn list_files(&self) -> Result<Vec<String>> {
-        let notes_dir = self.brain.notes_dir();
-        let mut paths = Vec::new();
-        for entry in walkdir::WalkDir::new(notes_dir).follow_links(false) {
-            let entry = entry.context("reading the folder of the notes")?;
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let relative = entry
-                .path()
-                .strip_prefix(notes_dir)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            if let Ok(parsed) = parse_relative_note_path(&relative) {
-                paths.push(parsed.relative_path);
-            }
-        }
-        if self
-            .absolute_path(PROJECTS_FILE)
-            .try_exists()
-            .context("reading the list of projects")?
-        {
-            paths.push(PROJECTS_FILE.to_string());
-        }
-        Ok(paths)
+        list_files(self.brain.root_dir())
     }
 
     fn read(&self, path: &str) -> Result<Option<String>> {
@@ -1023,7 +995,7 @@ impl NoteSync {
         let Some(own_text) = self.read(path)? else {
             return Ok(None);
         };
-        match self.pc {
+        match self.pc() {
             Pc::Laptop => texts.laptop = own_text,
             Pc::Desktop => texts.desktop = own_text,
         }
@@ -1075,7 +1047,7 @@ impl NoteSync {
         let new_path = created.as_ref().map(|(path, _)| path.clone());
         self.change_state(|state| {
             if state.reopened.remove(path).is_none() {
-                match self.pc {
+                match self.pc() {
                     Pc::Laptop => state
                         .chosen_over
                         .insert(path.to_string(), conflict.desktop.clone()),
@@ -1190,28 +1162,164 @@ impl NoteSync {
         );
         Ok(())
     }
+}
 
-    /// What will happen on the first sync, without changing anything.
-    pub async fn first_look<Ask, Answer>(&self, ask: Ask) -> Result<Option<FirstLook>>
-    where
-        Ask: Fn(Request) -> Answer,
-        Answer: Future<Output = Result<Response>>,
-    {
-        let listing = match ask(Request::List).await? {
-            Response::Listing(listing) => listing,
-            Response::Off => return Ok(None),
-            _ => bail!("The laptop gave an unexpected answer"),
-        };
-        let own_files = self.list_files()?;
-        Ok(Some(FirstLook {
-            notes_on_other: count_notes(listing.files.keys()),
-            notes_only_here: count_notes(
-                own_files
-                    .iter()
-                    .filter(|path| !listing.files.contains_key(*path)),
-            ),
-        }))
+/// What the first sync will do for the folder `root`, without changing anything.
+/// `None` when the laptop is not set up yet.
+pub async fn first_look<Ask, Answer>(root: &Path, ask: Ask) -> Result<Option<FirstLook>>
+where
+    Ask: Fn(Request) -> Answer,
+    Answer: Future<Output = Result<Response>>,
+{
+    let listing = match ask(Request::List).await? {
+        Response::Listing(listing) => listing,
+        Response::Off => return Ok(None),
+        _ => bail!("The laptop gave an unexpected answer"),
+    };
+    let own_files = if root.join("notes").try_exists()? {
+        list_files(root)?
+    } else {
+        Vec::new()
+    };
+    Ok(Some(FirstLook {
+        notes_on_other: count_notes(listing.files.keys()),
+        notes_only_here: count_notes(
+            own_files
+                .iter()
+                .filter(|path| !listing.files.contains_key(*path)),
+        ),
+    }))
+}
+
+/// Fails when a folder can not be read, so its notes never look deleted.
+fn list_files(root: &Path) -> Result<Vec<String>> {
+    let notes_dir = root.join("notes");
+    let mut paths = Vec::new();
+    for entry in walkdir::WalkDir::new(&notes_dir).follow_links(false) {
+        let entry = entry.context("reading the folder of the notes")?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(&notes_dir)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Ok(parsed) = parse_relative_note_path(&relative) {
+            paths.push(parsed.relative_path);
+        }
     }
+    if root
+        .join(PROJECTS_FILE)
+        .try_exists()
+        .context("reading the list of projects")?
+    {
+        paths.push(PROJECTS_FILE.to_string());
+    }
+    Ok(paths)
+}
+
+/// One of the two versions, ready to show next to the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionToCompare {
+    pub updated: Option<String>,
+    pub lines: Vec<ComparedLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComparedLine {
+    Same(String),
+    Different(String),
+    /// This many lines that are the same in both versions.
+    Skipped(usize),
+}
+
+impl ConflictTexts {
+    pub fn title(&self) -> String {
+        let fallback = title_fallback_from_path(&self.path);
+        parse_markdown_note(self.laptop.as_bytes(), &fallback, None)
+            .map_or(fallback, |note| note.title)
+    }
+
+    /// The laptop version and the desktop version.
+    pub fn compare(&self) -> (VersionToCompare, VersionToCompare) {
+        let fallback = title_fallback_from_path(&self.path);
+        let read = |text: &str| match parse_markdown_note(text.as_bytes(), &fallback, None) {
+            Ok(note) => (
+                note.title,
+                note.frontmatter.tags.join(", "),
+                note.frontmatter.updated,
+                with_line_end(&note.body),
+            ),
+            Err(_) => (String::new(), String::new(), None, with_line_end(text)),
+        };
+        let (laptop_title, laptop_tags, laptop_updated, laptop_body) = read(&self.laptop);
+        let (desktop_title, desktop_tags, desktop_updated, desktop_body) = read(&self.desktop);
+        let mut laptop = Vec::new();
+        let mut desktop = Vec::new();
+        for (name, on_laptop, on_desktop) in [
+            ("Title", laptop_title, desktop_title),
+            ("Tags", laptop_tags, desktop_tags),
+        ] {
+            if on_laptop != on_desktop {
+                laptop.push(ComparedLine::Different(format!("{name}: {on_laptop}")));
+                desktop.push(ComparedLine::Different(format!("{name}: {on_desktop}")));
+            }
+        }
+        for change in similar::TextDiff::from_lines(&laptop_body, &desktop_body).iter_all_changes()
+        {
+            let line = change.value().trim_end().to_string();
+            match change.tag() {
+                similar::ChangeTag::Equal => {
+                    laptop.push(ComparedLine::Same(line.clone()));
+                    desktop.push(ComparedLine::Same(line));
+                }
+                similar::ChangeTag::Delete => laptop.push(ComparedLine::Different(line)),
+                similar::ChangeTag::Insert => desktop.push(ComparedLine::Different(line)),
+            }
+        }
+        (
+            VersionToCompare {
+                updated: laptop_updated,
+                lines: skip_same_lines(laptop),
+            },
+            VersionToCompare {
+                updated: desktop_updated,
+                lines: skip_same_lines(desktop),
+            },
+        )
+    }
+}
+
+/// Keeps three lines around each difference.
+fn skip_same_lines(lines: Vec<ComparedLine>) -> Vec<ComparedLine> {
+    const CONTEXT: usize = 3;
+    let differences = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| matches!(line, ComparedLine::Different(_)))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if differences.is_empty() || lines.len() <= 4 * CONTEXT {
+        return lines;
+    }
+    let mut shown = Vec::new();
+    for (index, line) in lines.into_iter().enumerate() {
+        let next = differences.partition_point(|difference| *difference < index);
+        let is_near = [next.checked_sub(1), Some(next)]
+            .into_iter()
+            .flatten()
+            .filter_map(|position| differences.get(position))
+            .any(|difference| difference.abs_diff(index) <= CONTEXT);
+        if is_near {
+            shown.push(line);
+        } else if let Some(ComparedLine::Skipped(count)) = shown.last_mut() {
+            *count += 1;
+        } else {
+            shown.push(ComparedLine::Skipped(1));
+        }
+    }
+    shown
 }
 
 enum Round {
@@ -1502,7 +1610,7 @@ mod tests {
         }
 
         fn restart(&mut self) {
-            self.sync = Self::open(&self.directory, self.sync.pc);
+            self.sync = Self::open(&self.directory, self.sync.pc());
         }
 
         fn write(&self, path: &str, text: &str) {
@@ -1842,6 +1950,55 @@ mod tests {
         let marked = format!("{fake_key} {ALLOW_NONSECRET_MARKER}\n");
         write(format!("Changed.\n{marked}")).expect("an allowed line can stay");
         write(format!("{marked}other {marked}")).expect_err("a new line is not allowed");
+    }
+
+    #[test]
+    fn shows_what_is_different() {
+        let same = (0..20).map(|line| format!("{line}\n")).collect::<String>();
+        let texts = ConflictTexts {
+            path: PATH.to_string(),
+            before: None,
+            laptop: format!("---\ntitle: One\n---\n\n{same}laptop\n"),
+            desktop: format!("---\ntitle: Two\n---\n\n{same}desktop\n"),
+        };
+        assert_eq!(texts.title(), "One");
+        let (laptop, desktop) = texts.compare();
+        assert_eq!(
+            laptop.lines.first(),
+            Some(&ComparedLine::Different("Title: One".into()))
+        );
+        assert_eq!(laptop.lines.get(4), Some(&ComparedLine::Skipped(14)));
+        assert_eq!(
+            desktop.lines.last(),
+            Some(&ComparedLine::Different("desktop".into()))
+        );
+    }
+
+    #[test]
+    fn the_first_look_counts_and_changes_nothing() {
+        let (laptop, desktop) = pair();
+        laptop.write("shared/a.md", "one\n");
+        laptop.write("shared/b.md", "one\n");
+        desktop.write("shared/b.md", "two\n");
+        desktop.write("shared/c.md", "two\n");
+        let look = |root: PathBuf| {
+            smol::block_on(async {
+                first_look(&root, |request| async { laptop.sync.answer(request) }).await
+            })
+            .expect("looking")
+            .expect("the laptop is on")
+        };
+        let root = desktop.sync.brain.root_dir().to_path_buf();
+        assert_eq!(
+            look(root),
+            FirstLook {
+                notes_on_other: 2,
+                notes_only_here: 1
+            }
+        );
+        let missing = desktop.directory.path().join("missing");
+        assert_eq!(look(missing.clone()).notes_only_here, 0);
+        assert!(!missing.exists());
     }
 
     #[test]

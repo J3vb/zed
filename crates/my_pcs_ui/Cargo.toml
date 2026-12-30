@@ -17,6 +17,7 @@ auto_update.workspace = true
 futures.workspace = true
 gpui.workspace = true
 pc_link.workspace = true
+second_brain_ui.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true

@@ -319,6 +319,13 @@ impl PcLink {
         self.start_network(cx);
     }
 
+    /// Starts looking for the other PC now, instead of a little later.
+    pub fn search_again(&mut self, cx: &mut Context<Self>) {
+        if self.connected.is_none() && self.pairing.is_none() {
+            self.start_network(cx);
+        }
+    }
+
     /// Laptops in the home network that a desktop can pair with, looked up
     /// again and again until the receiver is dropped.
     pub fn search(&self, cx: &App) -> mpsc::UnboundedReceiver<Vec<FoundPc>> {

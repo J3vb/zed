@@ -214,6 +214,7 @@ impl SettingsSync {
                 cx.notify();
             }
             StoreEvent::NotesChanged
+            | StoreEvent::OtherPcChanged
             | StoreEvent::AgentWrote(_)
             | StoreEvent::AgentWriteResolved(_) => {}
         });
@@ -289,7 +290,7 @@ impl SettingsSync {
         let backup = self.state_dir.join("before-using-shared");
         let work = store.update(cx, |store, cx| {
             store.run(cx, move |opened| {
-                if opened.sync.is_none() {
+                if opened.git_sync().is_none() {
                     return Ok(None);
                 }
                 let repository = opened.brain.root_dir();
@@ -299,7 +300,7 @@ impl SettingsSync {
                 }
                 files.write(&plan.changes)?;
                 if action == Action::Share
-                    && let Some(sync) = &opened.sync
+                    && let Some(sync) = opened.git_sync()
                 {
                     sync.notify_local_change();
                 }
