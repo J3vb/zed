@@ -1719,15 +1719,14 @@ pub struct VoiceChatSettingsContent {
     ///
     /// Default: true
     pub spoken_answers: Option<bool>,
-    /// Whether a spoken message is sent as soon as you pause. When false, it
-    /// stays in the message box until you send it.
-    ///
-    /// Default: true
-    pub send_after_pause: Option<bool>,
     /// Which voice reads the answers.
     ///
     /// Default: voice_7
     pub voice: Option<SpokenVoice>,
+    /// After how many minutes of silence the microphone turns off. 0 keeps it on.
+    ///
+    /// Default: 5
+    pub stop_after_silence_minutes: Option<u32>,
 }
 
 #[derive(

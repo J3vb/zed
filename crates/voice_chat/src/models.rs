@@ -104,6 +104,15 @@ impl VoiceModels {
             .all(|download| download.is_installed(&self.root))
     }
 
+    /// Download size of the models that are already here.
+    pub fn installed_bytes(&self) -> u64 {
+        DOWNLOADS
+            .iter()
+            .filter(|download| download.is_installed(&self.root))
+            .map(|download| download.bytes)
+            .sum()
+    }
+
     pub async fn install(
         &self,
         http_client: Arc<dyn HttpClient>,
@@ -139,6 +148,14 @@ impl VoiceModels {
             );
         }
         Ok(())
+    }
+
+    pub fn remove(&self) -> Result<()> {
+        if !self.root.exists() {
+            return Ok(());
+        }
+        std::fs::remove_dir_all(&self.root)
+            .with_context(|| format!("Couldn't remove {}", self.root.display()))
     }
 
     pub(crate) fn listening(&self, file: &str) -> Option<String> {

@@ -664,11 +664,10 @@
   "voice_chat": {
     // Whether answers are read aloud during a voice chat.
     "spoken_answers": true,
-    // Whether a spoken message is sent as soon as you pause. When false, it
-    // stays in the message box until you send it.
-    "send_after_pause": true,
     // Which voice reads the answers: "voice_1" to "voice_10".
     "voice": "voice_7",
+    // After how many minutes of silence the microphone turns off. 0 keeps it on.
+    "stop_after_silence_minutes": 5,
   },
   // Scrollbar related settings
   "scrollbar": {
