@@ -13,8 +13,8 @@ use pc_link::{PcLink, PcLinkEvent, Status};
 use second_brain::{
     SyncState,
     note_sync::{
-        self, Choice, ConflictTexts, FirstLook, HeldNote, Overview, Pc, Request, Response,
-        SyncOutcome,
+        self, Choice, ConflictTexts, FirstLook, HeldNote, KeptVersion, NoteForBackup, Overview, Pc,
+        Request, Response, SyncOutcome,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -441,6 +441,57 @@ impl SecondBrainStore {
 
     pub(crate) fn undo_choice(&mut self, path: String, cx: &mut Context<Self>) -> Task<Result<()>> {
         self.change_notes(None, move |opened| opened.note_sync.undo_choice(&path), cx)
+    }
+
+    pub fn notes_for_backup(&mut self, cx: &mut Context<Self>) -> Task<Result<Vec<NoteForBackup>>> {
+        self.run(cx, |opened| opened.note_sync.notes_for_backup())
+    }
+
+    /// Versions that were replaced or removed in the last 30 days, with their titles.
+    pub fn kept_versions(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<(KeptVersion, String)>>> {
+        self.run(cx, |opened| {
+            let sync = &opened.note_sync;
+            Ok(sync
+                .kept_versions()
+                .into_iter()
+                .filter_map(|version| {
+                    let text = sync.kept_text(&version)?;
+                    let title = note_sync::title_of(&version.path, &text);
+                    Some((version, title))
+                })
+                .collect())
+        })
+    }
+
+    pub fn kept_text(
+        &mut self,
+        version: KeptVersion,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        self.run(cx, move |opened| {
+            opened
+                .note_sync
+                .kept_text(&version)
+                .context("this version is not there anymore")
+        })
+    }
+
+    /// Puts an older text of a note back on both PCs.
+    pub fn restore_note(
+        &mut self,
+        path: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.note_to_show = Some(path.clone());
+        self.change_notes(
+            None,
+            move |opened| opened.note_sync.restore(&path, &text),
+            cx,
+        )
     }
 
     pub(crate) fn allow_line(

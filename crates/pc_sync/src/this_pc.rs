@@ -37,6 +37,12 @@ pub fn chat_name(id: &str, cx: &App) -> Option<SharedString> {
     metadata_of(id, cx).map(|metadata| metadata.display_title())
 }
 
+pub fn chat_project(id: &str, cx: &App) -> Option<SharedString> {
+    let metadata = metadata_of(id, cx)?;
+    let folder = metadata.main_worktree_paths().paths().first()?;
+    Some(folder.file_name()?.to_string_lossy().into_owned().into())
+}
+
 fn metadata_of(id: &str, cx: &App) -> Option<ThreadMetadata> {
     let (_, session) = id.strip_prefix(CHAT)?.rsplit_once(':')?;
     let session = acp::SessionId::new(session.to_string());

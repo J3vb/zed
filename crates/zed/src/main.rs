@@ -773,6 +773,7 @@ fn main() {
         pc_sync::init(cx);
         my_pcs_ui::init(cx);
         left_menu::init(cx);
+        pc_backup::init(cx);
         keymap_editor::init(cx);
         extensions_ui::init(cx);
         edit_prediction::init(cx);

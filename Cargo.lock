@@ -11849,10 +11849,12 @@ dependencies = [
  "auto_update",
  "futures 0.3.34",
  "gpui",
+ "pc_backup",
  "pc_link",
  "pc_sync",
  "second_brain_ui",
  "ui",
+ "ui_input",
  "util",
  "workspace",
  "zed_actions",
@@ -13397,6 +13399,29 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
  "hmac 0.13.0",
+]
+
+[[package]]
+name = "pc_backup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "db",
+ "futures 0.3.34",
+ "gpui",
+ "hex",
+ "log",
+ "paths",
+ "pc_link",
+ "pc_sync",
+ "second_brain",
+ "second_brain_ui",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "util",
 ]
 
 [[package]]
@@ -23677,6 +23702,7 @@ dependencies = [
  "outline_panel",
  "parking_lot",
  "paths",
+ "pc_backup",
  "pc_link",
  "pc_sync",
  "picker",

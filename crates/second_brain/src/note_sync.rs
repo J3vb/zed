@@ -165,6 +165,16 @@ pub struct KeptVersion {
     pub kept_at: i64,
 }
 
+/// A note as it goes into a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteForBackup {
+    pub path: String,
+    pub title: String,
+    pub hash: String,
+    /// `None` for a note that has to stay on this PC.
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Conflict {
     before: Option<Hash>,
@@ -353,6 +363,51 @@ impl NoteSync {
 
     pub fn kept_text(&self, version: &KeptVersion) -> Option<String> {
         self.stored_text(&version.hash)
+    }
+
+    pub fn notes_for_backup(&self) -> Result<Vec<NoteForBackup>> {
+        let snapshot = self.snapshot()?;
+        let mut notes = Vec::new();
+        let paths: BTreeSet<_> = snapshot.files.keys().chain(snapshot.held.keys()).collect();
+        for path in paths {
+            let mut note = NoteForBackup {
+                title: title_fallback_from_path(path),
+                path: path.clone(),
+                hash: String::new(),
+                text: None,
+            };
+            if !snapshot.held.contains_key(path) {
+                let Some(text) = self.read(path)? else {
+                    continue;
+                };
+                note.title = title_of(path, &text);
+                note.hash = sha256_hex(text.as_bytes());
+                // It may have changed after it was checked for secrets.
+                if snapshot.files.get(path) == Some(&note.hash) {
+                    note.text = Some(text);
+                }
+            }
+            notes.push(note);
+        }
+        Ok(notes)
+    }
+
+    /// Puts an older text back, and keeps the text that is there now.
+    pub fn restore(&self, path: &str, text: &str) -> Result<()> {
+        self.check_path(path)?;
+        let current = self.read(path)?;
+        if current.as_deref() == Some(text) {
+            return Ok(());
+        }
+        if let Some(current) = &current {
+            self.keep(path, current)?;
+        }
+        let expected = current.map(|current| sha256_hex(current.as_bytes()));
+        ensure!(
+            self.replace(path, expected.as_deref(), Some(text))?,
+            "This note was just changed. Try again."
+        );
+        Ok(())
     }
 
     fn keep(&self, path: &str, text: &str) -> Result<()> {
@@ -1192,6 +1247,17 @@ where
 }
 
 /// Fails when a folder can not be read, so its notes never look deleted.
+pub fn title_of(path: &str, text: &str) -> String {
+    let fallback = title_fallback_from_path(path);
+    parse_markdown_note(text.as_bytes(), &fallback, None).map_or(fallback, |note| note.title)
+}
+
+/// The text of a note without the block on top.
+pub fn body_of(text: &str) -> String {
+    parse_markdown_note(text.as_bytes(), "", None)
+        .map_or_else(|_| text.to_string(), |note| note.body)
+}
+
 fn list_files(root: &Path) -> Result<Vec<String>> {
     let notes_dir = root.join("notes");
     let mut paths = Vec::new();
@@ -1236,9 +1302,7 @@ pub enum ComparedLine {
 
 impl ConflictTexts {
     pub fn title(&self) -> String {
-        let fallback = title_fallback_from_path(&self.path);
-        parse_markdown_note(self.laptop.as_bytes(), &fallback, None)
-            .map_or(fallback, |note| note.title)
+        title_of(&self.path, &self.laptop)
     }
 
     /// The laptop version and the desktop version.
@@ -1914,6 +1978,23 @@ mod tests {
         assert_eq!(held.len(), 2);
         assert_eq!(held.get("shared/a.md"), Some(&expected));
 
+        desktop.write("shared/c.md", "fine\n");
+        let in_backup: Vec<_> = desktop
+            .sync
+            .notes_for_backup()
+            .expect("notes")
+            .into_iter()
+            .map(|note| (note.path, note.title, note.text))
+            .collect();
+        assert_eq!(
+            in_backup,
+            [
+                ("shared/a.md".into(), "a".into(), None),
+                ("shared/b.md".into(), "b".into(), None),
+                ("shared/c.md".into(), "c".into(), Some("fine\n".to_string())),
+            ]
+        );
+
         desktop.sync.allow_line("shared/a.md", 6).expect("allowing");
         desktop
             .sync
@@ -1999,6 +2080,30 @@ mod tests {
         let missing = desktop.directory.path().join("missing");
         assert_eq!(look(missing.clone()).notes_only_here, 0);
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn an_older_text_comes_back_on_both_pcs() {
+        let (laptop, desktop) = pair();
+        laptop.write(PATH, "one\n");
+        sync(&laptop, &desktop);
+        laptop.write(PATH, "two\n");
+        sync(&laptop, &desktop);
+        desktop.sync.restore(PATH, "one\n").expect("restoring");
+        sync(&laptop, &desktop);
+        assert_eq!(laptop.read(PATH).as_deref(), Some("one\n"));
+        let kept = desktop.sync.kept_versions();
+        assert!(
+            kept.iter()
+                .any(|version| desktop.sync.kept_text(version).as_deref() == Some("two\n"))
+        );
+
+        laptop.delete(PATH);
+        sync(&laptop, &desktop);
+        desktop.sync.restore(PATH, "two\n").expect("restoring");
+        sync(&laptop, &desktop);
+        assert_eq!(laptop.read(PATH).as_deref(), Some("two\n"));
+        assert!(laptop.is_calm() && desktop.is_calm());
     }
 
     #[test]

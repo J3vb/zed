@@ -84,6 +84,8 @@ pub struct SecondBrainStore {
     events_tx: UnboundedSender<VersionedBackgroundEvent>,
     /// Text that was not saved yet, kept while another page is shown.
     pub(crate) draft: Option<Draft>,
+    /// Shown first the next time that the page opens.
+    pub(crate) note_to_show: Option<String>,
     _receive_events: Task<()>,
 }
 
@@ -122,6 +124,7 @@ impl SecondBrainStore {
             pc_notes: PcNotes::default(),
             events_tx,
             draft: None,
+            note_to_show: None,
             _receive_events: cx.spawn(async move |this, cx| {
                 while let Some(versioned) = events_rx.next().await {
                     let result = this.update(cx, |this, cx| {
