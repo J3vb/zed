@@ -17,7 +17,7 @@ use acp_thread::{
 };
 use action_log::ActionLog;
 use agent_ui::{Agent, CreateThreadOptions};
-use anyhow::{Context as _, anyhow};
+use anyhow::anyhow;
 use project::AgentId;
 use task_chats::{opened, panel_for};
 use ui::IconName;

@@ -102,7 +102,9 @@ impl Changes {
                 } else {
                     continue;
                 };
-                changes.lines.push(line(LineKind::Remark, None, None, remark));
+                changes
+                    .lines
+                    .push(line(LineKind::Remark, None, None, remark));
                 continue;
             }
             let next = match raw.split_at_checked(1) {

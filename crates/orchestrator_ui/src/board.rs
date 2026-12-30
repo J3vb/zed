@@ -71,6 +71,8 @@ pub enum Act {
     RunAgain(bool),
     UseModel(Model),
     AskForChanges(String),
+    /// From the coordinator, for a task that does not work now.
+    Message(String),
     Approve,
     FixConflicts,
     Discard,

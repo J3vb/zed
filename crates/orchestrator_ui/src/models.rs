@@ -11,7 +11,7 @@ use workspace::AppState;
 /// Agents with an own subscription, by the name that the person knows.
 const SUBSCRIPTIONS: [(&str, &str); 2] = [(CLAUDE_AGENT_ID, "Claude"), (CODEX_ID, "ChatGPT")];
 
-fn zed_model(model: &language_model::LanguageModel) -> Model {
+pub(crate) fn zed_model(model: &language_model::LanguageModel) -> Model {
     Model {
         agent: ZED_AGENT_ID.to_string(),
         model: Some(format!("{}/{}", model.provider_id().0, model.id().0)),

@@ -134,9 +134,11 @@ pub(crate) fn render(
                 .border_b_1()
                 .border_color(colors.border)
                 .child(Label::new("Tasks"))
-                .child(side_button("new-task", "New task").on_click(
-                    cx.listener(|frame, _, window, cx| frame.open_new_task(window, cx)),
-                )),
+                .child(
+                    side_button("new-task", "New task").on_click(
+                        cx.listener(|frame, _, window, cx| frame.open_new_task(window, cx)),
+                    ),
+                ),
         )
         .child(
             v_flex()
@@ -192,7 +194,12 @@ fn row(
                     h_flex()
                         .justify_between()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(note(state.clone()).truncate()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(note(state.clone()).truncate()),
+                        )
                         .child(note(model).truncate()),
                 ),
         )

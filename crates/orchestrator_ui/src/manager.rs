@@ -13,8 +13,7 @@ use collections::{HashMap, HashSet};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, SharedString,
-    Subscription, Task,
-    TaskExt as _,
+    Subscription, Task, TaskExt as _,
 };
 use orchestrator::{
     Chat, Claim, Ending, Group, Model, NewTask, Permission, Problem, Protected, Queue, Settings,
@@ -71,6 +70,8 @@ pub struct Orchestrator {
     off_since: Option<i64>,
     unsent: Vec<Unsent>,
     to_push: BTreeMap<String, ToPush>,
+    /// The person wants to wait until the laptop is back for these.
+    wait_for_laptop: HashSet<TaskId>,
     /// Where new tasks run, when it is not the PC where they start.
     runs_on: Option<PcKind>,
     projects: HashMap<PathBuf, ProjectFolder>,
@@ -118,9 +119,7 @@ impl Orchestrator {
                 PcLinkEvent::Disconnected => {
                     if this.off_since.is_none() {
                         this.off_since = Some(now());
-                        this.queue
-                            .set_note(OFF_NOTE, &this.off_since)
-                            .log_err();
+                        this.queue.set_note(OFF_NOTE, &this.off_since).log_err();
                     }
                     cx.notify();
                 }
@@ -136,6 +135,7 @@ impl Orchestrator {
             runs_on: note(&queue, RUNS_ON_NOTE),
             queue,
             folder,
+            wait_for_laptop: HashSet::default(),
             running: HashMap::default(),
             busy: HashSet::default(),
             merging: HashMap::default(),
@@ -160,10 +160,7 @@ impl Orchestrator {
         cx.notify();
     }
 
-    fn keep_working(
-        mut woken: mpsc::UnboundedReceiver<()>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
+    fn keep_working(mut woken: mpsc::UnboundedReceiver<()>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut sent = None;
             loop {
@@ -186,8 +183,9 @@ impl Orchestrator {
                 let Some(board) = board.filter(|board| sent.as_ref() != Some(board)) else {
                     continue;
                 };
-                let asking =
-                    this.update(cx, |this, cx| this.ask::<Board>(Ask::News(Box::new(board.clone())), cx));
+                let asking = this.update(cx, |this, cx| {
+                    this.ask::<Board>(Ask::News(Box::new(board.clone())), cx)
+                });
                 let Ok(asking) = asking else {
                     return;
                 };
@@ -305,7 +303,7 @@ impl Orchestrator {
                 .running
                 .get(&task.id)
                 .filter(|_| matches!(task.state, State::NeedsInput(Problem::Permission(_))))
-                .and_then(|running| chat::question(running.thread.read(cx), cx)),
+                .and_then(|running| chat::question(running.chat.read(cx).thread().read(cx), cx)),
             task: task.clone(),
         }
     }
@@ -440,6 +438,19 @@ impl Orchestrator {
             .map(|model| model.name.clone())
     }
 
+    pub fn local_model(&self, _: &App) -> Option<Model> {
+        self.queue.local_model().cloned()
+    }
+
+    pub(crate) fn waits_for_laptop(&self, id: TaskId) -> bool {
+        self.wait_for_laptop.contains(&id)
+    }
+
+    pub(crate) fn wait_for_laptop(&mut self, tasks: &[TaskId], cx: &mut Context<Self>) {
+        self.wait_for_laptop.extend(tasks);
+        cx.notify();
+    }
+
     /// The slots of the local model. Both PCs together use one model.
     pub fn local_slots(&self, _: &App) -> Slots {
         let mut slots = self.queue.slots();
@@ -482,6 +493,14 @@ impl Orchestrator {
         self.runs_on
     }
 
+    /// The PC for a new task when nobody chose one.
+    pub fn default_pc(&self, cx: &App) -> PcKind {
+        let this_pc = self.this_pc(cx);
+        self.runs_on
+            .filter(|_| self.is_paired(cx))
+            .unwrap_or(this_pc)
+    }
+
     pub fn set_runs_on(&mut self, pc: Option<PcKind>, cx: &mut Context<Self>) -> Result<()> {
         self.queue.set_note(RUNS_ON_NOTE, &pc)?;
         self.runs_on = pc;
@@ -514,15 +533,18 @@ impl Orchestrator {
             Some(sync) => sync
                 .read(cx)
                 .describe(vec![PathList::new(&[folder.clone()])], cx),
-            None => Task::ready(vec![(PathList::default(), vec![ProjectFolder {
-                key: folder.to_string_lossy().into_owned(),
-                old_keys: Vec::new(),
-                name: folder
-                    .file_name()
-                    .map_or_else(|| "Project".into(), |name| name.to_string_lossy().into()),
-                git_address: None,
-                inside: String::new(),
-            }])]),
+            None => Task::ready(vec![(
+                PathList::default(),
+                vec![ProjectFolder {
+                    key: folder.to_string_lossy().into_owned(),
+                    old_keys: Vec::new(),
+                    name: folder
+                        .file_name()
+                        .map_or_else(|| "Project".into(), |name| name.to_string_lossy().into()),
+                    git_address: None,
+                    inside: String::new(),
+                }],
+            )]),
         };
         cx.spawn(async move |this, cx| {
             let project = describing
@@ -641,9 +663,22 @@ impl Orchestrator {
             Act::RunAgain(again) => self.queue.run_command_again(id, again, now()),
             Act::UseModel(model) => self.queue.use_model(id, model, now()),
             Act::AskForChanges(message) => self.queue.ask_for_changes(id, message, now()),
+            Act::Message(message) => match self.queue.task(id).map(|task| &task.state) {
+                Ok(State::Review { .. }) => self.queue.ask_for_changes(id, message, now()),
+                Ok(State::NeedsInput(Problem::Stopped { .. } | Problem::Failed(_))) => {
+                    self.queue.go_on(id, Some(message), now())
+                }
+                Ok(_) => Err(anyhow!(
+                    "Only a task that is ready for review, stopped or failed can get a message"
+                )),
+                Err(error) => Err(error),
+            },
             Act::FixConflicts => self.queue.fix_conflicts(id, now()),
             Act::Answer(answer) => {
-                let thread = self.running.get(&id).map(|running| running.thread.clone());
+                let thread = self
+                    .running
+                    .get(&id)
+                    .map(|running| running.chat.read(cx).thread().clone());
                 match thread {
                     Some(thread) if chat::answer(&thread, answer, cx) => Ok(()),
                     _ => Err(anyhow!("This question was already answered")),
@@ -666,10 +701,11 @@ impl Orchestrator {
         if let Err(error) = stopped {
             return Task::ready(Err(error));
         }
+        self.count(id, cx);
         let stopping = self
             .running
             .remove(&id)
-            .map(|running| running.thread.update(cx, |thread, cx| thread.cancel(cx)));
+            .map(|running| running.chat.update(cx, |chat, cx| chat.stop(cx)));
         self.changed(cx);
         cx.spawn(async move |this, cx| {
             if let Some(stopping) = stopping {
@@ -749,7 +785,8 @@ impl Orchestrator {
             })??;
             if is_merged {
                 this.update(cx, |this, cx| {
-                    this.clean_up(id, project, worktree, cx).detach_and_log_err(cx)
+                    this.clean_up(id, project, worktree, cx)
+                        .detach_and_log_err(cx)
                 })?;
             }
             Ok(())
@@ -832,10 +869,11 @@ impl Orchestrator {
             Err(error) => return Task::ready(Err(error)),
         };
         self.busy.insert(id);
+        self.count(id, cx);
         let stopping = self
             .running
             .remove(&id)
-            .map(|running| running.thread.update(cx, |thread, cx| thread.cancel(cx)));
+            .map(|running| running.chat.update(cx, |chat, cx| chat.stop(cx)));
         let working = cx.spawn(async move |this, cx| {
             if let Some(stopping) = stopping {
                 stopping.await.log_err();
@@ -844,9 +882,7 @@ impl Orchestrator {
                 this.update(cx, |this, cx| this.clean_up(id, project, worktree, cx))?
                     .await?;
             }
-            this.update(cx, |this, _| {
-                this.queue.ended(id, Ending::Discarded, now())
-            })?
+            this.update(cx, |this, _| this.queue.ended(id, Ending::Discarded, now()))?
         });
         self.when_done(id, working, cx)
     }
@@ -883,11 +919,7 @@ impl Orchestrator {
         worktree: orchestrator::Worktree,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let chat = self
-            .queue
-            .task(id)
-            .ok()
-            .and_then(|task| task.chat.clone());
+        let chat = self.queue.task(id).ok().and_then(|task| task.chat.clone());
         cx.spawn(async move |_, cx| {
             crate::running::leave_worktree(chat, Path::new(&worktree.path), &project, cx).await?;
             cx.background_spawn(async move { worktree::remove(&project, &worktree).await })
@@ -987,12 +1019,14 @@ impl Orchestrator {
             let is_new = match self.queue.coordinator(project) {
                 None => true,
                 // Both PCs made one while they were apart. They have to agree on one.
-                Some(known) => known != chat && chat.session < known.session,
+                Some(known) => {
+                    known != chat
+                        && crate::open::is_here(chat, cx)
+                        && (!crate::open::is_here(known, cx) || chat.session < known.session)
+                }
             };
             if is_new {
-                self.queue
-                    .set_coordinator(project, chat.clone())
-                    .log_err();
+                self.queue.set_coordinator(project, chat.clone()).log_err();
             }
         }
         if self.other != board {

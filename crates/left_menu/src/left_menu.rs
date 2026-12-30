@@ -8,6 +8,7 @@ mod projects_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
+use orchestrator_ui::UsagePage;
 use second_brain_ui::SecondBrainPage;
 use settings_ui::SettingsWindow;
 use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
@@ -120,13 +121,14 @@ fn update_workspace(
 
 /// The part of the menu above the thread list.
 pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
-    let (new_thread_open, projects_open, second_brain_open, local_agents_open) = {
+    let (new_thread_open, projects_open, second_brain_open, local_agents_open, usage_open) = {
         let workspace = workspace.read(cx);
         (
             workspace.page::<NewThreadPage>().is_some(),
             workspace.page::<ProjectsPage>().is_some(),
             workspace.page::<SecondBrainPage>().is_some(),
             workspace.page::<LocalAgentsPage>().is_some(),
+            workspace.page::<UsagePage>().is_some(),
         )
     };
 
@@ -164,6 +166,13 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             IconName::Server,
             local_agents_open,
             update_workspace(workspace, LocalAgentsPage::open_in_workspace),
+        ))
+        .child(menu_item(
+            "left-menu-usage",
+            "Usage",
+            IconName::Gauge,
+            usage_open,
+            update_workspace(workspace, UsagePage::open),
         ))
         .into_any_element()
 }

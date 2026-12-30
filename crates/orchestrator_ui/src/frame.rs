@@ -1,21 +1,18 @@
 //! What stands around the chat of a coordinator or a task: the header, the
 //! changes, and the tasks at the right.
 
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use agent_ui::{AgentPanel, AgentPanelEvent};
 use editor::Editor;
 use gpui::{
-    AnyElement, App, Entity, FontWeight, SharedString, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, prelude::*, uniform_list,
+    AnyElement, App, Entity, Focusable as _, FontWeight, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, prelude::*, uniform_list,
 };
 use orchestrator::{Group, State, TaskId};
+use pc_link::PcKind;
 use ui::{ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*};
-use workspace::{Workspace, notifications::NotifyTaskExt as _};
+use workspace::{MultiWorkspace, Workspace, notifications::NotifyTaskExt as _};
 
 use crate::{
     board::Act,
@@ -107,6 +104,10 @@ impl Frame {
         page_of_chat(self.orchestrator.read(cx), agent.as_ref(), session)
     }
 
+    pub(crate) fn is_coordinator_of(&self, project: &str, cx: &App) -> bool {
+        matches!(self.page(cx), Some(Page::Coordinator { project: open }) if open == project)
+    }
+
     pub(crate) fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
         if !self.closed.remove(&group) {
             self.closed.insert(group);
@@ -138,7 +139,29 @@ impl Frame {
         let Some(project) = self.project(cx) else {
             return;
         };
-        crate::new_task::open(self.orchestrator.clone(), project, &self.workspace, window, cx);
+        crate::new_task::open(
+            self.orchestrator.clone(),
+            project,
+            &self.workspace,
+            window,
+            cx,
+        );
+    }
+
+    /// The chat only knows that it is a coordinator while it is open.
+    fn give_role(&self, project: String, cx: &mut Context<Self>) {
+        let native = self
+            .panel
+            .read(cx)
+            .active_conversation_view()
+            .and_then(|view| view.read(cx).as_native_thread(cx));
+        let Some(native) = native.filter(|native| !native.read(cx).has_role()) else {
+            return;
+        };
+        let orchestrator = self.orchestrator.clone();
+        cx.defer(move |cx| {
+            crate::coordinator::give_role(&project, &native, &orchestrator, cx);
+        });
     }
 
     fn project(&self, cx: &App) -> Option<String> {
@@ -172,7 +195,10 @@ impl Frame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(act, Act::AskForChanges(_) | Act::FixConflicts | Act::Continue) {
+        if matches!(
+            act,
+            Act::AskForChanges(_) | Act::FixConflicts | Act::Continue
+        ) {
             self.reviewing = None;
         }
         self.orchestrator
@@ -213,6 +239,34 @@ impl Frame {
             }
         })
         .detach();
+    }
+
+    /// The view around the chat in this window.
+    pub(crate) fn of_window(window: &Window, cx: &App) -> Option<Entity<Self>> {
+        let multi_workspace = window.root::<MultiWorkspace>().flatten()?;
+        let workspace = multi_workspace.read(cx).workspace().read(cx);
+        workspace.chat_frame()?.downcast().ok()
+    }
+
+    pub(crate) fn wait_for_laptop(&mut self, tasks: &[TaskId], cx: &mut Context<Self>) {
+        self.orchestrator.update(cx, |orchestrator, cx| {
+            orchestrator.wait_for_laptop(tasks, cx)
+        });
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        project: &str,
+        pc: PcKind,
+        is_wanted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.orchestrator
+            .update(cx, |orchestrator, cx| {
+                orchestrator.push(project, pc, is_wanted, cx)
+            })
+            .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
 
     pub(crate) fn show_changes(&mut self, id: TaskId, cx: &mut Context<Self>) {
@@ -309,8 +363,7 @@ impl Frame {
         let id = shown.row.task.id;
         shown.row.task.worktree.is_some()
             && self.reads_chat != Some(id)
-            && (self.reviewing == Some(id)
-                || matches!(shown.row.task.state, State::Review { .. }))
+            && (self.reviewing == Some(id) || matches!(shown.row.task.state, State::Review { .. }))
     }
 
     fn header(&self, page: &Page, shown: Option<&Shown>, cx: &Context<Self>) -> Div {
@@ -346,9 +399,9 @@ impl Frame {
                 .gap_2()
                 .children(words::status(shown, now()).map(note))
                 .when(is_working, |this| {
-                    this.child(red_button("stop-task", "Stop").on_click(cx.listener(
-                        move |this, _, window, cx| this.act(id, Act::Stop, window, cx),
-                    )))
+                    this.child(red_button("stop-task", "Stop").on_click(
+                        cx.listener(move |this, _, window, cx| this.act(id, Act::Stop, window, cx)),
+                    ))
                 })
                 .when(has_changes, |this| {
                     let chat = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
@@ -396,7 +449,11 @@ impl Frame {
         let colors = cx.theme().colors();
         let task = &shown.row.task;
         let (tests_icon, tests_color, tests) = match &task.tests {
-            None => (IconName::Info, Color::Muted, "No tests were run".to_string()),
+            None => (
+                IconName::Info,
+                Color::Muted,
+                "No tests were run".to_string(),
+            ),
             Some(tests) if tests.failed > 0 => (
                 IconName::XCircle,
                 Color::Error,
@@ -408,21 +465,20 @@ impl Frame {
                 tests.label(shown.pc.lowercase()),
             ),
         };
-        let summary = task
-            .summary
-            .clone()
-            .unwrap_or_else(|| task.title.clone());
+        let summary = task.summary.clone().unwrap_or_else(|| task.title.clone());
         let loaded = self.loaded.as_ref().filter(|loaded| loaded.task == task.id);
         let changes = loaded.and_then(|loaded| loaded.changes.clone());
         let message = match (&changes, loaded.and_then(|loaded| loaded.error.clone())) {
             (_, Some(error)) => Some(error),
             (None, None) if shown.off_since.is_some() => Some(
-                format!("You can read the changes when the {} is on", shown.pc.lowercase()).into(),
+                format!(
+                    "You can read the changes when the {} is on",
+                    shown.pc.lowercase()
+                )
+                .into(),
             ),
             (None, None) => Some("Reading the changes".into()),
-            (Some(changes), None) if changes.files.is_empty() => {
-                Some("Nothing was changed".into())
-            }
+            (Some(changes), None) if changes.files.is_empty() => Some("Nothing was changed".into()),
             _ => None,
         };
         let files = changes
@@ -486,9 +542,11 @@ impl Frame {
                 .gap_3()
                 .border_t_1()
                 .border_color(colors.border)
-                .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                    this.send_changes(window, cx)
-                }))
+                .on_action(
+                    cx.listener(|this, _: &menu::Confirm, window, cx| {
+                        this.send_changes(window, cx)
+                    }),
+                )
                 .child(Label::new("What should change?").weight(FontWeight::SEMIBOLD))
                 .child(field(cx).child(editor.clone()))
                 .child(
@@ -507,11 +565,9 @@ impl Frame {
                                         cx.notify();
                                     }),
                                 ))
-                                .child(main_button("send-changes", "Send").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.send_changes(window, cx)
-                                    }),
-                                )),
+                                .child(main_button("send-changes", "Send").on_click(cx.listener(
+                                    |this, _, window, cx| this.send_changes(window, cx),
+                                ))),
                         ),
                 )
         });
@@ -671,20 +727,6 @@ pub(crate) fn page_of_chat(
     orchestrator.task_of_chat(agent, session).map(Page::Task)
 }
 
-/// The folder of the project behind a workspace.
-pub(crate) fn folder_of(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
-    let project = workspace.project().read(cx);
-    if project.is_remote() || project.is_via_collab() {
-        return None;
-    }
-    workspace
-        .project_group_key(cx)
-        .path_list()
-        .ordered_paths()
-        .next()
-        .cloned()
-}
-
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page(cx);
@@ -698,6 +740,9 @@ impl Render for Frame {
                 None => return div().size_full().child(self.panel.clone()),
             },
         };
+        if let Page::Coordinator { project } = &page {
+            self.give_role(project.clone(), cx);
+        }
         let project = match (&page, &shown) {
             (Page::Coordinator { project }, _) => project.clone(),
             (_, Some(shown)) => shown.row.task.project.clone(),

@@ -36,6 +36,7 @@ left_menu.workspace = true
 log.workspace = true
 menu.workspace = true
 notifications.workspace = true
+orchestrator_ui.workspace = true
 platform_title_bar.workspace = true
 my_pcs_ui.workspace = true
 project.workspace = true

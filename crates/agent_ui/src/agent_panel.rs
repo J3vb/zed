@@ -4180,6 +4180,10 @@ impl AgentPanel {
         }
     }
 
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
     /// Opens a saved thread without showing it.
     pub fn load_thread_in_background(
         &mut self,

@@ -565,3 +565,33 @@ fn test_a_project_without_git_says_so() {
         assert!(error.to_string().contains("Put this project in Git first"));
     });
 }
+
+#[test]
+fn test_push_never_overwrites_what_someone_else_sent() {
+    block_on(async {
+        let repository = Repository::new();
+        let project = repository.project();
+        let server = repository.0.path().join("server.git");
+        let server = server.to_str().unwrap();
+        repository.git(&["init", "--quiet", "--bare", server]);
+        repository.git(&["remote", "add", "origin", server]);
+
+        worktree::push(&project, "dev").await.unwrap();
+        let mine = repository.git(&["rev-parse", "dev"]);
+        assert_eq!(repository.git(&["rev-parse", "origin/dev"]), mine);
+
+        repository.write("other.txt", "from the other PC\n");
+        repository.commit("Other PC");
+        worktree::push(&project, "dev").await.unwrap();
+        let theirs = repository.git(&["rev-parse", "dev"]);
+
+        repository.git(&["reset", "--quiet", "--hard", &mine]);
+        repository.write("mine.txt", "from this PC\n");
+        repository.commit("This PC");
+        assert!(worktree::push(&project, "dev").await.is_err());
+        assert_eq!(
+            repository.git(&["--git-dir", server, "rev-parse", "dev"]),
+            theirs
+        );
+    })
+}

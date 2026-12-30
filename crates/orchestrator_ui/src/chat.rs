@@ -55,7 +55,12 @@ pub(crate) fn command_of(call: &ToolCall, cx: &App) -> Option<String> {
 fn is_test_command(command: &str) -> bool {
     command
         .split(|character: char| !character.is_alphanumeric())
-        .any(|word| matches!(word, "test" | "tests" | "pytest" | "jest" | "vitest" | "nextest"))
+        .any(|word| {
+            matches!(
+                word,
+                "test" | "tests" | "pytest" | "jest" | "vitest" | "nextest"
+            )
+        })
 }
 
 /// What the task does now, and the command that runs.
@@ -289,9 +294,10 @@ fn is_own_file(path: &Path, worktree: &Path) -> bool {
         return false;
     };
     let is_normal = inside.components().all(|part| match part {
-        Component::Normal(name) => {
-            !matches!(name.to_string_lossy().to_lowercase().as_str(), ".git" | ".zed")
-        }
+        Component::Normal(name) => !matches!(
+            name.to_string_lossy().to_lowercase().as_str(),
+            ".git" | ".zed"
+        ),
         _ => false,
     });
     if !is_normal {

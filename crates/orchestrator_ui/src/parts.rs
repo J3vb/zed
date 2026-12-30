@@ -1,5 +1,10 @@
-use gpui::{AnyElement, App, Div, ElementId, SharedString, prelude::*};
-use ui::{CommonAnimationExt as _, TintColor, prelude::*};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, Div, ElementId, SharedString, Window, prelude::*};
+use ui::{
+    ButtonLike, CommonAnimationExt as _, ContextMenu, IconPosition, PopoverMenu, TintColor,
+    prelude::*,
+};
 
 pub(crate) fn note(text: impl Into<SharedString>) -> Label {
     Label::new(text).size(LabelSize::Small).color(Color::Muted)
@@ -67,4 +72,69 @@ pub(crate) fn chevron() -> Icon {
     Icon::new(IconName::ChevronDown)
         .size(IconSize::XSmall)
         .color(Color::Muted)
+}
+
+type Chosen = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) struct Choice {
+    label: SharedString,
+    is_chosen: bool,
+    choose: Chosen,
+}
+
+impl Choice {
+    pub fn new(
+        label: impl Into<SharedString>,
+        is_chosen: bool,
+        choose: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            is_chosen,
+            choose: Rc::new(choose),
+        }
+    }
+}
+
+/// A list to choose from, as wide as the place it is in.
+pub(crate) fn picker(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    choices: Vec<Choice>,
+) -> AnyElement {
+    let id = id.into();
+    let choices = Rc::new(choices);
+    PopoverMenu::new(ElementId::from((id.clone(), "menu")))
+        .full_width(true)
+        .trigger(
+            ButtonLike::new(id)
+                .full_width()
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Outlined)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_between()
+                        .child(Label::new(value).truncate())
+                        .child(chevron()),
+                ),
+        )
+        .menu(move |window, cx| {
+            let choices = choices.clone();
+            Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                for choice in choices.iter() {
+                    let choose = choice.choose.clone();
+                    menu = menu.toggleable_entry(
+                        choice.label.clone(),
+                        choice.is_chosen,
+                        IconPosition::End,
+                        None,
+                        move |window, cx| choose(window, cx),
+                    );
+                }
+                menu
+            }))
+        })
+        .into_any_element()
 }
