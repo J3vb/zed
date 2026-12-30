@@ -133,6 +133,10 @@ fn path_text(path: &Path) -> Result<&str> {
 }
 
 async fn start_of(worktree: &Worktree) -> Result<String> {
+    // After conflicts, the target is in the files before it is in a commit.
+    if let Some(commit) = merging(Path::new(&worktree.path)).await? {
+        return Ok(commit);
+    }
     let commit = git(
         Path::new(&worktree.path),
         &[
@@ -271,13 +275,7 @@ async fn commit_all(worktree: &Worktree, title: &str) -> Result<()> {
     let is_clean = run(folder, None, &["diff", "--cached", "--quiet"])
         .await?
         .success;
-    let is_merging = run(
-        folder,
-        None,
-        &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
-    )
-    .await?
-    .success;
+    let is_merging = merging(folder).await?.is_some();
     if !is_clean || is_merging {
         git(
             folder,
@@ -286,6 +284,16 @@ async fn commit_all(worktree: &Worktree, title: &str) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+async fn merging(folder: &Path) -> Result<Option<String>> {
+    let output = run(
+        folder,
+        None,
+        &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+    )
+    .await?;
+    Ok(output.success.then(|| output.text.trim().to_string()))
 }
 
 async fn files_with_markers(folder: &Path) -> Result<Vec<String>> {

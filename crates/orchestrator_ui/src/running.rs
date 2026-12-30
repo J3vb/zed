@@ -140,7 +140,7 @@ pub(crate) async fn start(
             });
             let chat = task_chats::start(
                 NewTaskChat {
-                    folders: PathList::new(&[path.clone()]),
+                    folders: PathList::new(std::slice::from_ref(&path)),
                     agent: AgentId::new(model.agent.clone()),
                     model: model.model.clone(),
                     profile,

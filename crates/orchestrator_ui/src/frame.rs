@@ -57,6 +57,8 @@ pub struct Frame {
     shows_tasks: bool,
     /// The files at the right made room for the tasks.
     closed_files: bool,
+    /// The project and session of the coordinator that is open.
+    coordinator: Option<(String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -73,6 +75,7 @@ impl Frame {
                 this.make_room(window, cx)
             }),
             cx.observe_in(&orchestrator, window, |this, _, window, cx| {
+                this.follow_coordinator(window, cx);
                 this.make_room(window, cx);
                 cx.notify();
             }),
@@ -94,6 +97,7 @@ impl Frame {
             orchestrator,
             shows_tasks: false,
             closed_files: false,
+            coordinator: None,
             without_chat: None,
             reviewing: None,
             reads_chat: None,
@@ -106,15 +110,42 @@ impl Frame {
         }
     }
 
+    /// Both PCs can open a coordinator for the same project. Only one stays, and
+    /// that can be the one of the other PC.
+    fn follow_coordinator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page(cx);
+        if let Some(Page::Coordinator { project }) = page {
+            self.coordinator = self.open_session(cx).map(|(_, session)| (project, session));
+            return;
+        }
+        let Some((project, session)) = self.coordinator.take() else {
+            return;
+        };
+        let is_replaced = page.is_none()
+            && self
+                .open_session(cx)
+                .is_some_and(|(_, open)| open == session)
+            && Self::of_window(window, cx).is_some_and(|frame| frame == cx.entity());
+        if is_replaced {
+            self.open_coordinator(project, window, cx);
+        }
+    }
+
+    fn open_session(&self, cx: &App) -> Option<(String, String)> {
+        let thread = self.panel.read(cx).active_agent_thread(cx)?;
+        let thread = thread.read(cx);
+        Some((
+            thread.connection().agent_id().to_string(),
+            thread.session_id().0.to_string(),
+        ))
+    }
+
     fn page(&self, cx: &App) -> Option<Page> {
         if let Some(task) = self.without_chat {
             return Some(Page::Task(task));
         }
-        let thread = self.panel.read(cx).active_agent_thread(cx)?;
-        let thread = thread.read(cx);
-        let agent = thread.connection().agent_id();
-        let session = thread.session_id().0.as_ref();
-        page_of_chat(self.orchestrator.read(cx), agent.as_ref(), session)
+        let (agent, session) = self.open_session(cx)?;
+        page_of_chat(self.orchestrator.read(cx), &agent, &session)
     }
 
     /// The tasks take the place of what is open at the right, until the person
@@ -226,6 +257,10 @@ impl Frame {
         let Some(project) = self.project(cx) else {
             return;
         };
+        self.open_coordinator(project, window, cx);
+    }
+
+    fn open_coordinator(&self, project: String, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.orchestrator.read(cx).project_folder(&project).ok();
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {

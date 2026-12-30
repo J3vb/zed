@@ -507,6 +507,8 @@ fn test_work_that_does_not_fit_changes_nothing_until_it_is_fixed() {
         assert!(error.to_string().contains("still conflicts"));
 
         fs::write(folder.join("search.rs"), "one\nperson task\nthree\n").unwrap();
+        let changes = worktree::changes(&worktree).await.unwrap();
+        assert!(changes.contains("-person\n") && changes.contains("+person task\n"));
         let merged = worktree::approve(&project, &worktree, "Search")
             .await
             .unwrap();

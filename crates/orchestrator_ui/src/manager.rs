@@ -43,6 +43,8 @@ const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(250);
 /// For the minutes behind a task, and a model that went on or off.
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
+/// Longer than it takes to notice that the laptop is off.
+const NOTICED_LATE_MILLISECONDS: i64 = 3 * 60 * 1000;
 const KEEP_COPY_MILLISECONDS: i64 = 60 * 60 * 1000;
 
 pub fn now() -> i64 {
@@ -556,7 +558,7 @@ impl Orchestrator {
         let describing = match PcSync::global(cx) {
             Some(sync) => sync
                 .read(cx)
-                .describe(vec![PathList::new(&[folder.clone()])], cx),
+                .describe(vec![PathList::new(std::slice::from_ref(&folder))], cx),
             None => Task::ready(vec![(
                 PathList::default(),
                 vec![ProjectFolder {
@@ -986,7 +988,38 @@ impl Orchestrator {
         })
     }
 
+    /// A model that disappears can leave a chat waiting for an answer for ever, or
+    /// make it fail. Those tasks wait in the queue until the laptop is back.
+    fn wait_for_model(&mut self, cx: &mut Context<Self>) {
+        if !my_pcs_ui::is_laptop_model_off(cx) {
+            return;
+        }
+        let just_before = now() - NOTICED_LATE_MILLISECONDS;
+        let without_model: Vec<(TaskId, bool)> = self
+            .queue
+            .tasks(None)
+            .into_iter()
+            .filter(|task| task.model.as_ref().is_some_and(Model::is_local))
+            .filter(|task| !self.busy.contains(&task.id) && self.running.contains_key(&task.id))
+            .filter_map(|task| match &task.state {
+                State::Working { command: None, .. } => Some((task.id, true)),
+                State::NeedsInput(Problem::Failed(_)) if task.changed > just_before => {
+                    Some((task.id, false))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, is_working) in without_model {
+            if is_working {
+                let by = self.this_pc(cx);
+                self.stop(id, by, cx).detach_and_log_err(cx);
+            }
+            self.queue.go_on(id, None, now()).log_err();
+        }
+    }
+
     fn start_tasks(&mut self, cx: &mut Context<Self>) {
+        self.wait_for_model(cx);
         let (model, works) = models::local(cx);
         // Both PCs can use the same model, which is on the laptop.
         let is_same = model.is_some() && model == self.other.local_model;
@@ -1131,7 +1164,11 @@ impl Orchestrator {
                 Some(known) => {
                     known != chat
                         && crate::open::is_here(chat, cx)
-                        && (!crate::open::is_here(known, cx) || chat.session < known.session)
+                        && if crate::open::is_here(known, cx) {
+                            chat.session < known.session
+                        } else {
+                            !self.has_unsent_text(project, cx)
+                        }
                 }
             };
             if is_new {
@@ -1145,6 +1182,17 @@ impl Orchestrator {
             self.other = board;
             cx.notify();
         }
+    }
+
+    fn has_unsent_text(&self, project: &str, cx: &App) -> bool {
+        self.new_coordinators
+            .get(project)
+            .and_then(|(thread_id, panel)| {
+                let panel = panel.upgrade()?;
+                let view = panel.read(cx).conversation_view_for_id(thread_id, cx)?;
+                view.read(cx).root_thread_view()
+            })
+            .is_some_and(|view| !view.read(cx).message_editor.read(cx).is_empty(cx))
     }
 
     pub fn permission(&self, action: Protected) -> Permission {

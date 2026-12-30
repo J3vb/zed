@@ -344,19 +344,23 @@ fn needs_other_model(tasks: &[Shown], cx: &App) -> Option<AnyElement> {
         .unwrap_or_else(|| "The local model".into());
     let other = my_pcs_ui::other_model(cx)?;
     let model = models::zed_model(&other.model);
-    let what = match waiting.len() {
-        1 => first.row.task.title.clone(),
-        count => format!("{count} tasks"),
+    // The chat itself can have a bar about its own model right above this one.
+    let title = match waiting.len() {
+        1 => format!(
+            "{} waits for {local}. The laptop is off.",
+            first.row.task.title
+        ),
+        count => format!("{count} tasks wait for {local}. The laptop is off."),
     };
     let with = match other.subscription {
-        Some(name) => format!("Continue {what} with your {name} subscription?"),
-        None => format!("Continue {what} with {}? It can cost money.", model.name),
+        Some(name) => format!("Go on with your {name} subscription?"),
+        None => format!("Go on with {}? It can cost money.", model.name),
     };
     let ids: Vec<TaskId> = waiting.iter().map(|shown| shown.row.task.id).collect();
     Some(bar(
         IconName::Warning,
         Color::Warning,
-        format!("{local} is not available while the laptop is off."),
+        title,
         with,
         vec![
             side_button("wait-for-laptop", "Wait for the laptop").on_click(on_click({
