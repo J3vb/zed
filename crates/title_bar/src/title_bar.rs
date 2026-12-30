@@ -428,6 +428,7 @@ impl Render for TitleBar {
                 .when(TitleBarSettings::get_global(cx).show_user_menu, |this| {
                     this.child(self.render_user_menu_button(cx))
                 })
+                .children(my_pcs_ui::title_bar_button(cx))
                 .into_any_element(),
         );
 

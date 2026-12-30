@@ -128,6 +128,8 @@ gpui_tokio.workspace = true
 hang_telemetry.workspace = true
 image = { workspace = true, optional = true }
 itertools.workspace = true
+my_pcs_ui.workspace = true
+pc_link.workspace = true
 rayon.workspace = true
 semver.workspace = true
 system_specs.workspace = true

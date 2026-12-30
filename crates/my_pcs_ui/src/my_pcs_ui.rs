@@ -1,0 +1,418 @@
+//! The "My PCs" settings page and the icon of the other PC in the title bar.
+
+mod parts;
+
+use futures::StreamExt as _;
+use gpui::{AnyElement, App, Entity, ScrollHandle, SharedString, Task, Window, prelude::*};
+use pc_link::{FoundPc, Pairing, PairingCode, PcKind, PcLink, PcLinkEvent, Status};
+use ui::{Callout, Severity, Switch, ToggleState, Tooltip, prelude::*};
+use util::ResultExt as _;
+use workspace::MultiWorkspace;
+
+use parts::{
+    buttons, card, inset, line, main_button, note, side_button, status_row, title_and_note,
+};
+
+/// For `zed_actions::OpenSettingsAt`.
+pub const SETTINGS_PATH: &str = "my_pcs";
+
+pub fn init(cx: &mut App) {
+    let Some(link) = PcLink::global(cx) else {
+        return;
+    };
+    cx.observe(&link, |_, cx| cx.refresh_windows()).detach();
+    cx.subscribe(&link, |link, event, cx| {
+        // Only pop up for the first PC, so nobody else in the network can keep
+        // opening windows here.
+        if matches!(event, PcLinkEvent::Asked) && link.read(cx).paired_pc().is_none() {
+            open_my_pcs(cx);
+        }
+    })
+    .detach();
+}
+
+fn open_my_pcs(cx: &mut App) {
+    let Some(window) = cx
+        .active_window()
+        .into_iter()
+        .chain(cx.windows())
+        .find_map(|window| window.downcast::<MultiWorkspace>())
+    else {
+        return;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            window.dispatch_action(open_action(), cx);
+        })
+        .log_err();
+}
+
+fn open_action() -> Box<dyn gpui::Action> {
+    Box::new(zed_actions::OpenSettingsAt {
+        path: SETTINGS_PATH.to_string(),
+        target: None,
+    })
+}
+
+fn icon(kind: PcKind) -> IconName {
+    match kind {
+        PcKind::Laptop => IconName::Laptop,
+        PcKind::Desktop => IconName::Screen,
+    }
+}
+
+/// The other PC, at the far right of the title bar.
+pub fn title_bar_button(cx: &App) -> Option<impl IntoElement> {
+    let link = PcLink::global(cx)?.read(cx);
+    let other = link.paired_pc()?.kind;
+    let (icon, color, state, meta) = match link.status() {
+        Status::NotPaired => return None,
+        Status::Connected => {
+            let icon = match other {
+                PcKind::Laptop => IconName::LaptopCheck,
+                PcKind::Desktop => IconName::ScreenCheck,
+            };
+            (icon, Color::Success, "connected", "Home network, encrypted")
+        }
+        Status::DifferentVersions { .. } => (
+            icon(other),
+            Color::Warning,
+            "connected",
+            "Waiting for the update",
+        ),
+        status => {
+            let (icon, color) = match other {
+                PcKind::Laptop => (IconName::LaptopOff, Color::Warning),
+                PcKind::Desktop => (IconName::ScreenOff, Color::Muted),
+            };
+            let state = if status == Status::Off {
+                "off"
+            } else {
+                "not found"
+            };
+            (icon, color, state, "Connects by itself when it is on")
+        }
+    };
+    let title = SharedString::from(format!("{} {state}", other.label()));
+    Some(
+        IconButton::new("other-pc", icon)
+            .icon_size(IconSize::Medium)
+            .icon_color(color)
+            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta, cx))
+            .on_click(|_, window, cx| window.dispatch_action(open_action(), cx)),
+    )
+}
+
+pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> AnyElement {
+    let content = match PcLink::global(cx) {
+        Some(link) => content(&link, window, cx),
+        None => Vec::new(),
+    };
+    v_flex()
+        .id("my-pcs-page")
+        .size_full()
+        .pt_2p5()
+        .px_8()
+        .pb_16()
+        .gap_4()
+        .track_scroll(scroll)
+        .overflow_y_scroll()
+        .child(Headline::new("My PCs").size(HeadlineSize::Large))
+        .children(content)
+        .into_any_element()
+}
+
+fn content(link_entity: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    let link = link_entity.read(cx);
+    let pairing = link.pairing().cloned();
+    let is_paired = link.paired_pc().is_some();
+    let is_laptop = link.this_pc() == PcKind::Laptop;
+    let mut content = Vec::new();
+    if let Some(problem) = link.problem() {
+        content.push(
+            Callout::new()
+                .severity(Severity::Warning)
+                .icon(IconName::Warning)
+                .title("That did not work")
+                .description(problem.clone())
+                .into_any_element(),
+        );
+    }
+    let has_question = pairing.is_some();
+    if let Some(pairing) = pairing {
+        content.push(pairing_card(link_entity, pairing, cx));
+    }
+    if is_paired {
+        content.extend(paired(link_entity, cx));
+    } else if !has_question {
+        content.push(if is_laptop {
+            server_card(link_entity, cx)
+        } else {
+            search_card(link_entity, window, cx)
+        });
+    }
+    content
+}
+
+fn server_card(link_entity: &Entity<PcLink>, cx: &App) -> AnyElement {
+    let link = link_entity.read(cx);
+    let is_on = link.is_server();
+    let can_be_found = is_on && link.problem().is_none();
+    card(cx)
+        .child(
+            h_flex()
+                .child(title_and_note(
+                    "Use this PC as the server",
+                    "It keeps all projects, threads and notes.",
+                ))
+                .child(Switch::new("server", ToggleState::from(is_on)).on_click({
+                    let link = link_entity.clone();
+                    move |state, _, cx| {
+                        let is_on = *state == ToggleState::Selected;
+                        link.update(cx, |link, cx| link.set_is_server(is_on, cx));
+                    }
+                })),
+        )
+        .when(can_be_found, |this| {
+            this.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::Small)
+                            .color(Color::Success),
+                    )
+                    .child(
+                        Label::new("Your other PC can find this laptop now.")
+                            .size(LabelSize::Small)
+                            .color(Color::Success),
+                    ),
+            )
+            .child(note(
+                "Windows may ask once if Zed may use your network. Allow it for private networks.",
+            ))
+        })
+        .into_any_element()
+}
+
+/// Only searches while the page shows it.
+struct Search {
+    found: Option<Vec<FoundPc>>,
+    _task: Task<()>,
+}
+
+impl Search {
+    fn new(link: &Entity<PcLink>, cx: &mut Context<Self>) -> Self {
+        let mut results = link.read(cx).search(cx);
+        Self {
+            found: None,
+            _task: cx.spawn(async move |this, cx| {
+                while let Some(found) = results.next().await {
+                    let result = this.update(cx, |this, cx| {
+                        if this.found.as_ref() != Some(&found) {
+                            this.found = Some(found);
+                            cx.notify();
+                        }
+                    });
+                    if result.is_err() {
+                        return;
+                    }
+                }
+            }),
+        }
+    }
+}
+
+fn search_card(link: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let search = window.use_keyed_state("my-pcs-search", cx, |_, cx| Search::new(link, cx));
+    let found = search.read(cx).found.clone();
+    let is_searching = found.is_none();
+    let found = found.unwrap_or_default();
+    let (title, description) = if is_searching {
+        ("Looking for your laptop", "This takes a few seconds.")
+    } else if found.is_empty() {
+        (
+            "No laptop found yet",
+            "On the laptop, open Settings, Network, My PCs and turn on \"Use this PC as the \
+             server\". Zed keeps looking.",
+        )
+    } else {
+        ("Found on your home network", "You only connect once.")
+    };
+    card(cx)
+        .child(title_and_note(title, description))
+        .children(found.into_iter().map(|pc| {
+            h_flex()
+                .p_3()
+                .gap_3()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().colors().border)
+                .bg(cx.theme().colors().editor_background)
+                .child(Icon::new(icon(pc.kind)))
+                .child(title_and_note(
+                    pc.name.clone(),
+                    format!("{}, ready to connect", pc.kind.label()),
+                ))
+                .child(
+                    main_button(SharedString::from(format!("connect-{}", pc.id)), "Connect")
+                        .on_click({
+                            let link = link.clone();
+                            move |_, _, cx| {
+                                link.update(cx, |link, cx| link.pair(pc.clone(), cx));
+                            }
+                        }),
+                )
+        }))
+        .into_any_element()
+}
+
+fn pairing_card(link: &Entity<PcLink>, pairing: Pairing, cx: &App) -> AnyElement {
+    let answer = |id, label, is_allowed| {
+        let button = if is_allowed {
+            main_button(id, label)
+        } else {
+            side_button(id, label)
+        };
+        let link = link.clone();
+        button.on_click(move |_, _, cx| {
+            link.update(cx, |link, cx| link.answer_pairing(is_allowed, cx));
+        })
+    };
+    let cancel = side_button("cancel", "Cancel").on_click({
+        let link = link.clone();
+        move |_, _, cx| link.update(cx, |link, cx| link.cancel_pairing(cx))
+    });
+    match pairing {
+        Pairing::Connecting { name } => card(cx)
+            .child(title_and_note(
+                format!("Connecting to {name}"),
+                "This takes a few seconds.",
+            ))
+            .child(buttons([cancel])),
+        Pairing::WaitingForAllow { name, code } => card(cx)
+            .child(title_and_note(
+                "Click Allow on your laptop",
+                format!("Check that {name} shows this code."),
+            ))
+            .child(code_field(&code, cx))
+            .child(buttons([cancel]))
+            .child(note(
+                "After this it connects by itself, also after a restart.",
+            )),
+        Pairing::Asked { name, kind, code } => {
+            let replaced = link.read(cx).paired_pc().map(|pc| pc.name.clone());
+            card(cx)
+                .child(title_and_note(
+                    format!("{name} wants to connect"),
+                    format!("Is this the same code as on your {}?", kind.lowercase()),
+                ))
+                .child(code_field(&code, cx))
+                .child(buttons([
+                    answer("allow", "Allow", true),
+                    answer("deny", "Do not allow", false),
+                ]))
+                .child(note(match replaced {
+                    Some(replaced) if replaced != name.as_ref() => {
+                        format!("It takes the place of {replaced}.")
+                    }
+                    _ => "Zed asks this only once.".into(),
+                }))
+        }
+    }
+    .into_any_element()
+}
+
+fn code_field(code: &PairingCode, cx: &App) -> Div {
+    let code = code.as_str();
+    let code = match code.split_at_checked(3) {
+        Some((left, right)) => format!("{left} {right}"),
+        None => code.to_string(),
+    };
+    inset(cx)
+        .py_4()
+        .items_center()
+        .child(div().text_size(rems(2.)).font_buffer(cx).child(code))
+}
+
+fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
+    let link = link_entity.read(cx);
+    let Some(other) = link.paired_pc() else {
+        return Vec::new();
+    };
+    let status = link.status();
+    let mut content = Vec::new();
+    if let Status::DifferentVersions { this_pc_is_older } = status {
+        let callout = Callout::new().severity(Severity::Warning);
+        content.push(
+            if this_pc_is_older {
+                callout
+                    .icon(IconName::Download)
+                    .title("Update Zed on this PC")
+                    .description(format!(
+                        "The {} has a newer version. Syncing goes on after the update.",
+                        other.kind.lowercase()
+                    ))
+                    .actions_slot(
+                        main_button("update", "Update now").on_click(|_, window, cx| {
+                            auto_update::check(&auto_update::Check, window, cx)
+                        }),
+                    )
+            } else {
+                callout
+                    .icon(IconName::Warning)
+                    .title(format!(
+                        "The {} has an older version",
+                        other.kind.lowercase()
+                    ))
+                    .description(format!(
+                        "Update Zed on the {}. Syncing goes on after the update.",
+                        other.kind.lowercase()
+                    ))
+            }
+            .into_any_element(),
+        );
+    }
+
+    let (state, state_color) = match status {
+        Status::NotPaired | Status::NotFound => ("Not found. Zed keeps looking.", Color::Warning),
+        Status::Off => ("Off. Reconnects by itself.", Color::Warning),
+        Status::Connected | Status::DifferentVersions { .. } => {
+            ("Connected. Reconnects by itself.", Color::Success)
+        }
+    };
+    content.push(
+        card(cx)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(Icon::new(icon(other.kind)).color(state_color))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(other.name.clone()))
+                            .child(Label::new(state).size(LabelSize::Small).color(state_color)),
+                    )
+                    .child(side_button("remove", "Remove").on_click({
+                        let link = link_entity.clone();
+                        move |_, _, cx| link.update(cx, |link, cx| link.remove_paired_pc(cx))
+                    })),
+            )
+            .child(line(cx))
+            .child(status_row(
+                IconName::Lock,
+                Color::Muted,
+                "Home network only",
+                "Encrypted. Away from home it waits.",
+            ))
+            .child(note(if link.is_server() {
+                "Starts with Zed. No approval needed for this PC."
+            } else {
+                "Starts with Zed. Finds the laptop by itself."
+            }))
+            .into_any_element(),
+    );
+    content
+}
