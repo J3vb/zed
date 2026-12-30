@@ -413,6 +413,30 @@ pub async fn bring_in_target(worktree: &Worktree, title: &str) -> Result<()> {
     Ok(())
 }
 
+/// Sends the commits of a branch to where it came from. Never overwrites
+/// anything there.
+pub async fn push(project: &Path, branch: &str) -> Result<()> {
+    let setting = format!("branch.{branch}.remote");
+    let known = run(project, None, &["config", "--get", &setting]).await?;
+    let remote = match known.text.trim() {
+        "" | "." => "origin",
+        remote => remote,
+    };
+    let reference = format!("refs/heads/{branch}");
+    let output = run(
+        project,
+        None,
+        &["push", "--set-upstream", "--", remote, &reference],
+    )
+    .await?;
+    ensure!(
+        output.success,
+        "Could not push {branch}: {}",
+        output.reason()
+    );
+    Ok(())
+}
+
 /// Deletes the folder and the branch of the task.
 pub async fn remove(project: &Path, worktree: &Worktree) -> Result<()> {
     ensure!(

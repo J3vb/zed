@@ -3,11 +3,12 @@
 mod local_model;
 mod parts;
 mod power;
-mod question;
+pub mod question;
 mod runs_on;
 mod start_with_windows;
 mod stay_awake;
 
+pub use local_model::is_off as local_model_is_off;
 pub use runs_on::project_badge;
 
 use agent_ui::thread_metadata_store::ThreadMetadata;

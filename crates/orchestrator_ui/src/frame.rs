@@ -1,0 +1,753 @@
+//! What stands around the chat of a coordinator or a task: the header, the
+//! changes, and the tasks at the right.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use agent_ui::{AgentPanel, AgentPanelEvent};
+use editor::Editor;
+use gpui::{
+    AnyElement, App, Entity, FontWeight, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, prelude::*, uniform_list,
+};
+use orchestrator::{Group, State, TaskId};
+use ui::{ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*};
+use workspace::{Workspace, notifications::NotifyTaskExt as _};
+
+use crate::{
+    board::Act,
+    changes::{Changes, Line, LineKind},
+    manager::{Orchestrator, Shown, now},
+    open,
+    parts::{field, main_button, note, red_button, side_button},
+    task_bar, task_list, words,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Page {
+    Coordinator { project: String },
+    Task(TaskId),
+}
+
+/// The changes of a task as they were at one moment.
+struct Loaded {
+    task: TaskId,
+    changed: i64,
+    changes: Option<Arc<Changes>>,
+    error: Option<SharedString>,
+    _task: Task<()>,
+}
+
+pub struct Frame {
+    pub(crate) workspace: WeakEntity<Workspace>,
+    panel: Entity<AgentPanel>,
+    orchestrator: Entity<Orchestrator>,
+    /// A task that is shown without a chat, because it has none here.
+    without_chat: Option<TaskId>,
+    /// The task that shows its changes in place of its chat.
+    reviewing: Option<TaskId>,
+    /// The person chose the chat of a task that is ready for review.
+    reads_chat: Option<TaskId>,
+    loaded: Option<Loaded>,
+    selected_file: usize,
+    lines: UniformListScrollHandle,
+    /// The field under "What should change?".
+    asking: Option<(TaskId, Entity<Editor>)>,
+    closed: BTreeSet<Group>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Frame {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        panel: Entity<AgentPanel>,
+        orchestrator: Entity<Orchestrator>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&orchestrator, |_, _, cx| cx.notify()),
+            cx.observe(&panel, |_, _, cx| cx.notify()),
+            cx.subscribe(&panel, |this, _, event, cx| {
+                if matches!(event, AgentPanelEvent::ActiveViewChanged) {
+                    this.without_chat = None;
+                    this.reviewing = None;
+                    this.reads_chat = None;
+                    this.asking = None;
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            workspace,
+            panel,
+            orchestrator,
+            without_chat: None,
+            reviewing: None,
+            reads_chat: None,
+            loaded: None,
+            selected_file: 0,
+            lines: UniformListScrollHandle::new(),
+            asking: None,
+            closed: BTreeSet::from([Group::Done]),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn page(&self, cx: &App) -> Option<Page> {
+        if let Some(task) = self.without_chat {
+            return Some(Page::Task(task));
+        }
+        let thread = self.panel.read(cx).active_agent_thread(cx)?;
+        let thread = thread.read(cx);
+        let agent = thread.connection().agent_id();
+        let session = thread.session_id().0.as_ref();
+        page_of_chat(self.orchestrator.read(cx), agent.as_ref(), session)
+    }
+
+    pub(crate) fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        if !self.closed.remove(&group) {
+            self.closed.insert(group);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.orchestrator.read(cx).task(id, cx) else {
+            return;
+        };
+        self.asking = None;
+        self.reads_chat = None;
+        match shown.row.task.chat.filter(|chat| open::is_here(chat, cx)) {
+            Some(chat) => {
+                self.without_chat = None;
+                let workspace = self.workspace.clone();
+                // Opening another project changes this view as well.
+                window.defer(cx, move |window, cx| {
+                    open::open_chat(&chat, workspace, window, cx)
+                });
+            }
+            None => self.without_chat = Some(id),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project(cx) else {
+            return;
+        };
+        crate::new_task::open(self.orchestrator.clone(), project, &self.workspace, window, cx);
+    }
+
+    fn project(&self, cx: &App) -> Option<String> {
+        match self.page(cx)? {
+            Page::Coordinator { project } => Some(project),
+            Page::Task(id) => {
+                let shown = self.orchestrator.read(cx).task(id, cx)?;
+                Some(shown.row.task.project)
+            }
+        }
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.without_chat = None;
+        self.reviewing = None;
+        cx.notify();
+        let Some(project) = self.project(cx) else {
+            return;
+        };
+        let folder = self.orchestrator.read(cx).project_folder(&project).ok();
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            crate::coordinator::open(&project, folder, workspace, window, cx);
+        });
+    }
+
+    pub(crate) fn act(
+        &mut self,
+        id: TaskId,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(act, Act::AskForChanges(_) | Act::FixConflicts | Act::Continue) {
+            self.reviewing = None;
+        }
+        self.orchestrator
+            .update(cx, |orchestrator, cx| orchestrator.act(id, act, cx))
+            .detach_and_notify_err(self.workspace.clone(), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn discard(&mut self, shown: &Shown, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let id = shown.row.task.id;
+        let files = shown.row.task.files.len();
+        let text = format!(
+            "The changes in {} are deleted from the {}. You cannot undo this. \
+             The chat of this task stays.",
+            words::files(files),
+            shown.pc.lowercase()
+        );
+        let answer = my_pcs_ui::question::ask(
+            my_pcs_ui::question::Question {
+                title: "Discard these changes?".into(),
+                text: text.into(),
+                rows: Vec::new(),
+                buttons: vec!["Discard changes".into()],
+            },
+            &workspace,
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.is_ok() {
+                this.update_in(cx, |this, window, cx| {
+                    this.act(id, Act::Discard, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn show_changes(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        self.reviewing = Some(id);
+        self.reads_chat = None;
+        cx.notify();
+    }
+
+    pub(crate) fn ask_for_changes(
+        &mut self,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::auto_height(2, 8, window, cx);
+            editor.set_placeholder_text("For example: also add a test", window, cx);
+            editor
+        });
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
+        self.asking = Some((id, editor));
+        cx.notify();
+    }
+
+    fn send_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, editor)) = &self.asking else {
+            return;
+        };
+        let id = *id;
+        let message = editor.read(cx).text(cx).trim().to_string();
+        if message.is_empty() {
+            return;
+        }
+        self.asking = None;
+        self.act(id, Act::AskForChanges(message), window, cx);
+    }
+
+    pub(crate) fn is_asking(&self, id: TaskId) -> bool {
+        self.asking.as_ref().is_some_and(|(task, _)| *task == id)
+    }
+
+    fn load_changes(&mut self, shown: &Shown, cx: &mut Context<Self>) {
+        let task = &shown.row.task;
+        let (id, changed) = (task.id, task.changed);
+        let is_loaded = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.task == id && loaded.changed == changed);
+        if is_loaded || shown.off_since.is_some() {
+            return;
+        }
+        let before = self
+            .loaded
+            .take()
+            .filter(|loaded| loaded.task == id)
+            .and_then(|loaded| loaded.changes);
+        if before.is_none() {
+            self.selected_file = 0;
+        }
+        let loading = self
+            .orchestrator
+            .update(cx, |orchestrator, cx| orchestrator.changes(id, cx));
+        let task = cx.spawn(async move |this, cx| {
+            let changes = match loading.await {
+                Ok(text) => Ok(cx
+                    .background_spawn(async move { Changes::read(&text) })
+                    .await),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            this.update(cx, |this, cx| {
+                if let Some(loaded) = &mut this.loaded
+                    && loaded.task == id
+                {
+                    match changes {
+                        Ok(changes) => loaded.changes = Some(Arc::new(changes)),
+                        Err(error) => loaded.error = Some(error.into()),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.loaded = Some(Loaded {
+            task: id,
+            changed,
+            changes: before,
+            error: None,
+            _task: task,
+        });
+    }
+
+    /// Whether the changes take the place of the chat.
+    fn shows_changes(&self, shown: &Shown) -> bool {
+        let id = shown.row.task.id;
+        shown.row.task.worktree.is_some()
+            && self.reads_chat != Some(id)
+            && (self.reviewing == Some(id)
+                || matches!(shown.row.task.state, State::Review { .. }))
+    }
+
+    fn header(&self, page: &Page, shown: Option<&Shown>, cx: &Context<Self>) -> Div {
+        let title = match shown {
+            None => h_flex().child(Label::new("Coordinator")),
+            Some(shown) => {
+                let name = self.project_name(&shown.row.task.project, cx);
+                h_flex()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(
+                        IconButton::new("back", IconName::ArrowLeft)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                    )
+                    .child(Label::new(name).color(Color::Muted))
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(Label::new(shown.row.task.title.clone()).truncate())
+            }
+        };
+        let actions = shown.map(|shown| {
+            let id = shown.row.task.id;
+            let is_working = shown.row.task.is_working() && shown.off_since.is_none();
+            let has_changes = shown.row.task.worktree.is_some()
+                && !matches!(shown.row.task.state, State::Working { .. } | State::Done(_));
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .children(words::status(shown, now()).map(note))
+                .when(is_working, |this| {
+                    this.child(red_button("stop-task", "Stop").on_click(cx.listener(
+                        move |this, _, window, cx| this.act(id, Act::Stop, window, cx),
+                    )))
+                })
+                .when(has_changes, |this| {
+                    let chat = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        this.reads_chat = Some(id);
+                        this.reviewing = None;
+                        cx.notify();
+                    });
+                    let changes = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        this.show_changes(id, cx);
+                    });
+                    this.child(
+                        ToggleButtonGroup::single_row(
+                            "chat-or-changes",
+                            [
+                                ToggleButtonSimple::new("Chat", chat),
+                                ToggleButtonSimple::new("Changes", changes),
+                            ],
+                        )
+                        .selected_index(usize::from(self.shows_changes(shown)))
+                        .style(ToggleButtonGroupStyle::Outlined)
+                        .auto_width(),
+                    )
+                })
+        });
+        let is_task = matches!(page, Page::Task(_));
+        h_flex()
+            .flex_none()
+            .h(px(44.))
+            .pl(if is_task { px(24.) } else { px(32.) })
+            .pr_4()
+            .gap_4()
+            .justify_between()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(title)
+            .children(actions)
+    }
+
+    fn project_name(&self, project: &str, cx: &App) -> SharedString {
+        self.orchestrator.read(cx).project_name(project)
+    }
+
+    fn review(&mut self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
+        self.load_changes(shown, cx);
+        let colors = cx.theme().colors();
+        let task = &shown.row.task;
+        let (tests_icon, tests_color, tests) = match &task.tests {
+            None => (IconName::Info, Color::Muted, "No tests were run".to_string()),
+            Some(tests) if tests.failed > 0 => (
+                IconName::XCircle,
+                Color::Error,
+                tests.label(shown.pc.lowercase()),
+            ),
+            Some(tests) => (
+                IconName::Check,
+                Color::Success,
+                tests.label(shown.pc.lowercase()),
+            ),
+        };
+        let summary = task
+            .summary
+            .clone()
+            .unwrap_or_else(|| task.title.clone());
+        let loaded = self.loaded.as_ref().filter(|loaded| loaded.task == task.id);
+        let changes = loaded.and_then(|loaded| loaded.changes.clone());
+        let message = match (&changes, loaded.and_then(|loaded| loaded.error.clone())) {
+            (_, Some(error)) => Some(error),
+            (None, None) if shown.off_since.is_some() => Some(
+                format!("You can read the changes when the {} is on", shown.pc.lowercase()).into(),
+            ),
+            (None, None) => Some("Reading the changes".into()),
+            (Some(changes), None) if changes.files.is_empty() => {
+                Some("Nothing was changed".into())
+            }
+            _ => None,
+        };
+        let files = changes
+            .iter()
+            .flat_map(|changes| changes.files.iter().enumerate())
+            .map(|(index, file)| {
+                let line = file.line;
+                let name = Path::new(&file.path)
+                    .file_name()
+                    .map_or_else(|| file.path.clone(), |name| name.to_string_lossy().into());
+                h_flex()
+                    .id(("file", index))
+                    .flex_none()
+                    .h_8()
+                    .px_3()
+                    .gap_2()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(colors.element_hover))
+                    .when(index == self.selected_file, |this| {
+                        this.bg(colors.element_selected)
+                    })
+                    .child(Label::new(name).truncate())
+                    .child(counts(file.added, file.removed, cx))
+                    .tooltip(ui::Tooltip::text(file.path.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_file = index;
+                        this.lines
+                            .scroll_to_item_strict(line, gpui::ScrollStrategy::Top);
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let count = changes
+            .as_ref()
+            .map_or(task.files.len(), |changes| changes.files.len());
+        let lines = changes.filter(|_| message.is_none()).map(|changes| {
+            uniform_list("changes", changes.lines.len(), move |range, _, cx| {
+                changes
+                    .lines
+                    .get(range)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|line| code_line(line, &changes, cx))
+                    .collect()
+            })
+            .size_full()
+            .track_scroll(&self.lines)
+        });
+        let id = task.id;
+        let asking = self.asking.as_ref().filter(|(task, _)| *task == id);
+        let ask = asking.map(|(_, editor)| {
+            let model = task
+                .model
+                .as_ref()
+                .map_or("The model", |model| model.name.as_str());
+            v_flex()
+                .flex_none()
+                .px_8()
+                .py_4()
+                .gap_3()
+                .border_t_1()
+                .border_color(colors.border)
+                .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                    this.send_changes(window, cx)
+                }))
+                .child(Label::new("What should change?").weight(FontWeight::SEMIBOLD))
+                .child(field(cx).child(editor.clone()))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(note(format!(
+                            "{model} goes on with this task on the {}.",
+                            shown.pc.lowercase()
+                        )))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(side_button("cancel-changes", "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.asking = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(main_button("send-changes", "Send").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.send_changes(window, cx)
+                                    }),
+                                )),
+                        ),
+                )
+        });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .flex_none()
+                    .px_8()
+                    .py_3()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .child(Label::new(summary))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(tests_icon)
+                                    .size(IconSize::Small)
+                                    .color(tests_color),
+                            )
+                            .child(note(tests)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .id("changed-files")
+                            .w(px(208.))
+                            .flex_none()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .border_r_1()
+                            .border_color(colors.border)
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .h_9()
+                                    .px_3()
+                                    .child(note(format!("{} changed", words::files(count)))),
+                            )
+                            .children(files),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .bg(colors.editor_background)
+                            .children(message.map(|message| div().p_4().child(note(message))))
+                            .children(lines),
+                    ),
+            )
+            .children(ask)
+            .into_any_element()
+    }
+
+    /// For a task that has no chat on this PC.
+    fn about(&self, shown: &Shown, cx: &App) -> AnyElement {
+        let local_model = self.orchestrator.read(cx).local_model_name(cx);
+        v_flex()
+            .id("about-task")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_8()
+            .py_6()
+            .gap_4()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Label::new("Task").weight(FontWeight::SEMIBOLD))
+                    .child(Label::new(shown.row.task.prompt.clone())),
+            )
+            .child(note(words::line(shown, local_model.as_deref(), now())))
+            .into_any_element()
+    }
+}
+
+fn counts(added: u32, removed: u32, cx: &App) -> Div {
+    let count = |text: String, color| {
+        Label::new(text)
+            .size(LabelSize::Small)
+            .color(color)
+            .buffer_font(cx)
+    };
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(count(format!("+{added}"), Color::Created))
+        .child(count(format!("-{removed}"), Color::Deleted))
+}
+
+fn code_line(line: &Line, changes: &Changes, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    let row = h_flex().w_full().h(px(24.)).gap_2();
+    match line.kind {
+        LineKind::File => {
+            let file = changes.files.iter().find(|file| file.path == line.text);
+            return row
+                .px_3()
+                .justify_between()
+                .bg(colors.editor_subheader_background)
+                .child(Label::new(line.text.clone()).buffer_font(cx).truncate())
+                .children(file.map(|file| counts(file.added, file.removed, cx)));
+        }
+        LineKind::Gap => return row.pl(px(84.)).child(note("...")),
+        LineKind::Remark => return row.px_3().child(note(line.text.clone())),
+        LineKind::Same | LineKind::Added | LineKind::Removed => {}
+    }
+    let status = cx.theme().status();
+    let (sign, background) = match line.kind {
+        LineKind::Added => ("+", Some(status.created_background)),
+        LineKind::Removed => ("-", Some(status.deleted_background)),
+        _ => (" ", None),
+    };
+    let number = |number: Option<u32>| {
+        h_flex().flex_none().w_8().justify_end().child(
+            Label::new(number.map(|number| number.to_string()).unwrap_or_default())
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .buffer_font(cx),
+        )
+    };
+    row.when_some(background, |this, background| this.bg(background))
+        .child(number(line.old))
+        .child(number(line.new))
+        .child(Label::new(sign).color(Color::Muted).buffer_font(cx))
+        .child(
+            div().flex_1().min_w_0().child(
+                // Normal spaces at the start of a line are not drawn.
+                Label::new(line.text.replace(' ', "\u{a0}"))
+                    .buffer_font(cx)
+                    .single_line(),
+            ),
+        )
+}
+
+pub(crate) fn page_of_chat(
+    orchestrator: &Orchestrator,
+    agent: &str,
+    session: &str,
+) -> Option<Page> {
+    if let Some(project) = orchestrator.project_of_coordinator(agent, session) {
+        return Some(Page::Coordinator {
+            project: project.into(),
+        });
+    }
+    orchestrator.task_of_chat(agent, session).map(Page::Task)
+}
+
+/// The folder of the project behind a workspace.
+pub(crate) fn folder_of(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    let project = workspace.project().read(cx);
+    if project.is_remote() || project.is_via_collab() {
+        return None;
+    }
+    workspace
+        .project_group_key(cx)
+        .path_list()
+        .ordered_paths()
+        .next()
+        .cloned()
+}
+
+impl Render for Frame {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page(cx);
+        let Some(page) = page else {
+            return div().size_full().child(self.panel.clone());
+        };
+        let shown = match &page {
+            Page::Coordinator { .. } => None,
+            Page::Task(id) => match self.orchestrator.read(cx).task(*id, cx) {
+                Some(shown) => Some(shown),
+                None => return div().size_full().child(self.panel.clone()),
+            },
+        };
+        let project = match (&page, &shown) {
+            (Page::Coordinator { project }, _) => project.clone(),
+            (_, Some(shown)) => shown.row.task.project.clone(),
+            _ => String::new(),
+        };
+        let header = self.header(&page, shown.as_ref(), cx);
+        let content = match &shown {
+            Some(shown) if self.shows_changes(shown) => {
+                let review = self.review(shown, cx);
+                let bar = task_bar::for_task(self, shown, cx);
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(review)
+                    .children(bar)
+                    .into_any_element()
+            }
+            Some(shown) if self.without_chat == Some(shown.row.task.id) => v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.about(shown, cx))
+                .children(task_bar::for_task(self, shown, cx))
+                .into_any_element(),
+            // The bars of a chat are above its message field.
+            _ => div()
+                .flex_1()
+                .min_h_0()
+                .child(self.panel.clone())
+                .into_any_element(),
+        };
+        let open_task = shown.as_ref().map(|shown| shown.row.task.id);
+        let list = task_list::render(
+            self.orchestrator.read(cx),
+            &project,
+            open_task,
+            &self.closed,
+            cx,
+        );
+        h_flex()
+            .size_full()
+            .items_start()
+            .bg(cx.theme().colors().panel_background)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .child(content),
+            )
+            .child(list)
+    }
+}

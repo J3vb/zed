@@ -155,7 +155,8 @@ impl LocalModel {
     }
 }
 
-fn is_off(cx: &App) -> bool {
+/// Whether the local model is on the laptop, and that one is off.
+pub fn is_off(cx: &App) -> bool {
     cx.try_global::<GlobalLocalModel>().is_some_and(|model| {
         let model = model.0.read(cx);
         model.is_off && is_at(&LlamaCppLanguageModelProvider::api_url(cx), model.address)
