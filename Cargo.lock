@@ -16971,6 +16971,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "diffy",
  "dirs",
  "dunce",
  "hex",
@@ -16983,6 +16984,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "similar",
  "smol",
  "sqlez",
  "sysinfo 0.39.6",

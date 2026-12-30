@@ -1,6 +1,7 @@
 pub mod agent_writes;
 pub mod index;
 pub mod mcp;
+pub mod note_sync;
 pub mod project;
 pub mod secrets;
 pub mod storage;
@@ -163,6 +164,8 @@ pub struct SecondBrain {
     local_project_overrides: RwLock<BTreeMap<PathBuf, String>>,
     active_workspace: RwLock<Option<PathBuf>>,
     sync_notifier: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// "laptop" or "desktop", once the notes are on both.
+    this_pc: RwLock<Option<String>>,
 }
 
 impl SecondBrain {
@@ -187,11 +190,53 @@ impl SecondBrain {
             local_project_overrides: RwLock::new(config.local_project_overrides),
             active_workspace: RwLock::new(None),
             sync_notifier: RwLock::new(None),
+            this_pc: RwLock::new(None),
         })
     }
 
     pub(crate) fn set_sync_notifier(&self, notifier: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self.sync_notifier.write() = notifier;
+    }
+
+    pub fn set_this_pc(&self, this_pc: Option<String>) {
+        *self.this_pc.write() = this_pc;
+    }
+
+    /// Changes the file of a note as a whole, or removes it. Returns `false` when
+    /// the file is no longer what `expected` says, and then leaves it alone.
+    pub(crate) fn replace_file(
+        &self,
+        relative_path: &str,
+        expected: Option<&str>,
+        text: Option<&str>,
+    ) -> Result<bool, SecondBrainError> {
+        let validated = validate_note_path(&self.notes_dir, relative_path)?;
+        {
+            let _lock = self.lock_manager.acquire(&validated.relative_path)?;
+            if !storage::replace_if_unchanged(&validated.absolute_path, expected, text)? {
+                return Ok(false);
+            }
+        }
+        // The file is what counts. The index catches up on the next scan.
+        if let Err(error) = self
+            .index
+            .upsert_note_from_disk(&self.notes_dir, &validated.relative_path)
+        {
+            log::warn!("Failed to index {}: {error}", validated.relative_path);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn replace_outside_notes(
+        &self,
+        absolute_path: &Path,
+        expected: Option<&str>,
+        text: Option<&str>,
+    ) -> Result<bool, SecondBrainError> {
+        let _lock = self
+            .lock_manager
+            .acquire(&absolute_path.to_string_lossy())?;
+        storage::replace_if_unchanged(absolute_path, expected, text)
     }
 
     fn notify_sync_change(&self) {
@@ -337,7 +382,12 @@ impl SecondBrain {
         &self,
         request: WriteNoteRequest,
     ) -> Result<WriteNoteResult, SecondBrainError> {
-        let result = write_note_to_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        let result = write_note_to_disk(
+            &self.notes_dir,
+            &self.lock_manager,
+            &request,
+            self.this_pc.read().as_deref(),
+        )?;
         if let WriteNoteResult::Written {
             ref path,
             ref conflict_backup_path,
@@ -358,7 +408,12 @@ impl SecondBrain {
         &self,
         request: AppendNoteRequest,
     ) -> Result<AppendNoteResult, SecondBrainError> {
-        let result = append_note_to_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        let result = append_note_to_disk(
+            &self.notes_dir,
+            &self.lock_manager,
+            &request,
+            self.this_pc.read().as_deref(),
+        )?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.path)?;
         self.notify_sync_change();
@@ -369,7 +424,12 @@ impl SecondBrain {
         &self,
         request: CreateNoteRequest,
     ) -> Result<CreateNoteResult, SecondBrainError> {
-        let result = create_note_on_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        let result = create_note_on_disk(
+            &self.notes_dir,
+            &self.lock_manager,
+            &request,
+            self.this_pc.read().as_deref(),
+        )?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.path)?;
         self.notify_sync_change();
@@ -377,7 +437,12 @@ impl SecondBrain {
     }
 
     pub fn move_note(&self, request: MoveNoteRequest) -> Result<MoveNoteResult, SecondBrainError> {
-        let result = move_note_on_disk(&self.notes_dir, &self.lock_manager, &request)?;
+        let result = move_note_on_disk(
+            &self.notes_dir,
+            &self.lock_manager,
+            &request,
+            self.this_pc.read().as_deref(),
+        )?;
         self.index
             .upsert_note_from_disk(&self.notes_dir, &result.destination_path)?;
         if result.source_path != result.destination_path {
