@@ -10198,6 +10198,7 @@ dependencies = [
  "project",
  "recent_projects",
  "remote",
+ "scheduled_tasks",
  "second_brain_ui",
  "serde_json",
  "settings",
@@ -16841,6 +16842,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "scheduled_tasks"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "agent",
+ "agent-client-protocol",
+ "agent_settings",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "db",
+ "editor",
+ "futures 0.3.34",
+ "gpui",
+ "language_model",
+ "language_models",
+ "log",
+ "my_pcs_ui",
+ "pc_link",
+ "pc_sync",
+ "serde",
+ "serde_json",
+ "settings",
+ "task_chats",
+ "tempfile",
+ "ui",
+ "ui_input",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "schema_generator"
 version = "0.1.0"
 dependencies = [
@@ -17818,6 +17853,7 @@ dependencies = [
  "remote",
  "remote_connection",
  "remote_server",
+ "scheduled_tasks",
  "semver",
  "serde",
  "serde_json",
@@ -23840,6 +23876,7 @@ dependencies = [
  "rope",
  "sandbox",
  "sandbox_linux",
+ "scheduled_tasks",
  "search",
  "semver",
  "serde",

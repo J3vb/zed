@@ -1380,6 +1380,19 @@
           "spawn_agent": true,
         },
       },
+      // For scheduled tasks. Nobody is there to answer, so it can only read.
+      "scheduled": {
+        "name": "Scheduled task",
+        "tools": {
+          "diagnostics": true,
+          "find_path": true,
+          "find_references": true,
+          "go_to_definition": true,
+          "grep": true,
+          "list_directory": true,
+          "read_file": true,
+        },
+      },
       "minimal": {
         "name": "Minimal",
         "enable_all_context_servers": false,

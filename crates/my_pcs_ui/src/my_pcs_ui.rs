@@ -29,10 +29,7 @@ use util::ResultExt as _;
 use workspace::MultiWorkspace;
 
 use backups::BackupsView;
-use parts::{
-    buttons, card, inset, line, main_button, note, side_button, status_row, title_and_note,
-    working_color,
-};
+use parts::{inset, status_row, title_and_note};
 
 /// For `zed_actions::OpenSettingsAt`.
 pub const SETTINGS_PATH: &str = "my_pcs";
