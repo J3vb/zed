@@ -9152,7 +9152,7 @@ fn ai_page(cx: &App) -> SettingsPage {
                 search_aliases: &["talk", "microphone", "speech", "dictate"],
                 in_json: true,
                 files: USER,
-                render: |_, scroll, window, cx| render_voice_page(scroll, window, cx),
+                render: render_voice_page,
             }),
         ]
     }

@@ -2,6 +2,7 @@
 //! with the agent.
 
 mod strip;
+mod tasks;
 
 use std::ops::Range;
 
@@ -14,7 +15,6 @@ use crate::local_engine_install::{CountingClient, InstallProgress};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const UNCLEAR_NOTICE_DURATION: Duration = Duration::from_secs(4);
-const LOCAL_PROVIDERS: [&str; 3] = ["llama.cpp", "ollama", "lmstudio"];
 
 /// The only chat that uses the microphone at the moment.
 struct ActiveVoiceChat(WeakEntity<ThreadView>);
@@ -34,6 +34,7 @@ pub(super) struct VoiceChat {
     wanted: Option<VoiceMode>,
     spoken: SpokenWords,
     read_aloud: ReadPosition,
+    tasks: tasks::SpokenTasks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +182,9 @@ impl ThreadView {
             return;
         }
         self.use_voice_session(session, window, cx);
+        if mode == VoiceMode::Conversation {
+            self.follow_voice_tasks(window, cx);
+        }
         cx.set_global(ActiveVoiceChat(this));
     }
 
@@ -235,6 +239,7 @@ impl ThreadView {
         self.voice_chat.unclear = None;
         self.voice_chat.wanted = None;
         self.voice_chat.spoken = SpokenWords::None;
+        self.voice_chat.tasks = Default::default();
         cx.notify();
     }
 
@@ -251,7 +256,7 @@ impl ThreadView {
 
     /// The last thing the agent did since the last message, such as editing a
     /// file. `None` when it only talks.
-    fn current_work(&self, cx: &App) -> Option<SharedString> {
+    pub(in crate::conversation_view) fn current_work(&self, cx: &App) -> Option<SharedString> {
         let thread = self.thread.read(cx);
         let tool_call = thread
             .entries()
@@ -279,8 +284,7 @@ impl ThreadView {
         }
         let thread = self.as_native_thread(cx)?;
         let model = thread.read(cx).model()?;
-        LOCAL_PROVIDERS
-            .contains(&model.provider_id().0.as_ref())
+        crate::thread_target::is_local_provider(model.provider_id().0.as_ref())
             .then(|| model.name().0)
     }
 
@@ -370,7 +374,7 @@ impl ThreadView {
         self.voice_chat.spoken = range.map_or(SpokenWords::Discarded, SpokenWords::At);
     }
 
-    pub(in crate::conversation_view) fn receive_spoken_message(
+    pub(crate) fn receive_spoken_message(
         &mut self,
         text: &str,
         mode: VoiceMode,
@@ -378,8 +382,11 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_stop = mode == VoiceMode::Conversation && voice_chat::is_stop_command(text);
-        self.show_spoken_words(if is_stop { "" } else { text }, window, cx);
+        let is_conversation = mode == VoiceMode::Conversation;
+        let is_about_task = is_conversation && self.hear_about_task(text, window, cx);
+        let is_stop = is_conversation && !is_about_task && voice_chat::is_stop_command(text);
+        let is_message = !is_stop && !is_about_task;
+        self.show_spoken_words(if is_message { text } else { "" }, window, cx);
         let spoken = std::mem::take(&mut self.voice_chat.spoken);
         if mode == VoiceMode::Dictation {
             return;
@@ -388,10 +395,10 @@ impl ThreadView {
             // The rest of the answer that was talked through stays silent.
             self.stop_reading_aloud(cx);
         }
-        if is_stop {
-            if self.is_busy(cx) {
-                self.cancel_generation(cx);
-            }
+        if is_stop && self.is_busy(cx) {
+            self.cancel_generation(cx);
+        }
+        if !is_message {
             return;
         }
         if matches!(spoken, SpokenWords::Discarded) {

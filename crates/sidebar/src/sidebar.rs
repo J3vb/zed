@@ -23,7 +23,9 @@ use agent_ui::{
     NewThread, RenameSelectedThread, TerminalId, ThreadId, ThreadImportModal,
     ThreadTitleRegenerationResult, channels_with_threads, import_threads_from_other_channels,
 };
-use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
+use agent_ui::{
+    MessageEditorEvent, StateChange, VoiceTasks, thread_worktree_archive, voice_task_line,
+};
 use chrono::{DateTime, Utc};
 use editor::Editor;
 use feature_flags::{
@@ -1062,6 +1064,8 @@ impl Sidebar {
         )
         .detach();
 
+        let voice_tasks = VoiceTasks::global(cx);
+        cx.observe(&voice_tasks, |_, _, cx| cx.notify()).detach();
         cx.observe(&ThreadMetadataStore::global(cx), |this, _store, cx| {
             this.schedule_update_entries(false, cx);
         })
@@ -6584,9 +6588,9 @@ impl Sidebar {
             thread.status
         };
         let is_running = status == AgentThreadStatus::Running;
-        let (timestamp, timestamp_color) =
-            my_pcs_ui::thread_line(&thread.metadata, is_running, &timestamp, cx)
-                .unwrap_or((timestamp, Color::Muted));
+        let (timestamp, timestamp_color) = voice_task_line(thread.metadata.thread_id, cx)
+            .or_else(|| my_pcs_ui::thread_line(&thread.metadata, is_running, &timestamp, cx))
+            .unwrap_or((timestamp, Color::Muted));
 
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
