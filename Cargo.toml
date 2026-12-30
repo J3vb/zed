@@ -151,6 +151,7 @@ members = [
     "crates/openai_subscribed",
     "crates/opencode",
     "crates/outline",
+    "crates/orchestrator",
     "crates/outline_panel",
     "crates/path",
     "crates/paths",
@@ -423,6 +424,7 @@ open_router = { path = "crates/open_router", features = ["schemars"] }
 openai_subscribed = { path = "crates/openai_subscribed" }
 opencode = { path = "crates/opencode" }
 outline = { path = "crates/outline" }
+orchestrator = { path = "crates/orchestrator" }
 outline_panel = { path = "crates/outline_panel" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }

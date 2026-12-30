@@ -790,6 +790,13 @@ pub trait SubagentHandle {
     fn send(&self, message: String, cx: &AsyncApp) -> Task<Result<String>>;
 }
 
+/// A job for one thread, on top of what every thread can do.
+pub struct ThreadRole {
+    /// Comes at the end of the system prompt.
+    pub instructions: SharedString,
+    pub tools: Vec<Arc<dyn AnyAgentTool>>,
+}
+
 pub trait ThreadEnvironment {
     fn create_terminal(
         &self,
@@ -1349,6 +1356,7 @@ pub struct Thread {
     end_turn_at_next_boundary: bool,
     pending_message: Option<AgentMessage>,
     pub(crate) tools: BTreeMap<SharedString, Arc<dyn AnyAgentTool>>,
+    role: Option<ThreadRole>,
     request_token_usage: HashMap<ClientUserMessageId, language_model::TokenUsage>,
     /// Usage reported since the last summary. `request_token_usage` can't tell
     /// this apart from pre-summary usage within a turn.
@@ -1498,6 +1506,7 @@ impl Thread {
             end_turn_at_next_boundary: false,
             pending_message: None,
             tools: BTreeMap::default(),
+            role: None,
             request_token_usage: HashMap::default(),
             context_usage: None,
             cumulative_token_usage: TokenUsage::default(),
@@ -1878,6 +1887,7 @@ impl Thread {
             end_turn_at_next_boundary: false,
             pending_message: None,
             tools: BTreeMap::default(),
+            role: None,
             request_token_usage: db_thread.request_token_usage.clone(),
             context_usage,
             cumulative_token_usage: db_thread.cumulative_token_usage,
@@ -2404,6 +2414,17 @@ impl Thread {
             T::NAME,
         );
         self.tools.insert(T::NAME.into(), tool.erase());
+    }
+
+    /// Gives this thread a job of its own. The tools of a role work in every
+    /// profile, because no profile knows them.
+    pub fn set_role(&mut self, role: ThreadRole, cx: &mut Context<Self>) {
+        self.role = Some(role);
+        cx.notify();
+    }
+
+    pub fn has_role(&self) -> bool {
+        self.role.is_some()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -4617,6 +4638,13 @@ impl Thread {
             .filter(|(tool_name, _)| crate::tools::tool_feature_flag_enabled(tool_name, cx))
             .collect::<BTreeMap<_, _>>();
 
+        if let Some(role) = &self.role {
+            for tool in &role.tools {
+                let name = provider_compatible_tool_name(tool.name().as_ref());
+                tools.insert(name.into(), tool.clone());
+            }
+        }
+
         let mut context_server_tools = Vec::new();
         let mut seen_tools = tools.keys().cloned().collect::<HashSet<_>>();
         let mut duplicate_tool_names = HashSet::default();
@@ -4792,6 +4820,10 @@ impl Thread {
         .render(&self.templates)
         .context("failed to build system prompt")
         .expect("Invalid template");
+        let system_prompt = match &self.role {
+            Some(role) => format!("{system_prompt}\n\n{}", role.instructions),
+            None => system_prompt,
+        };
         let mut messages = vec![LanguageModelRequestMessage {
             role: Role::System,
             content: vec![system_prompt.into()],
