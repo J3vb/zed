@@ -8,6 +8,7 @@ mod cursors;
 mod diff;
 pub mod elicitation;
 mod mention;
+pub mod mirror;
 pub mod notices;
 pub mod prompt_capabilities;
 pub mod subagents;
@@ -1364,6 +1365,7 @@ struct ToolCallPatch {
 enum ToolContentPatch {
     V1(Vec<acp_v1::ToolCallContent>),
     V2(Vec<acp_v2::ToolCallContent>),
+    Prepared(Vec<PreparedToolCallContent>),
 }
 
 #[derive(Clone, Copy)]
@@ -1410,6 +1412,7 @@ impl ToolContentPatch {
             Self::V2(content) => {
                 PreparedToolCallContent::prepare_v2(content, origin, terminals, cx)
             }
+            Self::Prepared(content) => Ok(content),
         }
     }
 }
@@ -2107,7 +2110,7 @@ pub enum RequestPermissionOutcome {
 }
 
 /// What a `WaitingForConfirmation` prompt represents semantically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthorizationKind {
     /// The user is granting or denying permission for the tool call to
     /// proceed. The selected `PermissionOptionKind` determines whether the
@@ -2122,7 +2125,7 @@ pub enum AuthorizationKind {
     ActionChoice,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolCallStatus {
     /// The tool call hasn't started running yet, but we start showing it to
     /// the user.
@@ -3975,6 +3978,11 @@ pub struct AcpThread {
     claimed_entry_count: usize,
 }
 
+/// Whether working agents may keep this PC awake, on top of the user's settings.
+pub struct MayStayAwake(pub bool);
+
+impl gpui::Global for MayStayAwake {}
+
 enum IdleSleepPrevention {
     Inactive,
     Acquiring { _task: Task<()> },
@@ -4227,6 +4235,9 @@ impl AcpThread {
         let idle_sleep_settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
             this.update_idle_sleep_prevention(cx);
         });
+        let may_stay_awake_subscription = cx.observe_global::<MayStayAwake>(|this, cx| {
+            this.update_idle_sleep_prevention(cx);
+        });
         let idle_sleep_event_subscription =
             cx.subscribe_self(|this, event: &AcpThreadEvent, cx| match event {
                 AcpThreadEvent::StatusChanged
@@ -4323,6 +4334,7 @@ impl AcpThread {
             _observe_prompt_capabilities: task,
             _idle_sleep_subscriptions: vec![
                 idle_sleep_settings_subscription,
+                may_stay_awake_subscription,
                 idle_sleep_event_subscription,
             ],
             terminals: HashMap::default(),
@@ -8226,7 +8238,9 @@ impl AcpThread {
     }
 
     fn update_idle_sleep_prevention(&mut self, cx: &mut Context<Self>) {
+        let may_stay_awake = cx.try_global::<MayStayAwake>().is_none_or(|may| may.0);
         if !AgentSettings::get_global(cx).prevent_idle_sleep
+            || !may_stay_awake
             || self.foreground_activity() != ForegroundActivity::Running
         {
             self.idle_sleep_prevention = IdleSleepPrevention::Inactive;

@@ -24,8 +24,47 @@ Projects and threads are the same on both PCs. With the other PC off, a changed 
   its name.
 - A deleted thread also goes away on the other PC, unless it was changed there.
 - Code goes through Git. A project that is only on one PC is cloned on the other one, into the
-  folder under "Your projects". Zed never commits, pushes or pulls by itself.
+  folder under "Your projects". Zed never commits, pushes or pulls unless you click for it.
 - A project without a Git address gets an empty folder on the other PC, for its threads.
+
+## Where a thread runs
+
+A thread runs on the PC where it was started. "Runs on" below the message box moves it. The other
+PC shows it live: you can send messages, choose the model, answer questions and stop it there too.
+
+- With the laptop, a thread goes on when the desktop is off.
+- When the other PC is off, a thread of that PC goes on here. If it was still working there, this PC
+  waits until the other one is back.
+- A thread that is working moves when it is done, or right away when you choose "Stop and move now".
+- Files go through Git. If some are not in Git yet, Zed asks first. "Commit, push and move" makes one
+  commit on the current branch; the other PC then pulls it. The other PC keeps its own changes: with
+  changes there, nothing is pulled.
+- Zed refuses to push something that looks like a password or key. Commit and push yourself when it
+  is not one.
+- The project list shows how many files are not in Git, and Zed asks about them before it closes.
+- On the PC that only shows the thread you can not edit earlier messages or choose Write or Ask.
+
+## Keep the laptop reachable
+
+These choices are on the My PCs page of the laptop.
+
+- "Stay awake" says when the laptop may not go to sleep, apart for plugged in and on battery.
+  "During tasks" also counts a Zed Agent thread that works on the desktop, because it may use the
+  model of the laptop. With 15% battery left the laptop may always sleep. Closing the lid still does
+  what Windows is set to do.
+- Some laptops with Windows let no program keep them awake for long on battery. Then "Always" only
+  works while plugged in.
+- "Open Zed when Windows starts" goes on together with "Use this PC as the server".
+
+## The model of the laptop
+
+The desktop uses it through Settings, LLM Providers, llama.cpp, like before.
+
+- When the laptop gets a new IP address, Zed puts it in the llama.cpp settings, with the same port
+  and key. It does not change the Windows firewall: a rule on the laptop that lets in one address
+  has to be changed when the desktop gets another one.
+- When the laptop is off, a thread with that model asks before it goes on with another model. That
+  choice is only for that thread.
 
 ## Second Brain
 
@@ -74,6 +113,8 @@ are kept for 30 days.
   laptop answers and tells when something changed. `PcSync::backup_items`, `export` and
   `restore_as_copy` are for backups.
 
+- `crates/pc_sync/src/live_chat.rs` shows a thread of the other PC: the PC where it runs sends what
+  changed, `acp_thread::mirror` puts that in a normal thread. `git_files.rs` does the Git part.
 - `crates/second_brain/src/note_sync.rs` compares and combines the notes. Here too the desktop decides.
   What both PCs last agreed on, the backup from before moving over and the kept versions are in
   `second_brain/second_brain_sync` in the data folder of Zed. The file `.second-brain-folder` tells a

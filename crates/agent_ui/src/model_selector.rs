@@ -24,6 +24,22 @@ use crate::ui::{
     ModelSelectorFooter, ModelSelectorHeader, ModelSelectorListItem, documentation_aside_side,
 };
 
+struct ModelNote(Rc<dyn Fn(&AgentModelId, &App) -> Option<SharedString>>);
+
+impl gpui::Global for ModelNote {}
+
+/// Shows a note next to models in the list, in place of what they cost.
+pub fn set_model_note(
+    note: impl Fn(&AgentModelId, &App) -> Option<SharedString> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ModelNote(Rc::new(note)));
+}
+
+fn model_note(model: &AgentModelId, cx: &App) -> Option<SharedString> {
+    cx.try_global::<ModelNote>()?.0(model, cx)
+}
+
 pub type ModelSelector = Picker<ModelPickerDelegate>;
 
 pub fn acp_model_selector(
@@ -367,7 +383,7 @@ impl PickerDelegate for ModelPickerDelegate {
                                 .is_latest(model_info.is_latest)
                                 .is_favorite(is_favorite)
                                 .on_toggle_favorite(handle_action_click)
-                                .cost_info(model_cost)
+                                .cost_info(model_note(&model_info.id, cx).or(model_cost))
                         )
                         .into_any_element(),
                 )

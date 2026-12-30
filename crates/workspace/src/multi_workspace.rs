@@ -611,7 +611,14 @@ impl MultiWorkspace {
             log::error!("cannot close a window whose root is not a MultiWorkspace");
             return;
         };
+        let is_last = !cx.windows().into_iter().any(|window| {
+            window.window_id() != window_handle.window_id()
+                && window.downcast::<MultiWorkspace>().is_some()
+        });
         cx.spawn(async move |_, cx| {
+            if is_last && !crate::confirm_closing_zed(window_handle, cx).await {
+                return anyhow::Ok(());
+            }
             if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
                 .await
                 .context("preparing the window to close")?

@@ -4180,6 +4180,37 @@ impl AgentPanel {
         }
     }
 
+    /// Opens a saved thread without showing it.
+    pub fn load_thread_in_background(
+        &mut self,
+        agent: Agent,
+        thread_id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConversationView> {
+        if let Some(view) = self.conversation_view_for_id(&thread_id, cx) {
+            return view.clone();
+        }
+        let selected_agent = self.selected_agent.clone();
+        let work_dirs = ThreadMetadataStore::try_global(cx)
+            .and_then(|store| Some(store.read(cx).entry(thread_id)?.folder_paths().clone()));
+        let thread = self.create_agent_thread_with_server(
+            agent,
+            None,
+            Some(thread_id),
+            work_dirs,
+            None,
+            None,
+            None,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
+        self.set_selected_agent_and_persist(selected_agent, cx);
+        self.insert_retained_thread(thread_id, thread.conversation_view.clone(), cx);
+        thread.conversation_view
+    }
+
     pub fn conversation_view_for_id(
         &self,
         thread_id: &ThreadId,

@@ -207,7 +207,7 @@ pub async fn get_project(folder: &ProjectFolder, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn find_repository(path: &Path) -> Option<PathBuf> {
+pub fn find_repository(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|folder| folder.join(".git").exists())
         .map(Path::to_path_buf)

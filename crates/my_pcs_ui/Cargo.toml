@@ -13,17 +13,38 @@ path = "src/my_pcs_ui.rs"
 doctest = false
 
 [dependencies]
+acp_thread.workspace = true
+agent.workspace = true
+agent_settings.workspace = true
 agent_ui.workspace = true
 anyhow.workspace = true
 auto_update.workspace = true
+collections.workspace = true
+db.workspace = true
 futures.workspace = true
 gpui.workspace = true
+http_client.workspace = true
+language_model.workspace = true
+language_models.workspace = true
+log.workspace = true
+menu.workspace = true
 pc_backup.workspace = true
 pc_link.workspace = true
 pc_sync.workspace = true
 second_brain_ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings.workspace = true
 ui.workspace = true
 ui_input.workspace = true
 util.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+release_channel.workspace = true
+windows = { workspace = true, features = ["Win32_System_Power"] }
+windows-registry.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
