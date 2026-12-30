@@ -474,3 +474,66 @@ fn opening_a_chat_is_not_a_change() {
     after.title_override = Some("New name".into());
     assert_ne!(before.hash(), after.hash());
 }
+
+#[test]
+fn a_backup_of_a_chat_can_be_read_and_comes_back_as_a_new_chat() -> Result<()> {
+    let mut claude = chat(SESSION, &[]);
+    if let Content::Files(content) = &mut claude.content {
+        content.main.text = [
+            format!(r#"{{"type":"user","sessionId":"{SESSION}","message":{{"role":"user","content":"Hello"}}}}"#),
+            r#"{"type":"user","message":{"role":"user","content":"<system-reminder>x</system-reminder>"}}"#.into(),
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Hm"},{"type":"text","text":"Hi"}]}}"#.into(),
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}"#.into(),
+            r#"{"type":"summary","summary":"x"}"#.into(),
+        ]
+        .join("\n");
+    }
+    let mut zed = claude.clone();
+    zed.content = Content::Zed(vec![record::ZedThread {
+        session_id: SESSION.into(),
+        thread: serde_json::json!({
+            "title": "Chat",
+            "messages": [
+                { "User": { "id": "1", "content": [{ "Text": "Hello" }] } },
+                { "Agent": { "content": [{ "Thinking": { "text": "Hm" } }, { "Text": "Hi" }] } },
+                "Resume",
+            ],
+        }),
+    }]);
+    let mut codex = claude.clone();
+    codex.content = Content::Files(SessionContent {
+        agent: FileAgent::Codex,
+        main: TextFile {
+            path: format!("rollout-{SESSION}.jsonl"),
+            text: [
+                r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"x"}]}}"#,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello"}]}}"#,
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}}"#,
+            ]
+            .join("\n"),
+        },
+        side: Vec::new(),
+    });
+
+    for (chat, agent) in [(claude, "Claude"), (zed, "Zed Agent"), (codex, "Codex")] {
+        let exported = pack(&Item::Chat(Box::new(chat.clone())))?;
+        let lines = PcSync::read_exported_chat(&exported)?;
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| (line.from, line.text.as_str()))
+            .collect();
+        assert_eq!(lines, [("You", "Hello"), (agent, "Hi")]);
+
+        let Item::Chat(restored) = unpack(&exported)? else {
+            anyhow::bail!("not a chat");
+        };
+        assert_eq!(restored.hash(), chat.hash());
+        let copy = restored.into_copy("restored");
+        assert_ne!(copy.session_id, chat.session_id);
+        assert_ne!(copy.thread_id, chat.thread_id);
+        assert_eq!(copy.title.as_deref(), Some("Chat (restored)"));
+        assert_eq!(copy.lines(), chat.lines());
+        assert!(!serde_json::to_string(&copy.content)?.contains(SESSION));
+    }
+    Ok(())
+}

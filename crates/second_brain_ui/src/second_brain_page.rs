@@ -145,7 +145,12 @@ fn load(opened: &OpenedBrain, request: LoadRequest) -> Result<(Filter, PageData)
 
 impl SecondBrainPage {
     pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        if workspace.page::<Self>().is_some() {
+        if let Some(page) = workspace.page::<Self>() {
+            let note =
+                SecondBrainStore::global(cx).update(cx, |store, _| store.note_to_show.take());
+            if let Some(note) = note {
+                page.update(cx, |page, cx| page.select_note(note, cx));
+            }
             return;
         }
         let project = workspace.project().read(cx);
@@ -211,6 +216,9 @@ impl SecondBrainPage {
             store,
             search,
         };
+        if let Some(note) = this.store.update(cx, |store, _| store.note_to_show.take()) {
+            this.show_saved_note(note);
+        }
         if let Some(draft) = draft {
             this.start_editing(draft, window, cx);
         }

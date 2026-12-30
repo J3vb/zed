@@ -15,6 +15,8 @@ mod session_files;
 mod tests;
 mod this_pc;
 
+pub use record::ChatLine;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -126,9 +128,12 @@ pub struct Project {
 pub struct BackupItem {
     pub id: String,
     pub name: SharedString,
+    /// The project of a chat.
+    pub project: Option<SharedString>,
     pub is_chat: bool,
-    /// Stays the same as long as there is nothing new to back up.
-    pub hash: String,
+    /// Stays the same as long as there is nothing new to back up. `None` for a
+    /// chat that is there but can not be read now.
+    pub hash: Option<String>,
 }
 
 struct OpenChat {
@@ -390,10 +395,16 @@ impl PcSync {
             .collect()
     }
 
-    /// Every project and chat of this PC that it can read.
+    /// Whether [`PcSync::backup_items`] is complete. Just after Zed starts it is not.
+    pub fn is_ready_for_backup(&self, cx: &App) -> bool {
+        ThreadMetadataStore::try_global(cx).is_some_and(|store| store.read(cx).is_loaded())
+    }
+
+    /// Every project and chat of this PC.
     pub fn backup_items(&self, cx: &App) -> Vec<BackupItem> {
         self.rows
             .iter()
+            .filter(|(id, row)| row.hash.is_some() || (this_pc::is_chat(id) && !row.is_deleted))
             .filter_map(|(id, row)| {
                 let is_chat = this_pc::is_chat(id);
                 let name = if is_chat {
@@ -405,8 +416,9 @@ impl PcSync {
                 Some(BackupItem {
                     id: id.clone(),
                     name,
+                    project: this_pc::chat_project(id, cx),
                     is_chat,
-                    hash: row.hash.clone()?,
+                    hash: row.hash.clone(),
                 })
             })
             .collect()
@@ -421,6 +433,14 @@ impl PcSync {
             let item = this.get(&id, cx).await?;
             cx.background_spawn(async move { pack(&item) }).await
         })
+    }
+
+    /// What was said in a chat from [`PcSync::export`], to show it.
+    pub fn read_exported_chat(exported: &[u8]) -> Result<Vec<ChatLine>> {
+        match unpack::<Item>(exported)? {
+            Item::Chat(chat) => Ok(chat.lines()),
+            Item::Project(_) => Ok(Vec::new()),
+        }
     }
 
     /// Puts something from [`PcSync::export`] back. A chat comes back as a new

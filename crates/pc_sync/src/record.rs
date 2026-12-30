@@ -9,7 +9,10 @@ use pc_link::PcKind;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 
-use crate::{projects::ProjectFolder, session_files::SessionContent};
+use crate::{
+    projects::ProjectFolder,
+    session_files::{FileAgent, SessionContent},
+};
 
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
@@ -61,6 +64,29 @@ impl ZedThread {
     }
 }
 
+/// Something that was said in a chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLine {
+    pub from: &'static str,
+    pub text: String,
+}
+
+/// The text of a message, without tool calls and what agents add to it.
+fn said(content: &serde_json::Value) -> String {
+    if let Some(text) = content.as_str() {
+        return text.trim().to_string();
+    }
+    let texts: Vec<_> = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("Text").or_else(|| part.get("text"))?.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    texts.join("\n\n")
+}
+
 impl Item {
     pub fn hash(&self) -> String {
         match self {
@@ -97,6 +123,46 @@ impl Chat {
             subagents,
         );
         hash_text(&serde_json::json!(parts).to_string())
+    }
+
+    pub fn lines(&self) -> Vec<ChatLine> {
+        const YOU: &str = "You";
+        let line = |from, content: Option<&serde_json::Value>| {
+            let text = said(content?);
+            // Agents put their own instructions between tags in your messages.
+            let is_added = from == YOU && text.starts_with('<');
+            (!text.is_empty() && !is_added).then_some(ChatLine { from, text })
+        };
+        match &self.content {
+            Content::Zed(threads) => threads
+                .first()
+                .and_then(|thread| thread.thread.get("messages")?.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|message| match message.get("User") {
+                    Some(message) => line(YOU, message.get("content")),
+                    None => line("Zed Agent", message.get("Agent")?.get("content")),
+                })
+                .collect(),
+            Content::Files(content) => content
+                .main
+                .text
+                .lines()
+                .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .filter_map(|message| {
+                    let (agent, message) = match content.agent {
+                        FileAgent::Claude => ("Claude", message.get("message")?),
+                        FileAgent::Codex => ("Codex", message.get("payload")?),
+                    };
+                    let from = match message.get("role")?.as_str()? {
+                        "user" => YOU,
+                        "assistant" => agent,
+                        _ => return None,
+                    };
+                    line(from, message.get("content"))
+                })
+                .collect(),
+        }
     }
 
     /// The same chat as a new one, for when both PCs went on with it.
