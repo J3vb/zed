@@ -5858,12 +5858,9 @@ impl ThreadView {
         });
 
         #[cfg(feature = "audio")]
-        let (voice_bar, voice_button) = (
-            self.render_voice_bar(cx),
-            Some(self.render_voice_button(cx)),
-        );
+        let voice_buttons = Some(self.render_voice_buttons(cx));
         #[cfg(not(feature = "audio"))]
-        let (voice_bar, voice_button) = (None::<AnyElement>, None::<AnyElement>);
+        let voice_buttons = None::<AnyElement>;
 
         h_flex()
             .py_2()
@@ -5939,7 +5936,6 @@ impl ThreadView {
                                 )
                             }),
                     )
-                    .children(voice_bar)
                     .child(
                         h_flex()
                             .w_full()
@@ -5978,7 +5974,7 @@ impl ThreadView {
                                             .children(self.mode_selector.clone())
                                             .children(self.model_selector.clone()),
                                     })
-                                    .children(voice_button)
+                                    .children(voice_buttons)
                                     .child(self.render_send_button(cx)),
                             ),
                     ),
@@ -13180,6 +13176,10 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        #[cfg(feature = "audio")]
+        if self.unreachable_voice_model(cx).is_some() {
+            return None;
+        }
         let callout = match self.thread_error.as_ref()? {
             ThreadError::Other {
                 message,
@@ -14433,6 +14433,11 @@ impl Render for ThreadView {
         // renders (settings, connection state, feature flags).
         self.sync_local_commands(cx);
 
+        #[cfg(feature = "audio")]
+        let voice_strip = self.render_voice_strip(cx);
+        #[cfg(not(feature = "audio"))]
+        let voice_strip = None::<AnyElement>;
+
         // Prompts that fit on screen, or come to fit after a resize, never emit
         // a scroll event, so check again once this frame has laid out the
         // message editor.
@@ -14820,6 +14825,7 @@ impl Render for ThreadView {
             )
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
+            .children(voice_strip)
             .child(self.render_message_editor(window, cx))
     }
 }

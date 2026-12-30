@@ -2052,6 +2052,61 @@ impl MessageEditor {
         });
     }
 
+    /// Puts spoken words at the cursor, or in place of an earlier guess of the
+    /// same words. Returns where they are now, or `None` when the earlier guess
+    /// was deleted or sent.
+    #[cfg(feature = "audio")]
+    pub fn replace_spoken_text(
+        &mut self,
+        previous: Option<Range<editor::Anchor>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<editor::Anchor>> {
+        self.editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let cursor = editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_offset(&snapshot);
+            let range = match previous {
+                Some(range) => {
+                    let start = range.start.to_offset(&snapshot);
+                    let end = range.end.to_offset(&snapshot);
+                    if start >= end {
+                        return None;
+                    }
+                    start..end
+                }
+                None => cursor..cursor,
+            };
+            let follows_word = snapshot
+                .reversed_chars_at(range.start)
+                .next()
+                .is_some_and(|character| !character.is_whitespace());
+            let text = if follows_word && !text.is_empty() {
+                format!(" {text}")
+            } else {
+                text.to_string()
+            };
+            let start = range.start;
+            let end = start + text.len();
+            let moves_cursor = start <= cursor && cursor <= range.end;
+            editor.transact(window, cx, |editor, window, cx| {
+                editor.edit([(range, text)], cx);
+                if moves_cursor {
+                    editor.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_ranges([end..end]);
+                    });
+                }
+            });
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            // Words typed right before or after them are not part of them.
+            Some(snapshot.anchor_after(start)..snapshot.anchor_before(end))
+        })
+    }
+
     pub fn set_placeholder_text(
         &mut self,
         placeholder: &str,

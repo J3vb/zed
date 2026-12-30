@@ -1,14 +1,32 @@
 # Praten met een agent
 
-1. Open een chat en klik op de microfoon in het berichtvak.
-2. De eerste keer vraagt Zed om de spraakmodellen te downloaden (ongeveer 617 MB). Ze komen in de map `voice` in de datamap van Zed Personal.
-3. Praat. Je woorden verschijnen terwijl je praat. Als je stopt, wordt het bericht verstuurd en het antwoord voorgelezen.
+Naast de verstuurknop staan twee knoppen. Ze staan ook op de pagina **New thread**.
 
-Praat je door een antwoord heen, dan stopt het voorlezen en gaat je nieuwe bericht weg. Met **Stop** gaat de microfoon uit. Dat gebeurt ook als de chat niet meer in beeld is.
+| Knop | Wat doet hij |
+| --- | --- |
+| Microfoon (**Dictate**) | Je woorden komen in het berichtvak. Je verstuurt zelf. |
+| Golfjes (**Voice Chat**) | Je praat met de agent. Na een pauze gaat je bericht weg en het antwoord wordt voorgelezen. |
 
-Is er geen model gekozen of bereikbaar, dan blijft je tekst in het berichtvak staan en meldt Zed dat. Kies een model en verstuur daarna.
+De eerste keer vraagt Zed om de spraakmodellen te downloaden (ongeveer 617 MB). Ze komen in de map `voice` in de datamap van Zed Personal.
 
-Instellingen staan op de AI-pagina onder **Voice**: antwoorden voorlezen, automatisch versturen en de stem.
+## Tijdens een voice chat
+
+Boven het berichtvak staat een balk die toont wat er gebeurt: luisteren, denken, voorlezen of werken.
+
+- Praat door een antwoord heen om het te onderbreken. **Skip** stopt alleen het voorlezen.
+- Praat je terwijl de agent aan het werk is, dan komt je bericht in de wachtrij.
+- Zeg "Stop" of klik op **Stop work** om het werk te stoppen.
+- **Mute** zet de microfoon uit. Antwoorden worden nog voorgelezen.
+- **End** stopt de voice chat.
+- Vraagt de agent toestemming, dan klik je die zelf aan. Dat gaat niet met je stem.
+
+De microfoon gaat vanzelf uit als de chat niet meer in beeld is, en na 5 minuten stilte.
+
+Is er geen model gekozen, dan blijven je woorden in het berichtvak staan. Is het lokale model niet bereikbaar, dan kun je het opnieuw proberen of een ander model kiezen. Zed kiest nooit zelf een betaald model.
+
+## Instellingen
+
+Onder **AI > Voice**: antwoorden voorlezen, de stem (met **Listen** hoor je een voorbeeld), de microfoon, uitzetten na stilte en de spraakmodellen verwijderen.
 
 Je stem wordt op deze pc omgezet in tekst. De tekst gaat daarna naar de agent van die chat, net als een getypt bericht.
 
