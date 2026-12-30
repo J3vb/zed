@@ -841,7 +841,7 @@ impl AgentModelList {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionOptionChoice {
     pub allow: acp_v2::PermissionOption,
     pub deny: acp_v2::PermissionOption,
@@ -878,13 +878,13 @@ impl PermissionOptionChoice {
 /// For example, a pattern of `^cargo\\s+build(\\s|$)` would display as `cargo
 /// build`. It's handy to keep these together rather than trying to derive
 /// one from the other.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionPattern {
     pub pattern: String,
     pub display_name: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PermissionOptions {
     Flat(Vec<acp_v2::PermissionOption>),
     Dropdown(Vec<PermissionOptionChoice>),

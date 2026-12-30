@@ -1,6 +1,14 @@
 //! The "My PCs" settings page and the icon of the other PC in the title bar.
 
+mod local_model;
 mod parts;
+mod power;
+mod question;
+mod runs_on;
+mod start_with_windows;
+mod stay_awake;
+
+pub use runs_on::project_badge;
 
 use agent_ui::thread_metadata_store::ThreadMetadata;
 use futures::StreamExt as _;
@@ -16,6 +24,7 @@ use workspace::MultiWorkspace;
 
 use parts::{
     buttons, card, inset, line, main_button, note, side_button, status_row, title_and_note,
+    working_color,
 };
 
 /// For `zed_actions::OpenSettingsAt`.
@@ -26,6 +35,9 @@ pub fn init(cx: &mut App) {
         return;
     };
     cx.observe(&link, |_, cx| cx.refresh_windows()).detach();
+    runs_on::init(cx);
+    stay_awake::init(&link, cx);
+    local_model::init(&link, cx);
     if let Some(sync) = PcSync::global(cx) {
         cx.observe(&sync, |_, cx| cx.refresh_windows()).detach();
     }
@@ -133,14 +145,30 @@ fn sync_status(cx: &App) -> SyncStatus {
     PcSync::global(cx).map_or(SyncStatus::Waiting, |sync| sync.read(cx).status(cx))
 }
 
+/// Whether the agent of a chat is busy on the other PC.
+pub fn works_there(chat: &ThreadMetadata, cx: &App) -> bool {
+    let (Some(sync), Some(session)) = (PcSync::global(cx), &chat.session_id) else {
+        return false;
+    };
+    sync.read(cx).works_there(chat.agent_id.as_ref(), session)
+}
+
 /// Where a chat runs, for in the list of chats. `None` without another PC.
-pub fn thread_line(chat: &ThreadMetadata, time: &str, cx: &App) -> Option<(SharedString, Color)> {
+pub fn thread_line(
+    chat: &ThreadMetadata,
+    is_running: bool,
+    time: &str,
+    cx: &App,
+) -> Option<(SharedString, Color)> {
     let sync = PcSync::global(cx)?.read(cx);
     let link = PcLink::global(cx)?.read(cx);
     link.paired_pc()?;
-    let place = sync
-        .place(chat.agent_id.as_ref(), chat.session_id.as_ref()?)?
-        .label();
+    let place = sync.place(chat.agent_id.as_ref(), chat.session_id.as_ref()?)?;
+    if is_running && link.status().is_connected() {
+        let line = format!("Working on the {}", place.lowercase());
+        return Some((line.into(), working_color(cx)));
+    }
+    let place = place.label();
     let is_synced = sync.is_synced(chat.agent_id.as_ref(), chat.session_id.as_ref()?);
     // While they are connected it only takes a few seconds.
     Some(if is_synced || link.status().is_connected() {
@@ -217,6 +245,8 @@ fn server_card(link_entity: &Entity<PcLink>, cx: &App) -> AnyElement {
                     move |state, _, cx| {
                         let is_on = *state == ToggleState::Selected;
                         link.update(cx, |link, cx| link.set_is_server(is_on, cx));
+                        // After a restart the desktop can only find it when Zed is open.
+                        start_with_windows::set(is_on).log_err();
                     }
                 })),
         )
@@ -448,6 +478,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             )
             .child(line(cx))
             .child(sync_row(other.kind, status, cx))
+            .children(local_model::status(status.is_connected(), cx))
             .children(notes_row(cx))
             .child(status_row(
                 IconName::Lock,
@@ -466,7 +497,35 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
     content.extend(problems_card(cx));
     content.extend(notes_card(cx));
     content.extend(projects_card(cx));
+    if link_entity.read(cx).is_server() {
+        content.extend(stay_awake::stay_awake_card(cx));
+        content.extend(start_card(cx));
+    }
     content
+}
+
+fn start_card(cx: &App) -> Option<AnyElement> {
+    if !start_with_windows::IS_SUPPORTED {
+        return None;
+    }
+    let state = ToggleState::from(start_with_windows::is_on());
+    Some(
+        card(cx)
+            .child(
+                h_flex()
+                    .child(title_and_note(
+                        "Open Zed when Windows starts",
+                        "So your desktop finds the laptop after a restart.",
+                    ))
+                    .child(
+                        Switch::new("open-with-windows", state).on_click(|state, _, cx| {
+                            start_with_windows::set(*state == ToggleState::Selected).log_err();
+                            cx.refresh_windows();
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 fn notes_icon(is_good: bool) -> (IconName, Color) {

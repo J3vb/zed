@@ -13,6 +13,8 @@ path = "src/pc_sync.rs"
 doctest = false
 
 [dependencies]
+acp_thread.workspace = true
+action_log.workspace = true
 agent.workspace = true
 agent-client-protocol.workspace = true
 agent_servers.workspace = true
@@ -27,13 +29,16 @@ hex.workspace = true
 log.workspace = true
 pc_link.workspace = true
 project.workspace = true
+second_brain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 smol.workspace = true
+ui.workspace = true
 util.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
+watch.workspace = true
 workspace.workspace = true
 zstd.workspace = true
 

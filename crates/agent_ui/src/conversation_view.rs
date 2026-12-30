@@ -848,6 +848,60 @@ pub enum AcpServerViewEvent {
 
 impl EventEmitter<AcpServerViewEvent> for ConversationView {}
 
+type FindConnection =
+    dyn Fn(&project::AgentId, &acp_v2::SessionId, &mut App) -> Option<Rc<dyn AgentConnection>>;
+
+/// Finds the connection for chats that run on another PC.
+struct ConnectionsElsewhere(Rc<FindConnection>);
+
+impl gpui::Global for ConnectionsElsewhere {}
+
+pub fn set_connections_elsewhere(
+    find: impl Fn(&project::AgentId, &acp_v2::SessionId, &mut App) -> Option<Rc<dyn AgentConnection>>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ConnectionsElsewhere(Rc::new(find)));
+}
+
+fn connection_elsewhere(
+    agent_id: &project::AgentId,
+    session_id: &acp_v2::SessionId,
+    cx: &mut App,
+) -> Option<Rc<dyn AgentConnection>> {
+    let find = cx.try_global::<ConnectionsElsewhere>()?.0.clone();
+    find(agent_id, session_id, cx)
+}
+
+type ChatButton =
+    dyn Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>;
+
+struct MessageBoxButton(Rc<ChatButton>);
+
+impl gpui::Global for MessageBoxButton {}
+
+/// Adds a button next to the models in the message box of every chat.
+pub fn set_message_box_button(
+    button: impl Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(MessageBoxButton(Rc::new(button)));
+}
+
+struct ChatBanner(Rc<ChatButton>);
+
+impl gpui::Global for ChatBanner {}
+
+/// Shows something above the message box of a chat.
+pub fn set_chat_banner(
+    banner: impl Fn(&WeakEntity<ConversationView>, &Entity<AcpThread>, &App) -> Option<AnyElement>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ChatBanner(Rc::new(banner)));
+}
+
 pub struct ConversationView {
     agent: Rc<dyn AgentServer>,
     connection_store: Entity<AgentConnectionStore>,
@@ -947,7 +1001,7 @@ impl ConversationView {
         })
     }
 
-    pub(crate) fn root_thread(&self, cx: &App) -> Option<Entity<AcpThread>> {
+    pub fn root_thread(&self, cx: &App) -> Option<Entity<AcpThread>> {
         self.root_thread_view()
             .map(|view| view.read(cx).thread.clone())
     }
@@ -1335,6 +1389,61 @@ impl ConversationView {
         }
     }
 
+    /// What went wrong while opening this chat.
+    pub fn load_error(&self) -> Option<SharedString> {
+        match &self.server_state {
+            ServerState::LoadError { error } => Some(error.to_string().into()),
+            _ => None,
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&acp_v2::SessionId> {
+        self.root_session_id.as_ref()
+    }
+
+    /// The connection that this chat uses, when it is open.
+    pub fn connection(&self) -> Option<&Rc<dyn AgentConnection>> {
+        Some(&self.as_connected()?.connection)
+    }
+
+    /// Goes on with another session in this view, such as one on another PC. `None`
+    /// starts a new one.
+    /// Text that was not sent yet stays.
+    pub fn switch_session(
+        &mut self,
+        session_id: Option<acp_v2::SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.root_thread_view() {
+            let mut recovery = view.read(cx).unsent_input(cx);
+            if let Some(session_id) = &session_id {
+                recovery.session_id = session_id.clone();
+            }
+            self.recovery = Some(recovery);
+        }
+        self.root_session_id = session_id.clone();
+        let work_dirs = self
+            .recovery
+            .as_ref()
+            .and_then(|recovery| recovery.work_dirs.clone());
+        let state = Self::initial_state(
+            self.agent.clone(),
+            self.connection_store.clone(),
+            self.connection_key.clone(),
+            session_id.map(ExistingSession::ById),
+            work_dirs,
+            None,
+            self.project.clone(),
+            None,
+            AgentThreadSource::AgentPanel,
+            false,
+            window,
+            cx,
+        );
+        self.set_server_state(state, cx);
+    }
+
     pub fn is_generating(&self, cx: &App) -> bool {
         self.root_thread(cx)
             .is_some_and(|thread| thread.read(cx).status() != ThreadStatus::Idle)
@@ -1504,6 +1613,13 @@ impl ConversationView {
                     .cloned();
                 (
                     entry,
+                    Task::ready(Ok(AgentConnectedState { connection })).shared(),
+                )
+            } else if let Some(ExistingSession::ById(session_id)) = &existing_session
+                && let Some(connection) = connection_elsewhere(&connection_key.id(), session_id, cx)
+            {
+                (
+                    None,
                     Task::ready(Ok(AgentConnectedState { connection })).shared(),
                 )
             } else {
@@ -2225,22 +2341,31 @@ impl ConversationView {
                 }
             }
             AcpThreadEvent::NewEntry => {
-                let len = thread.read(cx).entries().len();
-                let index = len - 1;
+                let count = thread.read(cx).entries().len();
                 if let Some(active) = self.thread_view(&session_id) {
                     let entry_view_state = active.read(cx).entry_view_state.clone();
                     let list_state = active.read(cx).list_state.clone();
-                    entry_view_state.update(cx, |view_state, cx| {
-                        view_state.sync_entry(index, thread, window, cx);
-                        list_state.splice_focusable(
-                            index..index,
-                            [view_state
-                                .entry(index)
-                                .and_then(|entry| entry.focus_handle(cx))],
-                        );
-                    });
+                    // Several entries can be added before this handler runs.
+                    let mut first_new = count;
+                    while first_new > 0 && entry_view_state.read(cx).entry(first_new - 1).is_none()
+                    {
+                        first_new -= 1;
+                    }
+                    for index in first_new..count {
+                        entry_view_state.update(cx, |view_state, cx| {
+                            view_state.sync_entry(index, thread, window, cx);
+                            list_state.splice_focusable(
+                                index..index,
+                                [view_state
+                                    .entry(index)
+                                    .and_then(|entry| entry.focus_handle(cx))],
+                            );
+                        });
+                        active.update(cx, |active, cx| {
+                            active.sync_elicitation_state_for_entry(index, window, cx);
+                        });
+                    }
                     active.update(cx, |active, cx| {
-                        active.sync_elicitation_state_for_entry(index, window, cx);
                         active.sync_editor_mode(cx);
                         active.sync_generating_indicator(cx);
                     });
@@ -11203,6 +11328,32 @@ pub(crate) mod tests {
             .unwrap();
         cx.update(|window, cx| {
             assert!(window.simulate_next_frame(cx) > 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_several_entries_in_one_update(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        active_thread(&conversation_view, cx).update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                for id in ["one", "two", "three"] {
+                    thread
+                        .upsert_user_message(
+                            acp_v2::UserMessage::new(id).content(vec![id.into()]),
+                            cx,
+                        )
+                        .expect("a message");
+                }
+            });
+        });
+        cx.run_until_parked();
+
+        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).entries().len(), 3);
+            assert_thread_list_item_count_matches_entries(view, cx);
         });
     }
 

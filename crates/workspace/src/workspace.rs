@@ -12706,6 +12706,32 @@ pub fn reload(cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+type ConfirmClosing = dyn Fn(WindowHandle<MultiWorkspace>, &mut App) -> Option<Task<bool>>;
+
+struct GlobalConfirmClosing(Rc<ConfirmClosing>);
+
+impl Global for GlobalConfirmClosing {}
+
+/// `confirm` is asked before the last window closes, and gives nothing when there
+/// is nothing to ask.
+pub fn set_confirm_closing_zed(
+    confirm: impl Fn(WindowHandle<MultiWorkspace>, &mut App) -> Option<Task<bool>> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(GlobalConfirmClosing(Rc::new(confirm)));
+}
+
+pub async fn confirm_closing_zed(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> bool {
+    let answer = cx.update(|cx| {
+        let confirm = cx.try_global::<GlobalConfirmClosing>()?.0.clone();
+        confirm(window, cx)
+    });
+    match answer {
+        Some(answer) => answer.await,
+        None => true,
+    }
+}
+
 pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,

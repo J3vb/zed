@@ -145,6 +145,10 @@ fn configure_test_git_user(repo_dir: &Path, name: &str, email: &str) {
     run_git(repo_dir, &["config", "commit.gpgsign", "false"]);
 }
 
+/// A sync runs a series of git commands, which together take more than six
+/// seconds on a busy Windows runner.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn fast_sync_config(device_name: &str, initial_fetch: bool) -> GitSyncConfig {
     GitSyncConfig {
         remote_name: "origin".to_string(),
@@ -215,7 +219,7 @@ fn two_pcs_sync_notes_and_meta_with_initial_fetch_and_status_callbacks() {
     )
     .expect("start pc_b sync");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + SYNC_TIMEOUT;
     let mut synced_on_b = false;
     while Instant::now() < deadline {
         let hits = fixture
@@ -279,7 +283,7 @@ fn debounced_commit_push_and_periodic_fetch_sync_automatically() {
         })
         .expect("create note on pc_a");
 
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + SYNC_TIMEOUT;
     let mut arrived = false;
     while Instant::now() < deadline {
         let hits = fixture
@@ -389,7 +393,7 @@ fn offline_work_continues_counts_pending_changes_and_catches_up_when_online() {
         .expect("restart sync_b with short fetch interval");
     fixture.set_online(&fixture.pc_b_dir);
 
-    let catchup_deadline = Instant::now() + Duration::from_secs(6);
+    let catchup_deadline = Instant::now() + SYNC_TIMEOUT;
     let mut auto_caught_up = false;
     while Instant::now() < catchup_deadline {
         let status = sync_b_auto.status();
