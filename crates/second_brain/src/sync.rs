@@ -53,6 +53,14 @@ pub struct SyncStatus {
     pub last_error: Option<String>,
 }
 
+impl SyncStatus {
+    /// Whether the last sync got everything there was. The state does not say
+    /// that: a blocked note or a conflict comes before being offline.
+    pub fn is_complete(&self) -> bool {
+        self.last_error.is_none() && !matches!(self.state, SyncState::Offline { .. })
+    }
+}
+
 impl Default for SyncStatus {
     fn default() -> Self {
         Self {

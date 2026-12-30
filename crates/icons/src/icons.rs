@@ -291,6 +291,7 @@ pub enum IconName {
     UserCheck,
     UserGroup,
     UserRoundPen,
+    VoiceChat,
     Warning,
     WholeWord,
     XCircle,

@@ -16,7 +16,7 @@ use crate::{
     pages::{
         open_audio_test_window, render_edit_prediction_setup_page, render_external_agents_page,
         render_llm_providers_page, render_mcp_servers_page, render_sandbox_settings_page,
-        render_skills_setup_page, render_tool_permissions_setup_page,
+        render_skills_setup_page, render_tool_permissions_setup_page, render_voice_page,
     },
 };
 
@@ -9141,71 +9141,18 @@ fn collaboration_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
-    fn voice_section() -> [SettingsPageItem; 4] {
+    fn voice_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Voice"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Spoken Answers",
-                description: "Read answers aloud during a voice chat.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("voice_chat.spoken_answers"),
-                    pick: |settings_content| {
-                        settings_content
-                            .voice_chat
-                            .as_ref()?
-                            .spoken_answers
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .voice_chat
-                            .get_or_insert_default()
-                            .spoken_answers = value;
-                    },
-                }),
-                metadata: None,
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Voice".into(),
+                r#type: Default::default(),
+                json_path: Some(voice_chat::SETTINGS_PATH),
+                description: Some("Talk with your agents.".into()),
+                search_aliases: &["talk", "microphone", "speech", "dictate"],
+                in_json: true,
                 files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Send After a Pause",
-                description: "Send what you said as soon as you pause. When off, it stays in the message box until you send it.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("voice_chat.send_after_pause"),
-                    pick: |settings_content| {
-                        settings_content
-                            .voice_chat
-                            .as_ref()?
-                            .send_after_pause
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .voice_chat
-                            .get_or_insert_default()
-                            .send_after_pause = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Voice",
-                description: "Which voice reads the answers. Voices 6 to 10 sound lower.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("voice_chat.voice"),
-                    pick: |settings_content| settings_content.voice_chat.as_ref()?.voice.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.voice_chat.get_or_insert_default().voice = value;
-                    },
-                }),
-                metadata: Some(Box::new(SettingsFieldMetadata {
-                    should_do_titlecase: Some(false),
-                    ..Default::default()
-                })),
-                files: USER,
+                render: |_, scroll, window, cx| render_voice_page(scroll, window, cx),
             }),
         ]
     }

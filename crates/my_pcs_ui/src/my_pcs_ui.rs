@@ -1,5 +1,6 @@
 //! The "My PCs" settings page and the icon of the other PC in the title bar.
 
+mod backups;
 mod local_model;
 mod parts;
 mod power;
@@ -20,13 +21,18 @@ use gpui::{
     AnyElement, App, Entity, PathPromptOptions, ScrollHandle, SharedString, Task, TaskExt as _,
     Window, prelude::*,
 };
+use pc_backup::PcBackup;
 use pc_link::{FoundPc, Pairing, PairingCode, PcKind, PcLink, PcLinkEvent, Status};
 use pc_sync::{PcSync, ProjectState, SyncStatus};
 use ui::{Callout, Severity, Switch, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::MultiWorkspace;
 
-use parts::{inset, status_row, title_and_note};
+use backups::BackupsView;
+use parts::{
+    buttons, card, inset, line, main_button, note, side_button, status_row, title_and_note,
+    working_color,
+};
 
 /// For `zed_actions::OpenSettingsAt`.
 pub const SETTINGS_PATH: &str = "my_pcs";
@@ -41,6 +47,9 @@ pub fn init(cx: &mut App) {
     local_model::init(&link, cx);
     if let Some(sync) = PcSync::global(cx) {
         cx.observe(&sync, |_, cx| cx.refresh_windows()).detach();
+    }
+    if let Some(backup) = PcBackup::global(cx) {
+        cx.observe(&backup, |_, cx| cx.refresh_windows()).detach();
     }
     cx.subscribe(&link, |link, event, cx| {
         // Only pop up for the first PC, so nobody else in the network can keep
@@ -180,9 +189,36 @@ pub fn thread_line(
 }
 
 pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> AnyElement {
-    let content = match PcLink::global(cx) {
-        Some(link) => content(&link, window, cx),
-        None => Vec::new(),
+    let backups: OpenBackups = window.use_keyed_state("my-pcs-backups", cx, |_, _| None);
+    let link = PcLink::global(cx);
+    let is_paired = link
+        .as_ref()
+        .is_some_and(|link| link.read(cx).paired_pc().is_some());
+    let open = backups.read(cx).clone().filter(|_| is_paired);
+    let (heading, content) = match (open, link) {
+        (Some(view), _) => {
+            let scroll = scroll.clone();
+            let heading = h_flex()
+                .gap_2()
+                .child(
+                    IconButton::new("close-backups", IconName::ArrowLeft)
+                        .tooltip(Tooltip::text("Back to My PCs"))
+                        .on_click(move |_, _, cx| {
+                            scroll.set_offset(Default::default());
+                            backups.update(cx, |open, cx| {
+                                *open = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(Headline::new("Backups").size(HeadlineSize::Large));
+            (heading, vec![view.into_any_element()])
+        }
+        (None, link) => (
+            h_flex().child(Headline::new("My PCs").size(HeadlineSize::Large)),
+            link.map(|link| content(&link, &backups, scroll, window, cx))
+                .unwrap_or_default(),
+        ),
     };
     v_flex()
         .id("my-pcs-page")
@@ -193,12 +229,20 @@ pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -
         .gap_4()
         .track_scroll(scroll)
         .overflow_y_scroll()
-        .child(Headline::new("My PCs").size(HeadlineSize::Large))
+        .child(heading)
         .children(content)
         .into_any_element()
 }
 
-fn content(link_entity: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+type OpenBackups = Entity<Option<Entity<BackupsView>>>;
+
+fn content(
+    link_entity: &Entity<PcLink>,
+    backups: &OpenBackups,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
     let link = link_entity.read(cx);
     let pairing = link.pairing().cloned();
     let is_paired = link.paired_pc().is_some();
@@ -219,7 +263,7 @@ fn content(link_entity: &Entity<PcLink>, window: &mut Window, cx: &mut App) -> V
         content.push(pairing_card(link_entity, pairing, cx));
     }
     if is_paired {
-        content.extend(paired(link_entity, cx));
+        content.extend(paired(link_entity, backups, scroll, cx));
     } else if !has_question {
         content.push(if is_laptop {
             server_card(link_entity, cx)
@@ -413,7 +457,12 @@ fn code_field(code: &PairingCode, cx: &App) -> Div {
         .child(div().text_size(rems(2.)).font_buffer(cx).child(code))
 }
 
-fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
+fn paired(
+    link_entity: &Entity<PcLink>,
+    backups: &OpenBackups,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> Vec<AnyElement> {
     let link = link_entity.read(cx);
     let Some(other) = link.paired_pc() else {
         return Vec::new();
@@ -496,7 +545,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             .into_any_element(),
     );
     content.extend(problems_card(cx));
-    content.extend(notes_card(cx));
+    content.extend(notes_card(backups, scroll, cx));
     content.extend(projects_card(cx));
     if link_entity.read(cx).is_server() {
         content.extend(stay_awake::stay_awake_card(cx));
@@ -549,7 +598,27 @@ fn notes_row(cx: &App) -> Option<Div> {
     )
 }
 
-fn notes_card(cx: &App) -> Option<AnyElement> {
+fn backups_row(backups: &OpenBackups, scroll: &ScrollHandle, cx: &App) -> Option<Div> {
+    let (text, is_good) = backups::summary(cx)?;
+    let color = if is_good {
+        Color::Success
+    } else {
+        Color::Warning
+    };
+    let (backups, scroll) = (backups.clone(), scroll.clone());
+    Some(status_row(IconName::Archive, color, "Backups", text).child(
+        side_button("open-backups", "Open backups").on_click(move |_, _, cx| {
+            scroll.set_offset(Default::default());
+            backups.update(cx, |open, cx| {
+                *open =
+                    PcBackup::global(cx).map(|backup| cx.new(|cx| BackupsView::new(backup, cx)));
+                cx.notify();
+            });
+        }),
+    ))
+}
+
+fn notes_card(backups: &OpenBackups, scroll: &ScrollHandle, cx: &App) -> Option<AnyElement> {
     let notes = second_brain_ui::notes_on_pcs(cx)?;
     let (_, color) = notes_icon(notes.is_good);
     Some(
@@ -562,6 +631,7 @@ fn notes_card(cx: &App) -> Option<AnyElement> {
                 "Desktop",
                 notes.desktop,
             ))
+            .children(backups_row(backups, scroll, cx))
             .into_any_element(),
     )
 }

@@ -156,6 +156,7 @@ members = [
     "crates/outline_panel",
     "crates/path",
     "crates/paths",
+    "crates/pc_backup",
     "crates/pc_link",
     "crates/pc_sync",
     "crates/personal_update",
@@ -433,6 +434,7 @@ outline_panel = { path = "crates/outline_panel" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf", default-features = false }
+pc_backup = { path = "crates/pc_backup" }
 pc_link = { path = "crates/pc_link" }
 pc_sync = { path = "crates/pc_sync" }
 personal_update = { path = "crates/personal_update" }

@@ -148,14 +148,22 @@ fn speakable(line: &str) -> String {
         .strip_prefix("[ ] ")
         .or_else(|| line.strip_prefix("[x] "))
         .unwrap_or(line);
+    without_markup(line)
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
-    let mut spoken = String::with_capacity(line.len());
+/// A line of Markdown as plain text.
+pub fn without_markup(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(character) = rest.chars().next() {
         if character == '['
             && let Some((label, after)) = markdown_link(rest)
         {
-            spoken.push_str(&speakable(label));
+            plain.push_str(&without_markup(label));
             rest = after;
             continue;
         }
@@ -165,11 +173,11 @@ fn speakable(line: &str) -> String {
             continue;
         }
         if !matches!(character, '*' | '`' | '~') {
-            spoken.push(if character == '_' { ' ' } else { character });
+            plain.push(character);
         }
         rest = &rest[character.len_utf8()..];
     }
-    spoken.split_whitespace().collect::<Vec<_>>().join(" ")
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn markdown_link(text: &str) -> Option<(&str, &str)> {

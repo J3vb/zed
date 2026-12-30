@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use audio::MicrophoneError;
 use futures::channel::mpsc as async_mpsc;
 use settings::SpokenVoice;
 use sherpa_onnx::{
@@ -34,14 +35,20 @@ pub enum VoiceEvent {
     SpeechStarted,
     /// What was said so far. Later previews can change earlier words.
     Preview(String),
-    /// The full turn, or empty when it held no words, such as a cough.
-    TurnEnded(String),
+    TurnEnded {
+        /// Empty when it held no words, such as a cough.
+        text: String,
+        /// Whether it was long enough to be somebody talking.
+        was_speech: bool,
+    },
     Speech {
         /// The answer this belongs to, see [`Speaker::interrupt`].
         answer: u64,
         samples: Vec<f32>,
         sample_rate: u32,
     },
+    /// The microphone can't be used.
+    NoMicrophone(MicrophoneError),
     Failed(String),
 }
 
@@ -167,12 +174,18 @@ impl ListenerWorker {
                 let text = self.recognize();
                 self.heard.clear();
                 self.is_talking = false;
-                events.unbounded_send(VoiceEvent::TurnEnded(text))?;
+                events.unbounded_send(VoiceEvent::TurnEnded {
+                    text,
+                    was_speech: true,
+                })?;
             }
         } else if self.is_talking && !self.turns.detected() {
             // Too short to count as speech, so no segment will follow.
             self.is_talking = false;
-            events.unbounded_send(VoiceEvent::TurnEnded(String::new()))?;
+            events.unbounded_send(VoiceEvent::TurnEnded {
+                text: String::new(),
+                was_speech: false,
+            })?;
         }
         if !self.is_talking && self.heard.len() > LEAD_IN_SAMPLES {
             self.heard.drain(..self.heard.len() - LEAD_IN_SAMPLES);
@@ -368,7 +381,7 @@ mod tests {
         let events = futures::executor::block_on(events.collect::<Vec<_>>());
         assert_eq!(events.first(), Some(&VoiceEvent::Ready));
         assert!(events.contains(&VoiceEvent::SpeechStarted), "{events:?}");
-        let Some(VoiceEvent::TurnEnded(text)) = events.last() else {
+        let Some(VoiceEvent::TurnEnded { text, .. }) = events.last() else {
             anyhow::bail!("the turn did not end: {events:?}");
         };
         assert_eq!(text, "Maak een notitie over het zoekveld.");

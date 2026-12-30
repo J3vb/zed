@@ -4698,6 +4698,8 @@ pub(crate) mod tests {
     use crate::thread_metadata_store::ThreadMetadataStore;
 
     use super::*;
+    #[cfg(feature = "audio")]
+    use crate::VoiceMode;
 
     #[test]
     fn test_thread_error_protocol_codes_preserve_context_and_data() {
@@ -17622,7 +17624,13 @@ pub(crate) mod tests {
 
         let thread_view = active_thread(&conversation_view, cx);
         thread_view.update_in(cx, |view, window, cx| {
-            view.receive_spoken_message("Check the export button.", false, window, cx)
+            view.receive_spoken_message(
+                "Check the export button.",
+                VoiceMode::Conversation,
+                false,
+                window,
+                cx,
+            )
         });
         cx.run_until_parked();
 
@@ -17632,10 +17640,7 @@ pub(crate) mod tests {
         );
         thread_view.read_with(cx, |view, cx| {
             assert_eq!(view.thread.read(cx).to_markdown(cx), "");
-            assert!(matches!(
-                view.thread_error,
-                Some(ThreadError::NoModelSelected)
-            ));
+            assert!(view.has_no_model_notice());
         });
     }
 
@@ -17653,19 +17658,12 @@ pub(crate) mod tests {
             thread_view.read_with(cx, |view, cx| view.thread.read(cx).to_markdown(cx))
         };
 
-        cx.update(|_, cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.voice_chat.get_or_insert_default().send_after_pause = Some(false);
-                });
-            });
-        });
         let message_editor = message_editor(&conversation_view, cx);
         message_editor.update_in(cx, |editor, window, cx| {
             editor.set_text("Typed", window, cx);
         });
         thread_view.update_in(cx, |view, window, cx| {
-            view.receive_spoken_message("and spoken.", false, window, cx)
+            view.receive_spoken_message("and spoken.", VoiceMode::Dictation, false, window, cx)
         });
         cx.run_until_parked();
         assert_eq!(
@@ -17674,24 +17672,62 @@ pub(crate) mod tests {
         );
         assert_eq!(markdown(cx), "");
 
-        cx.update(|_, cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.voice_chat.get_or_insert_default().send_after_pause = Some(true);
-                });
-            });
-        });
         thread_view.update_in(cx, |view, window, cx| {
-            view.receive_spoken_message("Go.", false, window, cx)
+            view.receive_spoken_message("Go.", VoiceMode::Conversation, false, window, cx)
         });
         cx.run_until_parked();
         assert!(markdown(cx).contains("Typed and spoken. Go."));
 
         thread_view.update_in(cx, |view, window, cx| {
-            view.receive_spoken_message("Stop, do this.", true, window, cx)
+            view.receive_spoken_message("Wait, do this.", VoiceMode::Conversation, true, window, cx)
         });
         cx.run_until_parked();
-        assert!(markdown(cx).contains("## User\n\nStop, do this."));
+        assert!(markdown(cx).contains("## User\n\nWait, do this."));
+
+        let messages = markdown(cx);
+        thread_view.update_in(cx, |view, window, cx| {
+            assert!(view.thread.read(cx).status() != ThreadStatus::Idle);
+            view.receive_spoken_message("Stop.", VoiceMode::Conversation, false, window, cx)
+        });
+        cx.run_until_parked();
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).status(), ThreadStatus::Idle);
+        });
+        assert!(!markdown(cx).contains("Stop."));
+        assert!(markdown(cx).starts_with(&messages));
+    }
+
+    #[cfg(feature = "audio")]
+    #[gpui::test]
+    async fn test_spoken_words_replace_the_earlier_guess(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        let message_editor = message_editor(&conversation_view, cx);
+        let mut spoken = None;
+        let mut hear = |text: &str, cx: &mut VisualTestContext| {
+            spoken = message_editor.update_in(cx, |editor, window, cx| {
+                editor.replace_spoken_text(spoken.take(), text, window, cx)
+            });
+            (
+                message_editor.read_with(cx, |editor, cx| editor.text(cx)),
+                spoken.is_some(),
+            )
+        };
+        message_editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("Please", window, cx);
+            editor.set_cursor_offset(6, window, cx);
+        });
+        assert_eq!(hear("check they", cx), ("Please check they".into(), true));
+        message_editor.update_in(cx, |editor, window, cx| {
+            editor.insert_text(" (typed)", window, cx)
+        });
+        assert_eq!(
+            hear("check the export", cx),
+            ("Please check the export (typed)".into(), true)
+        );
+        message_editor.update_in(cx, |editor, window, cx| editor.clear(window, cx));
+        assert_eq!(hear("check the export button", cx), ("".into(), false));
     }
 
     #[gpui::test]

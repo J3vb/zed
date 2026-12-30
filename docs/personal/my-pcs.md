@@ -84,6 +84,21 @@ Set up once, after pairing:
 - Deleted notes and versions that you did not choose are kept for 30 days.
 - Nothing on GitHub is deleted, but it gets no new notes. Settings are not synced anymore.
 
+## Backups
+
+Settings > Network > My PCs > Open backups. Every day the laptop makes a backup of the notes, chats and
+project list. The desktop gets a copy, and so does a folder on your NAS once you choose one. Backups
+are kept for 30 days.
+
+- Choose the NAS folder once, for example `\\NAS\Backup\Zed`. Zed uses the sign-in that Windows has on
+  the laptop, and never asks for or keeps the password. Everyone who can open that folder can read the
+  backups.
+- NAS off: the backups on both PCs go on, and Zed tries the NAS again every hour.
+- When a backup does not work, for example because the disk is full, My PCs says so.
+- Restore puts the old text of a note back on both PCs. A chat comes back as a new chat.
+- Not in the backup: project code, settings, the keys that Zed keeps, and notes with a possible password.
+- A new laptop gets the old backups back when you choose the same NAS folder.
+
 ## How it works
 
 - `crates/pc_link` holds the connection, `crates/my_pcs_ui` the page and the icon.
@@ -104,5 +119,9 @@ Set up once, after pairing:
   What both PCs last agreed on, the backup from before moving over and the kept versions are in
   `second_brain/second_brain_sync` in the data folder of Zed. The file `.second-brain-folder` tells a
   folder that was emptied or swapped from one where the notes were deleted.
+
+- `crates/pc_backup` makes the backups. They are in `backups` in the data folder of Zed, and look the
+  same on the NAS: `days` has one list per day, `items` has every version once, named after its SHA-256.
+  Notes are plain text there. Chats are JSON, compressed with zstd.
 
 Other features send data with `PcLink::request` and answer with `PcLink::handle`.
