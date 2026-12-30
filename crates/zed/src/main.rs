@@ -769,6 +769,8 @@ fn main() {
         svg_preview::init(cx);
         onboarding::init(cx);
         settings_ui::init(cx);
+        pc_link::init(cx);
+        my_pcs_ui::init(cx);
         left_menu::init(cx);
         keymap_editor::init(cx);
         extensions_ui::init(cx);
