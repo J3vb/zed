@@ -52,6 +52,10 @@ pub fn init(cx: &mut App) {
 }
 
 fn open_my_pcs(cx: &mut App) {
+    open_in_main_window(open_action(), cx);
+}
+
+fn open_in_main_window(action: Box<dyn gpui::Action>, cx: &mut App) {
     let Some(window) = cx
         .active_window()
         .into_iter()
@@ -63,7 +67,7 @@ fn open_my_pcs(cx: &mut App) {
     window
         .update(cx, |_, window, cx| {
             window.activate_window();
-            window.dispatch_action(open_action(), cx);
+            window.dispatch_action(action, cx);
         })
         .log_err();
 }
@@ -475,6 +479,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             .child(line(cx))
             .child(sync_row(other.kind, status, cx))
             .children(local_model::status(status.is_connected(), cx))
+            .children(notes_row(cx))
             .child(status_row(
                 IconName::Lock,
                 Color::Muted,
@@ -490,6 +495,7 @@ fn paired(link_entity: &Entity<PcLink>, cx: &App) -> Vec<AnyElement> {
             .into_any_element(),
     );
     content.extend(problems_card(cx));
+    content.extend(notes_card(cx));
     content.extend(projects_card(cx));
     if link_entity.read(cx).is_server() {
         content.extend(stay_awake::stay_awake_card(cx));
@@ -518,6 +524,43 @@ fn start_card(cx: &App) -> Option<AnyElement> {
                         }),
                     ),
             )
+            .into_any_element(),
+    )
+}
+
+fn notes_icon(is_good: bool) -> (IconName, Color) {
+    if is_good {
+        (IconName::Check, Color::Success)
+    } else {
+        (IconName::Clock, Color::Warning)
+    }
+}
+
+fn notes_row(cx: &App) -> Option<Div> {
+    let notes = second_brain_ui::notes_on_pcs(cx)?;
+    let (icon, color) = notes_icon(notes.is_good);
+    Some(
+        status_row(icon, color, "Second Brain", notes.summary).child(
+            side_button("open-notes", "Open notes").on_click(|_, _, cx| {
+                open_in_main_window(Box::new(second_brain_ui::OpenSecondBrain), cx);
+            }),
+        ),
+    )
+}
+
+fn notes_card(cx: &App) -> Option<AnyElement> {
+    let notes = second_brain_ui::notes_on_pcs(cx)?;
+    let (_, color) = notes_icon(notes.is_good);
+    Some(
+        card(cx)
+            .child(Label::new("Where your notes are"))
+            .child(status_row(IconName::Laptop, color, "Laptop", notes.laptop))
+            .child(status_row(
+                IconName::Screen,
+                color,
+                "Desktop",
+                notes.desktop,
+            ))
             .into_any_element(),
     )
 }

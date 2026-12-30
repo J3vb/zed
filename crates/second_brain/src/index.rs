@@ -19,7 +19,7 @@ use crate::storage::{
     sha256_hex, title_fallback_from_path, validate_note_path,
 };
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(50);
 const MAX_FTS_QUERY_CHARS: usize = 1024;
 const MAX_FTS_EXPRESSIONS: usize = 32;
@@ -45,6 +45,7 @@ pub struct NoteSummary {
     pub tags: Vec<String>,
     pub updated: Option<String>,
     pub updated_by: Option<String>,
+    pub updated_on: Option<String>,
     pub revision: String,
     pub excerpt: String,
 }
@@ -544,7 +545,7 @@ impl NoteIndex {
 
         let mut sql = String::from(
             "SELECT m.path, m.project, m.folder, m.title, m.tags_json, m.updated, \
-             m.updated_by, m.revision, m.excerpt \
+             m.updated_by, m.revision, m.excerpt, m.updated_on \
              FROM notes_meta AS m WHERE 1 = 1",
         );
         let mut text_params: Vec<String> = Vec::new();
@@ -598,6 +599,7 @@ impl NoteIndex {
                 let updated_by_raw = row.column_text(6)?.to_string();
                 let revision = row.column_text(7)?.to_string();
                 let excerpt = row.column_text(8)?.to_string();
+                let updated_on = row.column_text(9)?.to_string();
 
                 Ok(NoteSummary {
                     path,
@@ -619,6 +621,7 @@ impl NoteIndex {
                     } else {
                         Some(updated_by_raw)
                     },
+                    updated_on: Some(updated_on).filter(|value| !value.is_empty()),
                     revision,
                     excerpt,
                 })
@@ -881,6 +884,7 @@ struct IndexedNoteRecord {
     tags_fts: String,
     updated: String,
     updated_by: String,
+    updated_on: String,
     revision: String,
     mtime_nanos: i64,
     size_bytes: i64,
@@ -945,6 +949,7 @@ fn ensure_schema(connection: &Connection) -> Result<bool, SecondBrainError> {
                 tags_text TEXT NOT NULL,
                 updated TEXT NOT NULL,
                 updated_by TEXT NOT NULL,
+                updated_on TEXT NOT NULL,
                 revision TEXT NOT NULL,
                 mtime_nanos INTEGER NOT NULL,
                 size_bytes INTEGER NOT NULL,
@@ -983,8 +988,8 @@ fn insert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
     let mut insert_meta = Statement::prepare(
         connection,
         "INSERT INTO notes_meta \
-         (path, project, folder, title, tags_json, tags_text, updated, updated_by, revision, mtime_nanos, size_bytes, excerpt) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+         (path, project, folder, title, tags_json, tags_text, updated, updated_by, revision, mtime_nanos, size_bytes, excerpt, updated_on) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
     )?;
     insert_meta.bind_text(1, &record.path)?;
     insert_meta.bind_text(2, &record.project)?;
@@ -998,6 +1003,7 @@ fn insert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
     insert_meta.bind_int64(10, record.mtime_nanos)?;
     insert_meta.bind_int64(11, record.size_bytes)?;
     insert_meta.bind_text(12, &record.excerpt)?;
+    insert_meta.bind_text(13, &record.updated_on)?;
     insert_meta.exec()?;
 
     let row_id: i64 = connection.select_row::<i64>("SELECT last_insert_rowid();")?()?
@@ -1032,7 +1038,8 @@ fn upsert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
             connection,
             "UPDATE notes_meta SET \
              project = ?, folder = ?, title = ?, tags_json = ?, tags_text = ?, \
-             updated = ?, updated_by = ?, revision = ?, mtime_nanos = ?, size_bytes = ?, excerpt = ? \
+             updated = ?, updated_by = ?, revision = ?, mtime_nanos = ?, size_bytes = ?, excerpt = ?, \
+             updated_on = ? \
              WHERE id = ?;",
         )?;
         update_meta.bind_text(1, &record.project)?;
@@ -1046,7 +1053,8 @@ fn upsert_note_record(connection: &Connection, record: &IndexedNoteRecord) -> an
         update_meta.bind_int64(9, record.mtime_nanos)?;
         update_meta.bind_int64(10, record.size_bytes)?;
         update_meta.bind_text(11, &record.excerpt)?;
-        update_meta.bind_int64(12, row_id)?;
+        update_meta.bind_text(12, &record.updated_on)?;
+        update_meta.bind_int64(13, row_id)?;
         update_meta.exec()?;
 
         let mut insert_fts = Statement::prepare(
@@ -1220,6 +1228,7 @@ fn build_note_record(
         tags_fts,
         updated: parsed.frontmatter.updated.unwrap_or_default(),
         updated_by: parsed.frontmatter.updated_by.unwrap_or_default(),
+        updated_on: parsed.frontmatter.updated_on.unwrap_or_default(),
         revision: parsed.revision,
         mtime_nanos,
         size_bytes,

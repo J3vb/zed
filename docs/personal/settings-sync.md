@@ -2,6 +2,8 @@
 
 Je thema, lettertypes, indeling, editorvoorkeuren, sneltoetsen, eigen thema's en snippets gaan mee via je privé-repo van de Second Brain. Ze staan daar in `settings/pcs/`, met één bestand per pc.
 
+> Gaan je notities rechtstreeks tussen je laptop en desktop (zie [My PCs](my-pcs.md))? Dan staat deze sync uit en houdt elke pc zijn eigen instellingen.
+
 ## Eén keer instellen
 
 1. Clone je privé-repo op elke pc.

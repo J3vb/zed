@@ -66,6 +66,24 @@ The desktop uses it through Settings, LLM Providers, llama.cpp, like before.
 - When the laptop is off, a thread with that model asks before it goes on with another model. That
   choice is only for that thread.
 
+## Second Brain
+
+The notes go directly between both PCs, and no longer through GitHub. The laptop has the main copy.
+The desktop has a full copy, so it works on when the laptop is off.
+
+Set up once, after pairing:
+
+1. On the laptop: open Second Brain and click Start. Zed makes a backup and gets the last notes from
+   GitHub first. A folder without Git needs no click.
+2. On the desktop: open Second Brain, check the folder and click Get my notes.
+
+- Changes to different parts of a note are combined. When the same part was changed on both PCs, the
+  note shows both versions and asks what to use. That works on both PCs, also when the other one is off.
+- A note that was deleted on one PC and changed on the other stays.
+- A note with a possible password stays on its PC until you say what to do with that line.
+- Deleted notes and versions that you did not choose are kept for 30 days.
+- Nothing on GitHub is deleted, but it gets no new notes. Settings are not synced anymore.
+
 ## How it works
 
 - `crates/pc_link` holds the connection, `crates/my_pcs_ui` the page and the icon.
@@ -82,5 +100,9 @@ The desktop uses it through Settings, LLM Providers, llama.cpp, like before.
 
 - `crates/pc_sync/src/live_chat.rs` shows a thread of the other PC: the PC where it runs sends what
   changed, `acp_thread::mirror` puts that in a normal thread. `git_files.rs` does the Git part.
+- `crates/second_brain/src/note_sync.rs` compares and combines the notes. Here too the desktop decides.
+  What both PCs last agreed on, the backup from before moving over and the kept versions are in
+  `second_brain/second_brain_sync` in the data folder of Zed. The file `.second-brain-folder` tells a
+  folder that was emptied or swapped from one where the notes were deleted.
 
 Other features send data with `PcLink::request` and answer with `PcLink::handle`.
