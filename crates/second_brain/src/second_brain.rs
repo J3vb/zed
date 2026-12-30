@@ -40,7 +40,7 @@ pub use sync::{
     BlockedNote, GitSyncConfig, GitSyncCoordinator, SHARED_SETTINGS_DIR, SyncState, SyncStatus,
     SyncStatusCallback,
 };
-pub use workspace_project::{WorkspaceProject, slugify};
+pub use workspace_project::{WorkspaceProject, project_slug_from_name, slugify};
 
 use project::resolve_project_for_workspace;
 use storage::{
@@ -56,7 +56,11 @@ pub enum SecondBrainError {
     #[error("Invalid note path: {0}")]
     InvalidPath(String),
 
-    #[error("Invalid project slug: {0}")]
+    #[error(
+        "`{0}` cannot be used as a project name. Use at most 64 lowercase letters, digits, `-` \
+         and `_`, starting with a letter or digit. `shared` is reserved for notes about all \
+         projects."
+    )]
     InvalidProjectSlug(String),
 
     #[error("Invalid scope: {0}")]

@@ -197,3 +197,31 @@ pub fn slugify(name: &str) -> Option<String> {
     let slug = slug.trim_matches(['-', '_']).to_string();
     validate_project_slug(&slug).is_ok().then_some(slug)
 }
+
+/// Agents pass the name people use, such as `Rustle`, where a slug is expected.
+/// Anything that looks like a path is refused instead of being cleaned up.
+pub fn project_slug_from_name(name: &str) -> Result<String, SecondBrainError> {
+    let name = name.trim();
+    let looks_like_path = name.starts_with('.')
+        || name
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | ':') || character.is_control());
+    if looks_like_path || name.len() > MAX_SLUG_LENGTH {
+        return Err(SecondBrainError::InvalidProjectSlug(name.to_string()));
+    }
+    slugify(name).ok_or_else(|| SecondBrainError::InvalidProjectSlug(name.to_string()))
+}
+
+/// Turns `projects/Rustle/notes/a.md` into `projects/rustle/notes/a.md`. Other
+/// paths are returned unchanged, so that path validation reports what is wrong.
+pub(crate) fn with_project_slug(path: &str) -> String {
+    let normalized = path.trim().replace('\\', "/");
+    if let Some((name, file)) = normalized
+        .strip_prefix("projects/")
+        .and_then(|rest| rest.split_once('/'))
+        && let Ok(slug) = project_slug_from_name(name)
+    {
+        return format!("projects/{slug}/{file}");
+    }
+    path.to_string()
+}

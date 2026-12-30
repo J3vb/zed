@@ -5,7 +5,7 @@ use std::sync::Arc;
 use second_brain::{
     AgentChange, AgentWriteStatus, AgentWrites, ChangeRequest, FactOutcome, FactRequest,
     FactTarget, McpHandler, ProjectScope, SearchNotesQuery, SecondBrain, SecondBrainConfig,
-    SecondBrainError,
+    SecondBrainError, project_slug_from_name,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -405,4 +405,131 @@ fn pending_proposals_are_capped_and_never_evict_saved_undo_history() {
     // The Saved replacement entry and its RestorePoint must still exist and undo cleanly.
     writes.undo(&initial_change.id).unwrap();
     assert_eq!(content(&brain, FACTS), "- Port is 8080.\n");
+}
+
+#[test]
+fn project_names_become_slugs_and_paths_are_refused() {
+    for (name, slug) in [
+        ("Rustle", "rustle"),
+        (" My App ", "my-app"),
+        ("my-app_1", "my-app_1"),
+    ] {
+        assert_eq!(project_slug_from_name(name).unwrap(), slug);
+        assert_eq!(
+            ProjectScope::parse(&format!("project:{name}")).unwrap(),
+            ProjectScope::Project(slug.to_string())
+        );
+    }
+    let too_long = "a".repeat(65);
+    for name in [
+        "",
+        "!!!",
+        "Shared",
+        "..",
+        "../escape",
+        "..\\escape",
+        ".hidden",
+        "a/b",
+        "C:",
+        &too_long,
+    ] {
+        let error = project_slug_from_name(name).unwrap_err().to_string();
+        assert!(error.contains("cannot be used as a project name"), "{name}");
+    }
+}
+
+#[test]
+fn agents_can_use_the_name_of_a_project() {
+    let Fixture {
+        directory: _directory,
+        brain,
+        writes,
+    } = setup(false);
+    brain.ensure_project("rustle", Some("Rustle")).unwrap();
+    let handler = McpHandler::with_agent_writes(brain, writes);
+    let add = |text: &str, project: &str, note: Option<&str>| {
+        call(
+            &handler,
+            "add_fact",
+            json!({
+                "text": text, "reason": "Test", "agent": "Claude", "project": project, "note": note
+            }),
+        )
+    };
+
+    let added = add("Errors are typed.", "Rustle", None);
+    assert_eq!(
+        added["result"]["structuredContent"]["path"], "projects/rustle/memory/facts.md",
+        "{added}"
+    );
+    let added = add(
+        "Retries stop after three.",
+        "Rustle",
+        Some("projects/Rustle/memory/decisions.md"),
+    );
+    assert_eq!(
+        added["result"]["structuredContent"]["path"], "projects/rustle/memory/decisions.md",
+        "{added}"
+    );
+    let added = add("Holds everywhere.", "Shared", None);
+    assert_eq!(added["result"]["structuredContent"]["path"], FACTS);
+
+    for (tool, arguments) in [
+        (
+            "read_note",
+            json!({ "path": "projects/Rustle/memory/facts.md" }),
+        ),
+        (
+            "propose_change",
+            json!({
+                "path": "projects/Rustle/memory/facts.md", "old_text": "typed",
+                "new_text": "enums", "reason": "Clearer", "agent": "Claude"
+            }),
+        ),
+    ] {
+        let response = call(&handler, tool, arguments);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+    }
+    for arguments in [
+        json!({ "query": "typed", "scope": "project:Rustle" }),
+        json!({ "query": "typed", "scope": "project:rustle" }),
+    ] {
+        let found = call(&handler, "search_notes", arguments);
+        let results = &found["result"]["structuredContent"]["results"];
+        assert_eq!(results.as_array().map(Vec::len), Some(1), "{found}");
+    }
+
+    let refused = add("Escape.", "../escape", None);
+    assert_eq!(refused["result"]["isError"], true);
+    let unknown = add("Nowhere.", "Unknown", None);
+    let message = unknown["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("There is no project `unknown`"));
+}
+
+#[test]
+fn notes_can_be_written_with_the_name_of_a_project() {
+    let Fixture {
+        directory: _directory,
+        brain,
+        ..
+    } = setup(false);
+    let handler = McpHandler::new(brain.clone());
+    for (tool, arguments) in [
+        (
+            "write_note",
+            json!({
+                "path": "projects/Rustle/notes/a.md", "title": "A", "content": "First.",
+                "project": "Rustle"
+            }),
+        ),
+        (
+            "append_note",
+            json!({ "path": "notes/a.md", "content": "Second.", "project": "Rustle" }),
+        ),
+    ] {
+        let response = call(&handler, tool, arguments);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+    }
+    let content = content(&brain, "projects/rustle/notes/a.md");
+    assert!(content.contains("First.") && content.contains("Second."));
 }
