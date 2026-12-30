@@ -315,6 +315,7 @@ where
 /// Holds state needed by foreground work dispatched from background handler closures.
 struct ClientContext {
     auth_status: std::rc::Weak<auth_status::ConnectionAuthStatus>,
+    quota: personal_quota::Quota,
     sessions: Rc<RefCell<HashMap<acp_v2::SessionId, AcpSession>>>,
     active_sessions: Rc<RefCell<ActiveSessions>>,
     pending_session_updates: Option<Rc<RefCell<PendingSessionUpdates>>>,
@@ -364,6 +365,7 @@ impl ForegroundWorkItem for ClientDisconnectWork {
         if let Some(status) = context.auth_status.upgrade() {
             status.disconnect();
         }
+        context.quota.disconnect();
         if let Some(scopes) = &context.active_request_scopes {
             scopes.borrow_mut().clear();
         }
@@ -753,6 +755,18 @@ fn with_v2_client_ingress<Handler: HandleDispatchFrom<Agent>>(
         move |notification, encoded_bytes| dispatch(notification.into(), encoded_bytes)
     });
     with_v2_session_notifications(builder, dispatch)
+        .on_receive_notification(
+            {
+                let dispatch_sender = dispatch_sender.clone();
+                async move |update: acp_v2::QuotaStatusUpdateNotification, _connection| {
+                    enqueue_notification(&dispatch_sender, update, |update, _, context| {
+                        context.quota.update_v2(update);
+                    });
+                    Ok(())
+                }
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .on_receive_notification(
             {
                 let dispatch_sender = dispatch_sender.clone();

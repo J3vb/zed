@@ -26,7 +26,7 @@ use std::{
 
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{ConversationView, thread_metadata_store::ThreadMetadataStore};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, future::LocalBoxFuture};
@@ -810,6 +810,28 @@ impl PcSync {
                         .or_else(|| known.find(folders))
                 })
                 .collect()
+        })
+    }
+
+    /// The folder of a project of the other PC, which is made when it is new here.
+    pub fn get_folder(
+        &self,
+        folder: ProjectFolder,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PathBuf>> {
+        cx.spawn(async move |this, cx| {
+            let this = this.upgrade().context("Zed is closing")?;
+            let paths = this_pc::local_paths(&this, vec![folder.clone()], false, cx).await?;
+            let path = paths
+                .paths()
+                .first()
+                .cloned()
+                .context("this project has no folder")?;
+            cx.background_spawn(async move {
+                projects::get_project(&folder, &path).await?;
+                Ok(path)
+            })
+            .await
         })
     }
 

@@ -4,7 +4,7 @@ mod backups;
 mod local_model;
 mod parts;
 mod power;
-mod question;
+pub mod question;
 mod runs_on;
 mod start_with_windows;
 mod stay_awake;
@@ -13,7 +13,7 @@ pub use local_model::{
     OtherModel, is_off as is_laptop_model_off, other_model, short_name, subscription_name,
 };
 pub use parts::{buttons, card, line, main_button, note, side_button, working_color};
-pub use runs_on::project_badge;
+pub use runs_on::{confirm_closing, project_badge};
 
 use agent_ui::thread_metadata_store::ThreadMetadata;
 use futures::StreamExt as _;

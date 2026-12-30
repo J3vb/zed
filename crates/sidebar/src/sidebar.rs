@@ -1941,6 +1941,7 @@ impl Sidebar {
                     }
                 }
                 threads.retain(|thread| thread.draft.is_none() || thread.metadata.title.is_some());
+                threads.retain(|thread| !orchestrator_ui::is_in_task_list(&thread.metadata, cx));
 
                 // Keep empty drafts only while their thread is active; preserve
                 // drafts with content because they hold user-typed state.
@@ -2454,12 +2455,24 @@ impl Sidebar {
                 is_active: is_active_group,
                 has_threads,
             } => {
+                let coordinator = if key.host().is_none()
+                    && !self.is_group_collapsed(key, cx)
+                    && !self.has_filter_query(cx)
+                {
+                    let workspace = self
+                        .multi_workspace
+                        .upgrade()
+                        .map(|windows| windows.read(cx).workspace().downgrade());
+                    orchestrator_ui::coordinator_row(key.path_list(), workspace, cx)
+                } else {
+                    None
+                };
                 self.project_header_menu_handles.entry(ix).or_default();
                 self.project_header_new_thread_menu_handles
                     .entry(ix)
                     .or_default();
 
-                self.render_project_header(
+                let header = self.render_project_header(
                     ix,
                     false,
                     key,
@@ -2470,10 +2483,18 @@ impl Sidebar {
                     *has_notifications,
                     *is_active_group,
                     is_selected,
-                    *has_threads,
+                    *has_threads || coordinator.is_some(),
                     // has_active_draft,
                     cx,
-                )
+                );
+                match coordinator {
+                    Some(coordinator) => v_flex()
+                        .w_full()
+                        .child(header)
+                        .child(coordinator)
+                        .into_any_element(),
+                    None => header,
+                }
             }
             ListEntry::Thread(thread) => self.render_thread(ix, thread, is_active, is_selected, cx),
             ListEntry::Terminal(terminal) => {

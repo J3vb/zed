@@ -50,6 +50,7 @@ language_model.workspace = true
 log.workspace = true
 menu.workspace = true
 my_pcs_ui.workspace = true
+orchestrator_ui.workspace = true
 paths.workspace = true
 picker.workspace = true
 regex.workspace = true

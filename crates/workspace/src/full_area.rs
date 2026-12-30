@@ -22,6 +22,8 @@ pub(crate) struct FullArea {
     chat_panel_name: &'static str,
     chat_open: bool,
     page: Option<FullAreaPage>,
+    /// Shows the chat panel together with what belongs to the chat.
+    chat_frame: Option<AnyView>,
 }
 
 impl Workspace {
@@ -32,8 +34,21 @@ impl Workspace {
             chat_panel_name: T::persistent_name(),
             chat_open: false,
             page: None,
+            chat_frame: None,
         });
         cx.notify();
+    }
+
+    /// The view that is shown in place of the chat panel. It has to show that panel.
+    pub fn set_chat_frame(&mut self, frame: AnyView, cx: &mut Context<Self>) {
+        if let Some(full_area) = &mut self.full_area {
+            full_area.chat_frame = Some(frame);
+            cx.notify();
+        }
+    }
+
+    pub fn chat_frame(&self) -> Option<AnyView> {
+        self.full_area.as_ref()?.chat_frame.clone()
     }
 
     pub fn full_area_enabled(&self) -> bool {
@@ -161,7 +176,7 @@ impl Workspace {
                 .inset_0()
                 .overflow_hidden()
                 .bg(cx.theme().colors().panel_background)
-                .child(panel.to_any())
+                .child(self.chat_frame().unwrap_or_else(|| panel.to_any()))
                 .into_any_element(),
         )
     }
