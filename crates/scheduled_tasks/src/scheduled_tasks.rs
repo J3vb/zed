@@ -456,9 +456,7 @@ impl ScheduledTasks {
                 .iter()
                 .map(|project| project.folders.clone())
                 .collect();
-            let places = cx
-                .update(|cx| sync.read(cx).find_here(folders, cx))
-                .await;
+            let places = cx.update(|cx| sync.read(cx).find_here(folders, cx)).await;
             this.update(cx, |this, cx| {
                 let sync = sync.read(cx);
                 let files: FilesNotInGit = projects
