@@ -88,6 +88,7 @@ pub(super) fn update_v1(
     _: &mut AsyncApp,
     context: &ClientContext,
 ) {
+    context.quota.invalidate();
     if let Some(status) = context.auth_status.upgrade() {
         status.publish(from_v1(update.state, update.accounts));
     }
@@ -98,6 +99,7 @@ pub(super) fn update_v2(
     _: &mut AsyncApp,
     context: &ClientContext,
 ) {
+    context.quota.invalidate();
     if let Some(status) = context.auth_status.upgrade() {
         status.publish(v2::AuthStatusResponse::new(update.state).accounts(update.accounts));
     }

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -24,7 +25,8 @@ pub struct Claim {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WaitingFor {
     /// The title of the task that has to be done first.
     Task(String),
@@ -46,8 +48,10 @@ pub struct Queue {
     settings: Settings,
     tasks: BTreeMap<TaskId, Task>,
     coordinators: BTreeMap<String, Chat>,
+    projects: BTreeMap<String, String>,
     local_model: Option<Model>,
     local_model_works: bool,
+    used_elsewhere: u32,
 }
 
 impl Queue {
@@ -61,9 +65,11 @@ impl Queue {
                 .map(|task| (task.id, task))
                 .collect(),
             coordinators: store.coordinators()?,
+            projects: store.projects()?,
             store,
             local_model: None,
             local_model_works: false,
+            used_elsewhere: 0,
         };
         queue.recover(now)?;
         Ok(queue)
@@ -154,19 +160,52 @@ impl Queue {
         Ok(())
     }
 
+    /// The folder of a project on this PC.
+    pub fn folder(&self, project: &str) -> Option<&str> {
+        self.projects.get(project).map(String::as_str)
+    }
+
+    pub fn set_folder(&mut self, project: &str, folder: &str) -> Result<()> {
+        if self.folder(project) != Some(folder) {
+            self.store.save_project(project, folder)?;
+            self.projects.insert(project.into(), folder.into());
+        }
+        Ok(())
+    }
+
+    /// Something else to remember, under a name.
+    pub fn note<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        let note = self.store.note(name)?;
+        Ok(note.map(|note| serde_json::from_str(&note)).transpose()?)
+    }
+
+    pub fn set_note<T: Serialize>(&self, name: &str, note: &T) -> Result<()> {
+        self.store.save_note(name, &serde_json::to_string(note)?)
+    }
+
     /// `works` is false while the PC with the model is off.
     pub fn set_local_model(&mut self, model: Option<Model>, works: bool) {
         self.local_model = model;
         self.local_model_works = works;
     }
 
+    /// The tasks on the other PC that use the same local model.
+    pub fn set_used_elsewhere(&mut self, slots: u32) {
+        self.used_elsewhere = slots;
+    }
+
     pub fn local_model(&self) -> Option<&Model> {
         self.local_model.as_ref()
     }
 
+    /// Slots in use by the tasks of this PC.
+    pub fn used_here(&self) -> u32 {
+        self.used_slots()
+    }
+
     pub fn slots(&self) -> Slots {
         Slots {
-            used: self.used_slots(),
+            used: self.used_slots() + self.used_elsewhere,
             total: self.settings.local_slots,
             waiting: self
                 .tasks
@@ -190,44 +229,21 @@ impl Queue {
     }
 
     pub fn add(&mut self, new: NewTask, now: i64) -> Result<TaskId> {
-        ensure!(
-            !new.prompt.trim().is_empty(),
-            "Say what should be done first"
-        );
+        self.add_as(Uuid::new_v4(), new, now)
+    }
+
+    /// Adding the same task twice gives one task.
+    pub fn add_as(&mut self, id: TaskId, new: NewTask, now: i64) -> Result<TaskId> {
+        if self.tasks.contains_key(&id) {
+            return Ok(id);
+        }
         if let Some(first) = new.start_after {
             ensure!(
                 self.task(first)?.project == new.project,
                 "A task can only start after a task of the same project"
             );
         }
-        let title = match new.title.trim() {
-            "" => first_words(&new.prompt),
-            title => title.to_string(),
-        };
-        let id = Uuid::new_v4();
-        let task = Task {
-            id,
-            project: new.project,
-            title,
-            next_message: Some(new.prompt.clone()),
-            prompt: new.prompt,
-            kind: new.kind,
-            allowed_model: new.model.clone().filter(|_| new.model_allowed),
-            model: new.model,
-            start_after: new.start_after,
-            request: new.request,
-            state: State::Waiting,
-            created: now,
-            changed: now,
-            run: 0,
-            update_first: false,
-            chat: None,
-            worktree: None,
-            files: Vec::new(),
-            summary: None,
-            tests: None,
-            reported: false,
-        };
+        let task = Task::new(id, new, now)?;
         self.store.save(&task)?;
         self.tasks.insert(id, task);
         Ok(id)
@@ -255,7 +271,7 @@ impl Queue {
         match self.chosen_model(task) {
             Some(model) if !model.is_local() => None,
             Some(_) if self.local_model_works => {
-                (self.used_slots() >= self.settings.local_slots).then_some(WaitingFor::Slot)
+                (self.used_slots() + self.used_elsewhere >= self.settings.local_slots).then_some(WaitingFor::Slot)
             }
             _ => Some(WaitingFor::LocalModel),
         }
@@ -455,6 +471,12 @@ impl Queue {
         Ok(self.task(id)?.run)
     }
 
+    /// The files that a stopped task already changed.
+    pub fn set_files(&mut self, id: TaskId, files: Vec<ChangedFile>) -> Result<()> {
+        let changed = self.task(id)?.changed;
+        self.change(id, changed, |task| task.files = files)
+    }
+
     pub fn stopped(
         &mut self,
         id: TaskId,
@@ -647,23 +669,4 @@ fn has_result(task: &Task) -> bool {
             | State::Done(_)
             | State::NeedsInput(Problem::Failed(_) | Problem::Stopped { .. } | Problem::SignIn(_))
     )
-}
-
-fn first_words(prompt: &str) -> String {
-    const LENGTH: usize = 48;
-    let line = prompt.trim().lines().next().unwrap_or_default();
-    if line.chars().count() <= LENGTH {
-        return line.trim_end_matches('.').to_string();
-    }
-    let mut title = String::new();
-    for word in line.split_whitespace() {
-        if !title.is_empty() && title.chars().count() + word.chars().count() >= LENGTH {
-            break;
-        }
-        if !title.is_empty() {
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    title.chars().take(LENGTH).collect()
 }

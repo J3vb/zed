@@ -39,6 +39,8 @@ impl Store {
                 for statement in [
                     "CREATE TABLE tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT",
                     "CREATE TABLE coordinators (project TEXT PRIMARY KEY, chat TEXT NOT NULL) STRICT",
+                    "CREATE TABLE projects (project TEXT PRIMARY KEY, folder TEXT NOT NULL) STRICT",
+                    "CREATE TABLE notes (name TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT",
                     "CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL) STRICT",
                     "CREATE TABLE usage (
                         at INTEGER NOT NULL, model TEXT NOT NULL,
@@ -104,6 +106,35 @@ impl Store {
             serde_json::to_string(chat)?,
         )
         )
+    }
+
+    pub fn projects(&self) -> Result<BTreeMap<String, String>> {
+        Ok(self
+            .database
+            .select::<(String, String)>("SELECT project, folder FROM projects")?()?
+        .into_iter()
+        .collect())
+    }
+
+    pub fn save_project(&self, project: &str, folder: &str) -> Result<()> {
+        self.database
+            .exec_bound("INSERT OR REPLACE INTO projects (project, folder) VALUES (?, ?)")?(
+            (
+            project, folder,
+        )
+        )
+    }
+
+    pub fn note(&self, name: &str) -> Result<Option<String>> {
+        self.database
+            .select_row_bound("SELECT data FROM notes WHERE name = ?")?(name)
+    }
+
+    pub fn save_note(&self, name: &str, data: &str) -> Result<()> {
+        self.database
+            .exec_bound("INSERT OR REPLACE INTO notes (name, data) VALUES (?, ?)")?((
+            name, data,
+        ))
     }
 
     pub fn add_usage(&self, model: &Model, tokens: &Tokens, now: i64) -> Result<()> {

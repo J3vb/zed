@@ -171,7 +171,14 @@ mod own_index {
             let index = Self(path);
             let current = git_folder.join("index");
             if current.exists() {
+                // Git compares this time with those of the files, and misses a
+                // quick change when the copy looks newer than the original.
+                let written = fs::metadata(&current)?.modified()?;
                 fs::copy(current, &index.0)?;
+                fs::File::options()
+                    .write(true)
+                    .open(&index.0)?
+                    .set_modified(written)?;
             }
             Ok(index)
         }

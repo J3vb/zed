@@ -1,3 +1,4 @@
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -201,6 +202,40 @@ pub struct Task {
 }
 
 impl Task {
+    pub fn new(id: TaskId, new: NewTask, now: i64) -> Result<Self> {
+        ensure!(
+            !new.prompt.trim().is_empty(),
+            "Say what should be done first"
+        );
+        let title = match new.title.trim() {
+            "" => first_words(&new.prompt),
+            title => title.to_string(),
+        };
+        Ok(Self {
+            id,
+            project: new.project,
+            title,
+            next_message: Some(new.prompt.clone()),
+            prompt: new.prompt,
+            kind: new.kind,
+            allowed_model: new.model.clone().filter(|_| new.model_allowed),
+            model: new.model,
+            start_after: new.start_after,
+            request: new.request,
+            state: State::Waiting,
+            created: now,
+            changed: now,
+            run: 0,
+            update_first: false,
+            chat: None,
+            worktree: None,
+            files: Vec::new(),
+            summary: None,
+            tests: None,
+            reported: false,
+        })
+    }
+
     pub fn group(&self) -> Group {
         self.state.group()
     }
@@ -212,4 +247,23 @@ impl Task {
     pub(crate) fn uses_slot(&self) -> bool {
         self.is_working() && self.model.as_ref().is_some_and(Model::is_local)
     }
+}
+
+fn first_words(prompt: &str) -> String {
+    const LENGTH: usize = 48;
+    let line = prompt.trim().lines().next().unwrap_or_default();
+    if line.chars().count() <= LENGTH {
+        return line.trim_end_matches('.').to_string();
+    }
+    let mut title = String::new();
+    for word in line.split_whitespace() {
+        if !title.is_empty() && title.chars().count() + word.chars().count() >= LENGTH {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    title.chars().take(LENGTH).collect()
 }
