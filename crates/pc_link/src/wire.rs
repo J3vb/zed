@@ -20,7 +20,7 @@ pub(crate) enum Header {
     Ping,
     /// The other PC removed this one.
     Removed,
-    /// The other PC takes over the role of this one, and this one its role.
+    /// The other PC wants to switch roles, or answers that it will.
     SwitchRoles,
     Request {
         id: u64,

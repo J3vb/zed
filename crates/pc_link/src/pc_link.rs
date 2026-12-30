@@ -238,7 +238,18 @@ struct Connected {
     pc: OtherPc,
     outgoing: mpsc::UnboundedSender<Frame>,
     waiting: HashMap<u64, oneshot::Sender<Result<Vec<u8>>>>,
+    switching: Option<Switching>,
     _task: Task<()>,
+}
+
+/// Switching roles ends the connection, so first both PCs have to know about it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switching {
+    /// This PC asked, and switches when the other one answers.
+    Asked,
+    /// The other PC asked. It ends the connection when it has the answer, and
+    /// then this one switches too.
+    Answered,
 }
 
 struct Config {
@@ -402,10 +413,17 @@ impl PcLink {
         let Some(role) = self.stored.role else {
             return;
         };
-        if self.status() == Status::Connected {
-            self.send(Header::SwitchRoles.into()).log_err();
+        if self.status() != Status::Connected {
+            self.set_role(role.other(), cx);
+            return;
         }
-        self.set_role(role.other(), cx);
+        self.problem = None;
+        if self.send(Header::SwitchRoles.into()).log_err().is_some()
+            && let Some(connected) = &mut self.connected
+        {
+            connected.switching = Some(Switching::Asked);
+        }
+        cx.notify();
     }
 
     /// Starts looking for the other PC now, instead of a little later.
@@ -672,6 +690,7 @@ impl PcLink {
             pc,
             outgoing,
             waiting: HashMap::default(),
+            switching: None,
             _task: task,
         });
         self.was_connected = true;
@@ -679,7 +698,22 @@ impl PcLink {
     }
 
     fn connection_ended(&mut self, cx: &mut Context<Self>) {
+        let switching = self
+            .connected
+            .as_ref()
+            .and_then(|connected| connected.switching);
         self.disconnected(cx);
+        match (switching, self.stored.role) {
+            (Some(Switching::Answered), Some(role)) => {
+                self.set_role(role.other(), cx);
+                return;
+            }
+            (Some(Switching::Asked), _) => {
+                self.problem =
+                    Some("The connection was lost before the PCs could switch. Try again.".into());
+            }
+            _ => {}
+        }
         if !self.is_server() {
             self.start_network(cx);
         }
@@ -772,8 +806,16 @@ impl PcLink {
                 self.forget(cx);
             }
             Header::SwitchRoles => {
-                if let Some(role) = self.stored.role {
-                    self.set_role(role.other(), cx);
+                let Some(connected) = &mut self.connected else {
+                    return;
+                };
+                if connected.switching == Some(Switching::Asked) {
+                    if let Some(role) = self.stored.role {
+                        self.set_role(role.other(), cx);
+                    }
+                } else {
+                    connected.switching = Some(Switching::Answered);
+                    self.send(Header::SwitchRoles.into()).log_err();
                 }
             }
             Header::Ping | Header::Unknown => {}

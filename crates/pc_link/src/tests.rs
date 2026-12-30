@@ -334,7 +334,12 @@ fn switching_roles_works_from_both_pcs(cx: &mut TestAppContext) {
         (&desktop, PcKind::Laptop),
         (&laptop, PcKind::Desktop),
     ] {
-        clicked.link.update(cx, |link, cx| link.switch_roles(cx));
+        clicked.link.update(cx, |link, cx| {
+            // The question has to arrive, also when there is a lot to send before it.
+            link.request("large", vec![0; 16 * 1024 * 1024], cx)
+                .detach();
+            link.switch_roles(cx);
+        });
         wait_until(cx, "both to have the other role", |cx| {
             [&laptop, &desktop].iter().all(|pc| {
                 pc.link
