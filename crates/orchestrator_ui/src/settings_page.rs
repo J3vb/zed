@@ -88,6 +88,9 @@ pub fn settings_page(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -
         )
         .children(where_tasks_run)
         .children(sections)
+        .child(note(
+            "What Tool Permissions always allows, tasks may do as well. Zed does not ask about that.",
+        ))
         .child(prices)
         .into_any_element()
 }

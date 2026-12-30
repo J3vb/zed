@@ -401,6 +401,7 @@ impl Repository {
         self.0.path().join("worktrees")
     }
 
+    #[allow(clippy::disallowed_methods, reason = "Tests can wait for Git")]
     fn git(&self, arguments: &[&str]) -> String {
         let output = Command::new("git")
             .current_dir(self.project())
