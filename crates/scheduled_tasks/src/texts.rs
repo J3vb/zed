@@ -6,7 +6,7 @@ use pc_link::PcKind;
 use crate::{
     git_changes::ProjectPlace,
     schedule::Repeat,
-    store::{NotIncluded, Run, RunState, Task},
+    store::{Changes, May, NotIncluded, Run, RunState, Task},
 };
 
 pub(crate) fn sentence(error: &anyhow::Error) -> String {
@@ -98,7 +98,42 @@ pub(crate) fn projects(task: &Task) -> String {
         .iter()
         .map(|project| project.name.as_str())
         .collect();
-    format!("Projects: {}. Read only.", names.join(", "))
+    let word = if names.len() == 1 {
+        "Project"
+    } else {
+        "Projects"
+    };
+    format!("{word}: {}. {}.", names.join(", "), may(task.may))
+}
+
+/// Such as "Changes files and runs commands".
+pub(crate) fn may(may: May) -> String {
+    let parts: Vec<&str> = [
+        (may.change_files, "changes files"),
+        (may.run_commands, "runs commands"),
+        (may.use_internet, "uses the internet"),
+    ]
+    .into_iter()
+    .filter_map(|(is_on, text)| is_on.then_some(text))
+    .collect();
+    let text = match parts.as_slice() {
+        [] => return "Read only".into(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn changes(changes: &Changes) -> String {
+    let word = if changes.files == 1 { "file" } else { "files" };
+    match &changes.tests {
+        Some(tests) => format!("{} {word} changed, {tests}", changes.files),
+        None => format!("{} {word} changed", changes.files),
+    }
 }
 
 /// More than one day, so it is worth to tell.
@@ -116,6 +151,7 @@ pub(crate) fn result(run: &Run) -> String {
             run.pc.lowercase()
         ),
         RunState::Done => "Done".into(),
+        RunState::Review(files) => changes(files),
         RunState::Stopped => "Stopped".into(),
         RunState::Failed(reason) => format!("Failed. {reason}"),
         RunState::Interrupted => "Zed was closed during this run.".into(),

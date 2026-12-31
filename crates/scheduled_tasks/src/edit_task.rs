@@ -19,7 +19,7 @@ use crate::{
     ScheduledTasks,
     models::{self, ModelChoice},
     schedule::{Repeat, WhenOff},
-    store::{Task, TaskProject},
+    store::{May, Task, TaskProject},
     texts,
 };
 use my_pcs_ui::{buttons, main_button, note, side_button};
@@ -74,6 +74,7 @@ fn new_task(runs_on: PcKind) -> Task {
         model_name: String::new(),
         when_off: WhenOff::RunOnce,
         get_commits: true,
+        may: May::default(),
         counts_from: now,
         changed_at: now,
         is_deleted: false,
@@ -237,6 +238,9 @@ impl EditTask {
         let before = self.task.projects.len();
         self.task.projects.retain(|chosen| !chosen.is_same(project));
         if self.task.projects.len() == before {
+            if self.task.may.needs_own_copy() {
+                self.task.projects.clear();
+            }
             self.task.projects.push(project.clone());
         }
         self.problem = None;
@@ -276,6 +280,74 @@ impl EditTask {
                 Checkbox::new(("task-project", index), ToggleState::from(is_chosen))
                     .label(project.name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&clicked, cx)))
+            }))
+            .into_any_element()
+    }
+
+    fn render_may(&self, cx: &Context<Self>) -> AnyElement {
+        let may = self.task.may;
+        let is_claude = self.task.model == models::CLAUDE;
+        let row = |id: &'static str,
+                   label: &'static str,
+                   explanation: &'static str,
+                   is_on: bool,
+                   change: fn(&mut May)| {
+            v_flex()
+                .child(
+                    Checkbox::new(id, ToggleState::from(is_on))
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            change(&mut this.task.may);
+                            if this.task.may.needs_own_copy() {
+                                this.task.projects.truncate(1);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(div().pl_6().child(note(explanation)))
+        };
+        let warning = if is_claude && may.run_commands {
+            Some(
+                "Commands of Claude can reach your whole PC. With Qwen or GPT they can only \
+                 write in the copy.",
+            )
+        } else if may.use_internet && may.needs_own_copy() {
+            Some(
+                "A web page can try to mislead the agent. Look at the changes well before you \
+                 approve them.",
+            )
+        } else {
+            None
+        };
+        v_flex()
+            .gap_2()
+            .child(note("It can always read files. Everything else is off until you turn it on."))
+            .child(row(
+                "may-change",
+                "Change files",
+                "In its own copy of the project. Nothing goes into your project until you approve it.",
+                may.change_files,
+                |may| may.change_files = !may.change_files,
+            ))
+            .child(row(
+                "may-run",
+                "Run commands",
+                "Such as the tests. It does not ask first, because nobody is there.",
+                may.run_commands,
+                |may| may.run_commands = !may.run_commands,
+            ))
+            .child(row(
+                "may-internet",
+                "Use the internet",
+                "Search and read pages.",
+                may.use_internet,
+                |may| may.use_internet = !may.use_internet,
+            ))
+            .children(warning.map(|text| {
+                Callout::new()
+                    .severity(Severity::Warning)
+                    .icon(IconName::Warning)
+                    .title(text)
             }))
             .into_any_element()
     }
@@ -381,6 +453,10 @@ impl EditTask {
             }
         } else {
             match models::subscription(&self.task.model) {
+                Some(name) if self.task.model == models::CLAUDE => format!(
+                    "Uses your {name} subscription. {name} must be signed in on the {}.",
+                    self.task.runs_on.lowercase()
+                ),
                 Some(name) => format!("Uses your {name} subscription."),
                 None => "Each run can cost money.".into(),
             }
@@ -484,7 +560,22 @@ impl Render for EditTask {
                 "What should the agent do?",
                 field(&self.prompt, cx),
             ))
-            .child(section("Projects", self.render_projects(cx)))
+            .child(section("What may it do?", self.render_may(cx)))
+            .child(section(
+                if self.task.may.needs_own_copy() {
+                    "Project"
+                } else {
+                    "Projects"
+                },
+                v_flex().gap_1p5().child(self.render_projects(cx)).when(
+                    self.task.may.needs_own_copy(),
+                    |this| {
+                        this.child(note(
+                            "A task that changes files or runs commands works in one project.",
+                        ))
+                    },
+                ),
+            ))
             .child(
                 h_flex()
                     .gap_8()
@@ -496,7 +587,7 @@ impl Render for EditTask {
                     )),
             )
             .children(runs_on)
-            .child(section("Model", self.render_model(cx)))
+            .child(section("Agent", self.render_model(cx)))
             .child(section(
                 "If that PC is off",
                 v_flex()
@@ -529,18 +620,6 @@ impl Render for EditTask {
                     ))
                     .child(note(commits_explanation)),
             ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Lock)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(note(
-                        "Read only. The agent cannot change files or run commands.",
-                    )),
-            )
             .children(self.problem.clone().map(|problem| {
                 Callout::new()
                     .severity(Severity::Warning)

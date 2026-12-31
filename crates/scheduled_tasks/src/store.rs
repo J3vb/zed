@@ -39,6 +39,28 @@ impl TaskProject {
     }
 }
 
+/// What the agent can do besides reading files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct May {
+    pub change_files: bool,
+    pub run_commands: bool,
+    pub use_internet: bool,
+}
+
+impl May {
+    /// Then it works in its own copy, and a copy is of one project.
+    pub fn needs_own_copy(&self) -> bool {
+        self.change_files || self.run_commands
+    }
+}
+
+/// What a run did to the files, for the person to review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    pub files: usize,
+    pub tests: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -53,6 +75,8 @@ pub struct Task {
     pub model_name: String,
     pub when_off: WhenOff,
     pub get_commits: bool,
+    #[serde(default)]
+    pub may: May,
     /// Times before this one do not count, such as from before the task was made.
     pub counts_from: DateTime<Utc>,
     pub changed_at: DateTime<Utc>,
@@ -65,6 +89,8 @@ pub enum RunState {
     /// The agent asks for something.
     NeedsInput,
     Done,
+    /// It changed files, and nobody approved or discarded them yet.
+    Review(Changes),
     Stopped,
     Failed(String),
     /// Zed was closed while it was working.

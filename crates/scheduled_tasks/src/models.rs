@@ -13,6 +13,9 @@ pub(crate) struct ModelChoice {
     pub name: SharedString,
 }
 
+/// Claude is an agent of its own, so it has no provider in front of its name.
+pub(crate) const CLAUDE: &str = "claude-acp";
+
 impl ModelChoice {
     fn new(model: &LanguageModel) -> Self {
         Self {
@@ -28,6 +31,9 @@ pub(crate) fn is_local(id: &str) -> bool {
 }
 
 pub(crate) fn subscription(id: &str) -> Option<&'static str> {
+    if id == CLAUDE {
+        return Some("Claude");
+    }
     let (provider, _) = id.split_once('/')?;
     my_pcs_ui::subscription_name(&LanguageModelProviderId::from(provider.to_string()))
 }
@@ -74,6 +80,10 @@ fn local_model(cx: &App) -> Option<ModelChoice> {
 pub(crate) fn choices(current: Option<ModelChoice>, cx: &App) -> Vec<ModelChoice> {
     let mut choices: Vec<ModelChoice> = local_model(cx).into_iter().collect();
     choices.extend(my_pcs_ui::other_model(cx).map(|other| ModelChoice::new(&other.model)));
+    choices.push(ModelChoice {
+        id: CLAUDE.into(),
+        name: "Claude".into(),
+    });
     if let Some(current) = current
         && !choices.iter().any(|choice| choice.id == current.id)
     {

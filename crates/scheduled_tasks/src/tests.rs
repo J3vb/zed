@@ -32,6 +32,7 @@ fn task(repeat: Repeat) -> Task {
         model_name: "Qwen4".into(),
         when_off: WhenOff::RunOnce,
         get_commits: true,
+        may: Default::default(),
         counts_from: december(1, 12, 0),
         changed_at: december(1, 12, 0),
         is_deleted: false,

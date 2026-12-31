@@ -230,6 +230,14 @@ impl ScheduledTasksPage {
         } else {
             match last.map(|run| &run.state) {
                 None => (TaskGroup::Waiting, next, Color::Muted),
+                Some(RunState::Review(changes)) => (
+                    TaskGroup::ReadyForReview,
+                    format!(
+                        "{}. The next run waits for your review.",
+                        texts::changes(changes)
+                    ),
+                    Color::Accent,
+                ),
                 Some(RunState::Done) => (TaskGroup::Done, next, Color::Muted),
                 Some(_) => (
                     TaskGroup::NeedsYourInput,
@@ -270,14 +278,20 @@ impl ScheduledTasksPage {
             );
         } else {
             if let Some(run) = last {
-                let label = if run.state == RunState::Done {
-                    "Open last summary"
-                } else {
-                    "Open chat"
+                let label = match run.state {
+                    RunState::Done if task.may.needs_own_copy() => "Open last chat",
+                    RunState::Done => "Open last summary",
+                    _ => "Open chat",
                 };
+                if matches!(run.state, RunState::Review(_)) {
+                    actions.push(main_button(("review", index), "Review changes"));
+                }
                 actions.extend(self.chat_button(("open-chat", index), label, run, cx));
             }
-            if missed.is_none() && !tasks.is_wanted(&task.id) {
+            if missed.is_none()
+                && !tasks.is_wanted(&task.id)
+                && !last.is_some_and(|run| matches!(run.state, RunState::Review(_)))
+            {
                 actions.push(run_now);
             }
             actions.push(edit);
