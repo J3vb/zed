@@ -12,6 +12,9 @@ use crate::task::{TaskId, Worktree};
 
 /// More lines than this are not useful to read, and slow to show.
 const MAX_CHANGES: usize = 2 * 1024 * 1024;
+/// The last line of [`changes`] when they did not all fit. Lines of a file never
+/// start like this.
+pub const NOT_ALL_CHANGES: &str = "\\ Not all changes";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
@@ -259,6 +262,8 @@ pub async fn changes(worktree: &Worktree) -> Result<String> {
     let mut text = output.text;
     if text.len() > MAX_CHANGES {
         text.truncate(text.floor_char_boundary(MAX_CHANGES));
+        text.truncate(text.rfind('\n').map_or(0, |end| end + 1));
+        text.push_str(NOT_ALL_CHANGES);
     }
     Ok(text)
 }

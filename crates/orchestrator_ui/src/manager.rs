@@ -700,14 +700,16 @@ impl Orchestrator {
                 Err(error) => Err(error),
             },
             Act::FixConflicts => self.queue.fix_conflicts(id, now()),
-            Act::Answer(answer) => {
+            Act::Answer(answer, question) => {
                 let thread = self
                     .running
                     .get(&id)
                     .map(|running| running.chat.read(cx).thread().clone());
                 match thread {
-                    Some(thread) if chat::answer(&thread, answer, cx) => Ok(()),
-                    _ => Err(anyhow!("This question was already answered")),
+                    Some(thread) if chat::answer(&thread, answer, &question, cx) => Ok(()),
+                    _ => Err(anyhow!(
+                        "This question is not open anymore, so nothing was answered"
+                    )),
                 }
             }
         };

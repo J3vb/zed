@@ -1,5 +1,7 @@
 //! Reads the changes of a task, which can come from the other PC as text.
 
+use orchestrator::worktree::NOT_ALL_CHANGES;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineKind {
     /// The path of a file, above its lines.
@@ -34,6 +36,8 @@ pub(crate) struct File {
 pub(crate) struct Changes {
     pub files: Vec<File>,
     pub lines: Vec<Line>,
+    /// There are more changes than these.
+    pub is_cut_off: bool,
 }
 
 fn line(kind: LineKind, old: Option<u32>, new: Option<u32>, text: &str) -> Line {
@@ -67,6 +71,17 @@ impl Changes {
         let mut new = 0;
         let mut in_hunk = false;
         for raw in text.split('\n') {
+            if raw == NOT_ALL_CHANGES {
+                changes.is_cut_off = true;
+                changes.lines.push(line(LineKind::Gap, None, None, ""));
+                changes.lines.push(line(
+                    LineKind::Remark,
+                    None,
+                    None,
+                    "This task changed more than Zed can show. Look at the rest in its worktree",
+                ));
+                continue;
+            }
             if let Some(names) = raw.strip_prefix("diff --git ") {
                 in_hunk = false;
                 // Both names are the same, because renames are off.
@@ -189,6 +204,14 @@ Binary files /dev/null and b/cover.png differ
                 (LineKind::Remark, None, None, "Not a text file"),
             ]
         );
+        assert!(!changes.is_cut_off);
         assert_eq!(Changes::read(""), Changes::default());
+
+        let changes = Changes::read(&format!("{TEXT}{NOT_ALL_CHANGES}"));
+        assert!(changes.is_cut_off);
+        assert_eq!(
+            changes.lines.last().map(|line| line.kind),
+            Some(LineKind::Remark)
+        );
     }
 }
