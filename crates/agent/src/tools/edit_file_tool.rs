@@ -1631,10 +1631,11 @@ mod tests {
     async fn test_a_scheduled_task_only_edits_its_own_copy(cx: &mut TestAppContext) {
         let (edit_tool, project, _action_log, fs, _thread) =
             setup_test(cx, json!({ "main.rs": "" })).await;
-        fs.insert_tree("/library", json!({ "lib.rs": "" })).await;
+        fs.insert_tree(path!("/library"), json!({ "lib.rs": "" }))
+            .await;
         project
             .update(cx, |project, cx| {
-                project.find_or_create_worktree("/library", false, cx)
+                project.find_or_create_worktree(path!("/library"), false, cx)
             })
             .await
             .unwrap();
@@ -1645,7 +1646,7 @@ mod tests {
                 change_files: true,
                 ..Default::default()
             },
-            Some("/root".into()),
+            Some(path!("/root").into()),
         );
         let (stream_tx, _stream_rx) = ToolCallEventStream::test_with_grants(std::rc::Rc::new(
             std::cell::RefCell::new(grants),
@@ -1653,9 +1654,9 @@ mod tests {
         for (file, is_allowed) in [
             ("root/main.rs", true),
             ("root/new.rs", true),
-            ("/library/lib.rs", false),
-            ("/library/new.rs", false),
-            ("/etc/hosts", false),
+            (path!("/library/lib.rs"), false),
+            (path!("/library/new.rs"), false),
+            (path!("/etc/hosts"), false),
             ("root/.claude/settings.json", false),
         ] {
             let result = cx

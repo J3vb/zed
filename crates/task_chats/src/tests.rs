@@ -264,3 +264,21 @@ async fn test_only_agents_that_can_be_limited_work_alone(cx: &mut TestAppContext
     let error = result.err().expect("it does not start").to_string();
     assert!(error.contains("cannot limit"), "{error}");
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_the_folder_as_the_project_has_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let place = tempfile::tempdir().expect("a folder");
+    let folder = place.path().join("copy");
+    let link = place.path().join("link");
+    std::fs::create_dir(&folder).expect("a folder");
+    std::os::unix::fs::symlink(&folder, &link).expect("a link");
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(&folder, json!({})).await;
+    let project = Project::test(fs, [folder.as_path()], cx).await;
+    project.read_with(cx, |project, cx| {
+        assert_eq!(folder_as_opened(&link, project, cx), folder);
+        assert_eq!(folder_as_opened(place.path(), project, cx), place.path());
+    });
+}

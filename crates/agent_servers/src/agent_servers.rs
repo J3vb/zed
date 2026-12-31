@@ -47,16 +47,26 @@ pub fn limit_sessions(
     limits: Option<acp_v2::Meta>,
     cx: &mut App,
 ) -> Option<acp_v2::Meta> {
+    let folder = real_folder(folder);
     let all = &mut cx.default_global::<SessionLimits>().0;
     match limits {
-        Some(limits) => all.insert(folder.to_path_buf(), limits),
-        None => all.remove(folder),
+        Some(limits) => all.insert(folder, limits),
+        None => all.remove(&folder),
     }
 }
 
+/// Zed can open a folder under another path than was asked, and then the limits must
+/// still count.
+fn real_folder(folder: &Path) -> PathBuf {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf())
+}
+
 pub(crate) fn session_limits(work_dirs: &PathList, cx: &App) -> Option<acp_v2::Meta> {
+    let limits = &cx.try_global::<SessionLimits>()?.0;
     let folder = work_dirs.ordered_paths().next()?;
-    cx.try_global::<SessionLimits>()?.0.get(folder).cloned()
+    limits.get(&real_folder(folder)).cloned()
 }
 
 pub struct AgentServerDelegate {
@@ -164,4 +174,24 @@ pub fn load_proxy_env(cx: &mut App) -> HashMap<String, String> {
     }
 
     env
+}
+
+#[cfg(all(test, unix))]
+mod limit_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn test_limits_count_for_every_path_of_a_folder(cx: &mut App) {
+        let place = tempfile::tempdir().unwrap();
+        let (folder, link) = (place.path().join("copy"), place.path().join("link"));
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        limit_sessions(&link, Some(acp_v2::Meta::new()), cx);
+        for path in [&folder, &link] {
+            assert!(session_limits(&PathList::new(&[path]), cx).is_some());
+        }
+        assert!(session_limits(&PathList::new(&[place.path()]), cx).is_none());
+        limit_sessions(&folder, None, cx);
+        assert!(session_limits(&PathList::new(&[&link]), cx).is_none());
+    }
 }

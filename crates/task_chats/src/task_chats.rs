@@ -25,7 +25,7 @@ use agent_ui::{
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, Task};
 use language_model::{LanguageModel, LanguageModelRegistry, SelectedModel};
-use project::{AgentId, trusted_worktrees::TrustedWorktrees};
+use project::{AgentId, Project, trusted_worktrees::TrustedWorktrees};
 use settings::Settings as _;
 use ui::{ActiveTheme as _, Color, SharedString};
 use util::path_list::PathList;
@@ -152,7 +152,7 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     let agent = Agent::from(new.agent.clone());
     let is_native = agent == Agent::NativeAgent;
     let folder = new.folders.ordered_paths().next().cloned();
-    let limits = match new.may {
+    let mut limits = match new.may {
         Some(may) => Some(Limits {
             may,
             folder: folder.context("this chat has no folder")?,
@@ -207,6 +207,11 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
             cx.update(|cx| limit_sessions(&limits.folder, before, cx));
         }
         let thread = thread?;
+        if let Some(limits) = &mut limits {
+            limits.folder = cx.update(|cx| {
+                folder_as_opened(&limits.folder, thread.read(cx).project().read(cx), cx)
+            });
+        }
         cx.update(|cx| {
             let worktrees = thread.read(cx).project().read(cx).worktree_store();
             ensure!(
@@ -277,6 +282,18 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     Ok(chat)
 }
 
+/// Zed follows links when it opens a folder, so the project can have another path.
+fn folder_as_opened(folder: &Path, project: &Project, cx: &App) -> PathBuf {
+    let Ok(real_folder) = folder.canonicalize() else {
+        return folder.to_path_buf();
+    };
+    project
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path())
+        .find(|path| path.canonicalize().is_ok_and(|path| path == real_folder))
+        .map_or_else(|| folder.to_path_buf(), |path| path.to_path_buf())
+}
+
 /// The mode in which Claude asks before it does something. Zed answers that.
 const ASK_FIRST: &str = "default";
 
@@ -334,13 +351,16 @@ pub async fn limit(
     folder: PathBuf,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    let (agent, view, thread) = chat.read_with(cx, |chat, _| {
+        (chat.agent.clone(), chat.view.clone(), chat.thread.clone())
+    });
+    let folder = thread.read_with(cx, |thread, cx| {
+        folder_as_opened(&folder, thread.project().read(cx), cx)
+    });
     let limits = Limits {
         may,
         folder: folder.clone(),
     };
-    let (agent, view, thread) = chat.read_with(cx, |chat, _| {
-        (chat.agent.clone(), chat.view.clone(), chat.thread.clone())
-    });
     ensure_can_limit(&agent, &limits, cx).await?;
     let native = view.read_with(cx, |view, cx| view.as_native_thread(cx));
     match native {
