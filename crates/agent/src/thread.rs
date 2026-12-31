@@ -6257,18 +6257,41 @@ impl ToolCallEventStream {
         self.sandbox_grants.borrow().may()
     }
 
-    /// Settings of Git can run commands, so they are never a normal file of the
-    /// project.
-    pub(crate) fn ensure_no_git_files(&self, paths: &[&str]) -> Result<()> {
-        let is_of_git = paths.iter().any(|path| {
-            Path::new(path)
-                .components()
-                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-        });
-        if is_of_git {
-            self.ensure_unlimited()
-        } else {
+    /// The only folder that a scheduled task can change. The project can have more
+    /// folders than that, because Zed adds hidden ones for files outside of it.
+    pub(crate) fn own_copy(&self) -> Option<PathBuf> {
+        self.sandbox_grants.borrow().own_copy().cloned()
+    }
+
+    /// In a scheduled task, an error for each path that is not a normal file of its
+    /// own copy.
+    pub(crate) fn ensure_own_copy(
+        &self,
+        paths: &[&Path],
+        project: &Project,
+        cx: &App,
+    ) -> Result<()> {
+        if self.may().is_none() {
+            return Ok(());
+        }
+        let own_copy = self.own_copy();
+        let is_own_file = |path: &Path| {
+            // Settings of these can run commands.
+            let is_of_settings = path.components().any(|part| {
+                [".git", ".zed", ".claude"]
+                    .iter()
+                    .any(|folder| part.as_os_str().eq_ignore_ascii_case(folder))
+            });
+            let folder = project
+                .find_project_path(path, cx)
+                .and_then(|path| project.worktree_for_id(path.worktree_id, cx))
+                .map(|worktree| worktree.read(cx).abs_path());
+            !is_of_settings && folder.is_some() && folder.as_deref() == own_copy.as_deref()
+        };
+        if paths.iter().all(|path| is_own_file(path)) {
             Ok(())
+        } else {
+            self.ensure_unlimited()
         }
     }
 

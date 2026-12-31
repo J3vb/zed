@@ -1628,6 +1628,44 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_scheduled_task_only_edits_its_own_copy(cx: &mut TestAppContext) {
+        let (edit_tool, project, _action_log, fs, _thread) =
+            setup_test(cx, json!({ "main.rs": "" })).await;
+        fs.insert_tree("/library", json!({ "lib.rs": "" })).await;
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/library", false, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let grants = crate::sandboxing::ThreadSandboxGrants::limited(
+            agent_settings::May {
+                change_files: true,
+                ..Default::default()
+            },
+            Some("/root".into()),
+        );
+        let (stream_tx, _stream_rx) = ToolCallEventStream::test_with_grants(std::rc::Rc::new(
+            std::cell::RefCell::new(grants),
+        ));
+        for (file, is_allowed) in [
+            ("root/main.rs", true),
+            ("root/new.rs", true),
+            ("/library/lib.rs", false),
+            ("/library/new.rs", false),
+            ("/etc/hosts", false),
+            ("root/.claude/settings.json", false),
+        ] {
+            let result = cx
+                .update(|cx| edit_tool.authorize(&PathBuf::from(file), &stream_tx, cx))
+                .await;
+            assert_eq!(result.is_ok(), is_allowed, "{file}: {result:?}");
+        }
+    }
+
+    #[gpui::test]
     async fn test_streaming_authorize_always_confirm_in_project(cx: &mut TestAppContext) {
         let (edit_tool, _project, _action_log, _fs, _thread) = setup_test(
             cx,

@@ -428,6 +428,10 @@ impl ThreadSandboxGrants {
         self.may
     }
 
+    pub fn own_copy(&self) -> Option<&PathBuf> {
+        self.own_copy.as_ref()
+    }
+
     /// The same chat goes on in the project itself once its work is approved.
     pub fn may_in(&self, project: &Project, cx: &App) -> Option<May> {
         let may = self.may?;

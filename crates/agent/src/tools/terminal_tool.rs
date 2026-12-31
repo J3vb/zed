@@ -613,7 +613,11 @@ async fn run_terminal_tool(
             }
             let (writable_paths, protected_paths) = cx.update(|cx| {
                 (
-                    sandbox_worktree_writable_paths(project.read(cx), cx),
+                    if event_stream.may().is_some() {
+                        event_stream.own_copy().into_iter().collect()
+                    } else {
+                        sandbox_worktree_writable_paths(project.read(cx), cx)
+                    },
                     sandbox_protected_paths(project.read(cx), cx),
                 )
             });

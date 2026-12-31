@@ -64,6 +64,23 @@ pub async fn canonicalize_worktree_roots<C: gpui::AppContext>(
     canonical_roots
 }
 
+/// The folders in which the agent can change files. A scheduled task has only its own
+/// copy, so a link from there to another folder of the project is an escape too.
+pub async fn writable_roots<C: gpui::AppContext>(
+    project: &Entity<Project>,
+    event_stream: &ToolCallEventStream,
+    fs: &Arc<dyn Fs>,
+    cx: &C,
+) -> Vec<PathBuf> {
+    if event_stream.may().is_none() {
+        return canonicalize_worktree_roots(project, fs, cx).await;
+    }
+    let Some(own_copy) = event_stream.own_copy() else {
+        return Vec::new();
+    };
+    vec![fs.canonicalize(&own_copy).await.unwrap_or(own_copy)]
+}
+
 fn is_within_any_worktree(canonical_path: &Path, canonical_worktree_roots: &[PathBuf]) -> bool {
     canonical_worktree_roots
         .iter()
@@ -421,9 +438,6 @@ pub fn authorize_file_edit(
     cx: &mut App,
 ) -> Task<Result<()>> {
     let path_str = path.to_string_lossy();
-    if let Err(error) = event_stream.ensure_no_git_files(&[&path_str]) {
-        return Task::ready(Err(error));
-    }
 
     let settings = agent_settings::AgentSettings::get_global(cx);
     let decision = decide_permission_for_path(tool_name, &path_str, settings);
@@ -459,7 +473,16 @@ pub fn authorize_file_edit(
             (project, fs)
         })?;
 
-        let canonical_roots = canonicalize_worktree_roots(&project_entity, &fs, cx).await;
+        project_entity.read_with(cx, |project, cx| {
+            // A new file is found by its folder.
+            let folder = path_owned
+                .parent()
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .unwrap_or(&path_owned);
+            event_stream.ensure_own_copy(&[&path_owned, folder], project, cx)
+        })?;
+
+        let canonical_roots = writable_roots(&project_entity, &event_stream, &fs, cx).await;
 
         let resolved = project_entity.read_with(cx, |project, cx| {
             resolve_project_path(project, &path_owned, &canonical_roots, cx)

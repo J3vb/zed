@@ -258,10 +258,10 @@ pub(crate) fn is_allowed_unattended(tool_name: &str, may: agent_settings::May) -
         | DeletePathTool::NAME
         | EditFileTool::NAME
         | MovePathTool::NAME
-        | RenameTool::NAME
         | WriteFileTool::NAME => may.change_files,
         TerminalTool::NAME => may.run_commands,
         FetchTool::NAME | WebSearchTool::NAME => may.use_internet,
+        // Among others `RenameTool`: a language server decides which files that changes.
         _ => false,
     }
 }
