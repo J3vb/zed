@@ -22,7 +22,7 @@ Turn these on per task, under **What may it do?**:
 
 With files or commands on, the task has one project with one folder. Each run then works in its own copy of that project and becomes a task of the [Coordinator](./orchestrator.md). The run ends in **Ready for review**, with the same buttons: approve, ask for changes, or discard. Nothing gets into your project without your click. The next run waits until you did that, so changes never pile up.
 
-Nobody is there during a run, so the agent never asks. What is off is refused, and the agent goes on without it. Settings of Git, Zed and Claude (`.git`, `.zed`, `.claude`) are never changed, because they can start programs.
+Nobody is there during a run, so the agent never asks. What is off is refused, and the agent goes on without it. The edit tools cannot change settings of Git and Zed (`.git`, `.zed`), and those of Claude not `.claude` either, because such settings can start programs. A command can still change some of them in the copy, so look at that in the review.
 
 The agent is a model of the Zed Agent or Claude. Zed cannot limit other agents, so they are not in the list.
 
