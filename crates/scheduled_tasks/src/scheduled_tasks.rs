@@ -505,7 +505,10 @@ impl ScheduledTasks {
             .into_iter()
             .filter_map(|task| {
                 let due = due(task, &self.store.runs, now, &Local)?;
-                if now - due.at < BEFORE_MISSED || self.is_wanted(&task.id) {
+                if now - due.at < BEFORE_MISSED
+                    || self.is_wanted(&task.id)
+                    || self.waits_for_person(&task.id)
+                {
                     return None;
                 }
                 let pc = self.pc_of(task, cx);
@@ -663,6 +666,14 @@ impl ScheduledTasks {
                 continue;
             };
             if self.waits_for_person(&task.id) {
+                // Then it is not late because a PC was off.
+                if let Some(due) = self
+                    .wanted
+                    .get_mut(index)
+                    .and_then(|wanted| wanted.due.as_mut())
+                {
+                    due.is_late = false;
+                }
                 index += 1;
                 continue;
             }
