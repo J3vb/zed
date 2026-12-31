@@ -42,7 +42,7 @@ use crate::{
 };
 
 pub use crate::{
-    chat_notes::{thread_icon, thread_line},
+    chat_notes::{open_chat, thread_icon, thread_line},
     page::ScheduledTasksPage,
     schedule::{Repeat, WhenOff},
     store::{NotIncluded, Run, RunState, Task, TaskProject},

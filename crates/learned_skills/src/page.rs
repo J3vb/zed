@@ -1,29 +1,58 @@
 //! The page "Skills" in the left menu.
 
+use std::path::PathBuf;
+
+use chrono::{TimeDelta, Utc};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Render, Subscription,
-    Window, prelude::*,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Render,
+    Subscription, Task, Window, prelude::*,
 };
 use my_pcs_ui::{buttons, card, main_button, note, side_button};
 use ui::{ContextMenu, DropdownMenu, DropdownStyle, Switch, ToggleState, prelude::*};
 use workspace::Workspace;
 
-use crate::store::{
-    Line, LineKind, Permission, Skill, SkillSettings, Skills, Version, Waiting, WaitingReason,
+use crate::{
+    edit_skill::{EditEvent, EditSkill},
+    learn::{risky_steps, without_lines},
+    models,
+    skills::{OwnSkill, Skills},
+    store::{
+        Cause, ChatLink, Content, Line, LineKind, Permission, Skill, SkillSettings, Target,
+        Waiting, WaitingReason, changed_lines, own_key, plain_lines,
+    },
+    texts::{ago, sentence, times_used},
 };
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum View {
     All,
+    /// By id.
     Skill(String),
-    Waiting(usize),
+    /// A file of the person or of a project.
+    Own(PathBuf),
+    /// By id.
+    Waiting(String),
     Settings,
+}
+
+/// What the form is for.
+#[derive(Clone)]
+enum Editing {
+    Skill(String),
+    Own { path: PathBuf, before: String },
+    Waiting(String),
 }
 
 pub struct SkillsPage {
     focus_handle: FocusHandle,
     skills: Entity<Skills>,
     view: View,
+    form: Option<(Editing, Entity<EditSkill>, Subscription)>,
+    /// The steps of the file that is shown.
+    own_steps: Option<(PathBuf, String)>,
+    is_deleting: bool,
+    problem: Option<String>,
+    reading: Task<()>,
     _subscription: Subscription,
 }
 
@@ -110,19 +139,62 @@ fn group(title: &'static str, color: Color, rows: Vec<AnyElement>, cx: &App) -> 
 }
 
 fn made_for(skill: &Skill) -> String {
-    let place = skill.project.as_deref().unwrap_or("all projects");
-    if skill.is_made_by_zed {
-        format!("Made by Zed for {place}")
-    } else {
-        format!("Written by you, for {place}")
+    match &skill.project {
+        Some(project) => format!("Made by Zed for {}", project.name),
+        None => "Made by Zed for all projects".into(),
     }
 }
 
-fn times_used(times: usize) -> String {
-    match times {
-        0 => "Not used yet".into(),
-        1 => "Used once".into(),
-        times => format!("Used {times} times"),
+fn last_change(skill: &Skill) -> (String, bool) {
+    let now = Utc::now();
+    let Some(version) = skill.version() else {
+        return (String::new(), false);
+    };
+    let is_new = now - version.made_at < TimeDelta::days(1);
+    let ago = ago(version.made_at, now);
+    match version.cause {
+        Cause::First => (format!("Made {ago}"), is_new),
+        Cause::EditedByPerson => ("Changed by you".into(), false),
+        Cause::Correction | Cause::FailedStep => (format!("Improved {ago}"), is_new),
+    }
+}
+
+struct Row {
+    id: String,
+    name: String,
+    description: String,
+    project: String,
+    times_used: u32,
+    last_change: String,
+    is_just_changed: bool,
+    is_on: bool,
+    view: View,
+}
+
+fn part(label: &'static str, content: AnyElement) -> Div {
+    v_flex().gap_1().child(note(label)).child(content)
+}
+
+/// In the list, and on the button next to it.
+pub(crate) fn waiting_line(waiting: &Waiting) -> (&'static str, &'static str) {
+    let is_new = matches!(waiting.target, Target::New { .. });
+    match (waiting.reason, is_new) {
+        (WaitingReason::TextFromOthers, true) => (
+            "New skill from a chat that read text from others",
+            "Read it first",
+        ),
+        (WaitingReason::TextFromOthers, false) => (
+            "A change from a chat that read text from others",
+            "Read it first",
+        ),
+        (_, true) => ("Zed wants to save a new skill", "Look at it"),
+        (WaitingReason::ChangeToOwnSkill, false) => (
+            "Zed wants to change a skill that you wrote",
+            "Look at the change",
+        ),
+        (WaitingReason::AskFirst, false) => {
+            ("Zed wants to change this skill", "Look at the change")
+        }
     }
 }
 
@@ -146,18 +218,147 @@ impl SkillsPage {
         let Some(skills) = crate::skills(cx) else {
             return;
         };
-        let page = cx.new(|cx| Self {
-            focus_handle: cx.focus_handle(),
-            _subscription: cx.observe(&skills, |_, _, cx| cx.notify()),
-            skills,
-            view,
+        let page = cx.new(|cx| {
+            let mut page = Self {
+                focus_handle: cx.focus_handle(),
+                _subscription: cx.observe(&skills, |_, _, cx| cx.notify()),
+                skills,
+                view: View::All,
+                form: None,
+                own_steps: None,
+                is_deleting: false,
+                problem: None,
+                reading: Task::ready(()),
+            };
+            page.show(view, cx);
+            page
         });
         workspace.show_page(page, window, cx);
     }
 
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.skills.update(cx, |skills, _| skills.problem = None);
+        self.form = None;
+        self.is_deleting = false;
+        self.problem = None;
+        if let View::Own(path) = &view {
+            self.read_steps(path.clone(), cx);
+        }
         self.view = view;
         cx.notify();
+    }
+
+    fn read_steps(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.own_steps = None;
+        let steps = self.skills.read(cx).own_steps(path.clone(), cx);
+        self.reading = cx.spawn(async move |this, cx| {
+            let steps = steps.await;
+            this.update(cx, |this, cx| {
+                match steps {
+                    Ok(steps) => this.own_steps = Some((path, steps)),
+                    Err(error) => this.problem = Some(sentence(&error)),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn edit(
+        &mut self,
+        editing: Editing,
+        name: String,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_only_steps = match &editing {
+            Editing::Skill(_) => false,
+            Editing::Own { .. } => true,
+            Editing::Waiting(id) => self
+                .skills
+                .read(cx)
+                .store()
+                .waiting
+                .get(id)
+                .is_some_and(|waiting| matches!(waiting.target, Target::Own { .. })),
+        };
+        let form = cx.new(|cx| EditSkill::new(name, content, has_only_steps, window, cx));
+        let subscription = cx.subscribe_in(&form, window, |this, _, event, window, cx| {
+            if let EditEvent::Save(content) = event {
+                this.save_edit(content.clone(), cx);
+            }
+            this.form = None;
+            this.focus_handle.focus(window, cx);
+            cx.notify();
+        });
+        self.form = Some((editing, form, subscription));
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, content: Content, cx: &mut Context<Self>) {
+        let Some((editing, _, _)) = &self.form else {
+            return;
+        };
+        match editing.clone() {
+            Editing::Skill(id) => self
+                .skills
+                .update(cx, |skills, cx| skills.edit(&id, content, cx)),
+            Editing::Own { path, before } => {
+                self.own_steps = Some((path.clone(), content.steps.clone()));
+                self.skills.update(cx, |skills, cx| {
+                    skills.edit_own(&path, before, content.steps, cx)
+                });
+            }
+            Editing::Waiting(id) => {
+                self.skills
+                    .update(cx, |skills, cx| skills.accept(&id, content, cx));
+                self.view = View::All;
+            }
+        }
+    }
+
+    fn open_chat(&mut self, chat: ChatLink, window: &mut Window, cx: &mut Context<Self>) {
+        self.problem = None;
+        let opening = scheduled_tasks::open_chat(chat.session, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = opening.await {
+                this.update(cx, |this, cx| {
+                    this.problem = Some(sentence(&error));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Only after a second click.
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        if !self.is_deleting {
+            self.is_deleting = true;
+            cx.notify();
+            return;
+        }
+        match self.view.clone() {
+            View::Skill(id) => self.skills.update(cx, |skills, cx| skills.delete(&id, cx)),
+            View::Own(path) => self
+                .skills
+                .update(cx, |skills, cx| skills.delete_own(&path, cx)),
+            View::All | View::Waiting(_) | View::Settings => {}
+        }
+        self.show(View::All, cx);
+    }
+
+    fn delete_button(&self, cx: &Context<Self>) -> Button {
+        let label = if self.is_deleting {
+            "Click again to delete"
+        } else {
+            "Delete"
+        };
+        side_button("delete-skill", label)
+            .color(Color::Error)
+            .on_click(cx.listener(|this, _, _, cx| this.delete(cx)))
     }
 
     fn back(&self, cx: &Context<Self>) -> AnyElement {
@@ -175,68 +376,50 @@ impl SkillsPage {
             .into_any_element()
     }
 
-    fn set_on(&mut self, name: &str, is_on: bool, cx: &mut Context<Self>) {
-        self.skills.update(cx, |skills, cx| {
-            if let Some(skill) = skills.skills.iter_mut().find(|skill| skill.name == name) {
-                skill.is_on = is_on;
-            }
-            cx.notify();
+    fn set_on(&mut self, view: &View, is_on: bool, cx: &mut Context<Self>) {
+        self.skills.update(cx, |skills, cx| match view {
+            View::Skill(id) => skills.set_on(id, is_on, cx),
+            View::Own(path) => skills.set_own_on(path, is_on, cx),
+            View::All | View::Waiting(_) | View::Settings => {}
         });
     }
 
-    fn finish_waiting(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.skills.update(cx, |skills, cx| {
-            if index < skills.waiting.len() {
-                skills.waiting.remove(index);
-            }
-            cx.notify();
-        });
-        self.show(View::All, cx);
-    }
-
-    fn render_skill_row(&self, skill: &Skill, cx: &Context<Self>) -> AnyElement {
-        let name = skill.name.clone();
+    fn render_skill_row(&self, row: Row, cx: &Context<Self>) -> AnyElement {
         let column = |width: f32, text: String, color: Color| {
             div()
                 .w(rems(width))
                 .flex_none()
                 .child(Label::new(text).color(color).truncate())
         };
+        let view = row.view.clone();
         h_flex()
-            .id(SharedString::from(format!("skill-{name}")))
+            .id(SharedString::from(format!("skill-{}", row.id)))
             .px_4()
             .py_2p5()
             .gap_4()
             .cursor_pointer()
             .hover(|this| this.bg(cx.theme().colors().element_hover))
             .on_click(cx.listener({
-                let name = name.clone();
-                move |this, _, _, cx| this.show(View::Skill(name.clone()), cx)
+                let view = view.clone();
+                move |this, _, _, cx| this.show(view.clone(), cx)
             }))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(name.clone()).weight(FontWeight::SEMIBOLD))
-                    .child(note(skill.description.clone()).truncate()),
+                    .child(Label::new(row.name.clone()).weight(FontWeight::SEMIBOLD))
+                    .child(note(row.description).truncate()),
             )
-            .child(column(
-                7.5,
-                skill
-                    .project
-                    .clone()
-                    .unwrap_or_else(|| "All projects".into()),
-                Color::Muted,
-            ))
-            .child(column(7., times_used(skill.times_used), Color::Muted))
+            .child(column(7.5, row.project, Color::Muted))
+            .child(column(7., times_used(row.times_used), Color::Muted))
             .child(column(
                 9.,
-                if skill.is_on {
-                    skill.last_change.clone()
+                if row.is_on {
+                    row.last_change
                 } else {
                     "Turned off".into()
                 },
-                if skill.is_on && skill.is_just_changed {
+                if row.is_on && row.is_just_changed {
                     Color::Accent
                 } else {
                     Color::Muted
@@ -244,13 +427,13 @@ impl SkillsPage {
             ))
             .child(
                 Switch::new(
-                    SharedString::from(format!("switch-{name}")),
-                    skill.is_on.into(),
+                    SharedString::from(format!("switch-{}", row.id)),
+                    row.is_on.into(),
                 )
-                .aria_label(format!("Use {name}"))
+                .aria_label(format!("Use {}", row.name))
                 .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
                     cx.stop_propagation();
-                    this.set_on(&name, *state == ToggleState::Selected, cx);
+                    this.set_on(&view, *state == ToggleState::Selected, cx);
                 })),
             )
             .into_any_element()
@@ -258,21 +441,14 @@ impl SkillsPage {
 
     fn render_all(&self, cx: &Context<Self>) -> AnyElement {
         let skills = self.skills.read(cx);
-        let waiting = skills
-            .waiting
-            .iter()
+        let store = skills.store();
+        let waiting: Vec<AnyElement> = store
+            .open_waiting()
+            .into_iter()
             .enumerate()
             .map(|(index, waiting)| {
-                let (explanation, label) = match waiting.reason {
-                    WaitingReason::ChangeToOwnSkill => (
-                        "Zed wants to change a skill that you wrote",
-                        "Look at the change",
-                    ),
-                    WaitingReason::TextFromOthers => (
-                        "New skill from a chat that read a web page",
-                        "Read it first",
-                    ),
-                };
+                let id = waiting.id.clone();
+                let (explanation, label) = waiting_line(waiting);
                 h_flex()
                     .px_4()
                     .py_2p5()
@@ -285,81 +461,192 @@ impl SkillsPage {
                             .child(note(explanation)),
                     )
                     .child(main_button(("waiting", index), label).on_click(
-                        cx.listener(move |this, _, _, cx| this.show(View::Waiting(index), cx)),
+                        cx.listener(move |this, _, _, cx| this.show(View::Waiting(id.clone()), cx)),
                     ))
                     .into_any_element()
             })
             .collect();
-        let rows = |is_made_by_zed: bool| {
-            skills
-                .skills
-                .iter()
-                .filter(|skill| skill.is_made_by_zed == is_made_by_zed)
-                .map(|skill| self.render_skill_row(skill, cx))
-                .collect()
-        };
+        let made_by_zed: Vec<AnyElement> = store
+            .listed()
+            .into_iter()
+            .map(|skill| {
+                let (last_change, is_just_changed) = last_change(skill);
+                let row = Row {
+                    id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    description: skill.content().description,
+                    project: skill
+                        .project
+                        .as_ref()
+                        .map_or_else(|| "All projects".into(), |project| project.name.clone()),
+                    times_used: store.times_skill_used(skill),
+                    last_change,
+                    is_just_changed,
+                    is_on: skill.is_on,
+                    view: View::Skill(skill.id.clone()),
+                };
+                self.render_skill_row(row, cx)
+            })
+            .collect();
+        let own: Vec<AnyElement> = skills
+            .own_skills()
+            .iter()
+            .map(|skill| {
+                let row = Row {
+                    id: skill.path.to_string_lossy().into_owned(),
+                    name: skill.name.clone(),
+                    description: skill.summary.clone(),
+                    project: skill
+                        .project
+                        .clone()
+                        .unwrap_or_else(|| "All projects".into()),
+                    times_used: store.times_used(&own_key(&skill.name)),
+                    last_change: String::new(),
+                    is_just_changed: false,
+                    is_on: skill.is_on,
+                    view: View::Own(skill.path.clone()),
+                };
+                self.render_skill_row(row, cx)
+            })
+            .collect();
+        let is_empty = waiting.is_empty() && made_by_zed.is_empty() && own.is_empty();
         v_flex()
             .gap_6()
             .child(
                 h_flex()
                     .items_start()
                     .justify_between()
+                    .gap_4()
                     .child(heading(
                         "Skills",
-                        "How your agents do things. The same list on your laptop and desktop.",
+                        "How your agents do things. What Zed makes is the same on your laptop and desktop.",
                     ))
                     .child(
                         h_flex()
+                            .flex_none()
                             .gap_2()
-                            .child(side_button("new-skill", "New skill"))
+                            .child(side_button("new-skill", "New skill").on_click(
+                                |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(zed_actions::assistant::OpenSkillCreator),
+                                        cx,
+                                    );
+                                },
+                            ))
                             .child(side_button("skill-settings", "Settings").on_click(
                                 cx.listener(|this, _, _, cx| this.show(View::Settings, cx)),
                             )),
                     ),
             )
+            .when(is_empty, |this| {
+                this.child(Label::new(
+                    "No skills yet. Zed makes one after 2 chats with the same kind of work, or \
+                     when you say \"remember how to do this\".",
+                ))
+            })
             .children(group("Needs your input", Color::Warning, waiting, cx))
-            .children(group("Made by Zed", Color::Default, rows(true), cx))
-            .children(group("Yours", Color::Default, rows(false), cx))
+            .children(group("Made by Zed", Color::Default, made_by_zed, cx))
+            .children(group("Yours", Color::Default, own, cx))
             .into_any_element()
     }
 
-    fn render_versions(&self, versions: &[Version], cx: &Context<Self>) -> AnyElement {
-        let count = versions.len();
+    fn render_versions(&self, skill: &Skill, cx: &Context<Self>) -> AnyElement {
+        let now = Utc::now();
+        let store = self.skills.read(cx).store();
+        let count = skill.versions.len();
         v_flex()
             .w(rems(19.))
             .flex_none()
             .child(Label::new("Versions").weight(FontWeight::SEMIBOLD))
-            .children(versions.iter().enumerate().map(|(index, version)| {
-                h_flex()
-                    .py_2()
-                    .gap_2()
-                    .items_start()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(format!("Version {}", count - index)))
-                            .child(note(version.change.clone()))
-                            .child(note(version.result.clone())),
-                    )
-                    .child(if index == 0 {
-                        Label::new("In use")
-                            .color(Color::Success)
-                            .into_any_element()
-                    } else {
-                        side_button(("use-version", index), "Use this").into_any_element()
-                    })
-            }))
+            .children(
+                skill
+                    .versions
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(index, version)| {
+                        let times = store.times_used(&version.id);
+                        let corrections = skill
+                            .versions
+                            .iter()
+                            .filter(|next| {
+                                next.based_on.as_ref() == Some(&version.id)
+                                    && next.cause == Cause::Correction
+                            })
+                            .count();
+                        let mut result = if times == 0 {
+                            format!("{}, not used yet", ago(version.made_at, now))
+                        } else {
+                            times_used(times)
+                        };
+                        match corrections {
+                            0 => {}
+                            1 => result.push_str(", corrected once"),
+                            times => result.push_str(&format!(", corrected {times} times")),
+                        }
+                        let use_it = cx.listener({
+                            let (skill, version) = (skill.id.clone(), version.id.clone());
+                            move |this: &mut Self, _: &ClickEvent, _, cx| {
+                                this.skills.update(cx, |skills, cx| {
+                                    skills.use_version(&skill, version.clone(), cx)
+                                });
+                            }
+                        });
+                        h_flex()
+                            .py_2()
+                            .gap_2()
+                            .items_start()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(format!("Version {}", count - index)))
+                                    .child(note(version.change.clone()))
+                                    .child(note(result)),
+                            )
+                            .child(if version.id == skill.in_use {
+                                Label::new("In use")
+                                    .color(Color::Success)
+                                    .into_any_element()
+                            } else {
+                                side_button(("use-version", index), "Use this")
+                                    .on_click(use_it)
+                                    .into_any_element()
+                            })
+                    }),
+            )
             .into_any_element()
     }
 
     fn render_skill(&self, skill: &Skill, cx: &Context<Self>) -> AnyElement {
-        let name = skill.name.clone();
-        let is_on = skill.is_on;
-        let part = |label: &'static str, content: AnyElement| {
-            v_flex().gap_1().child(note(label)).child(content)
+        let (id, is_on, content) = (skill.id.clone(), skill.is_on, skill.content());
+        let (_, is_just_changed) = last_change(skill);
+        let before = skill
+            .before(&skill.in_use)
+            .filter(|_| is_just_changed)
+            .map(|before| before.content.steps.clone());
+        let steps = match before {
+            Some(before) => changed_lines(&before, &content.steps),
+            None => plain_lines(&content.steps),
+        };
+        let edit = cx.listener({
+            let (id, name, content) = (id.clone(), skill.name.clone(), content.clone());
+            move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.edit(
+                    Editing::Skill(id.clone()),
+                    name.clone(),
+                    content.clone(),
+                    window,
+                    cx,
+                );
+            }
+        });
+        let when = if content.when.is_empty() {
+            content.description
+        } else {
+            content.when
         };
         v_flex()
             .gap_6()
@@ -370,12 +657,12 @@ impl SkillsPage {
                     .justify_between()
                     .child(heading(skill.name.clone(), made_for(skill)))
                     .child(buttons([
-                        side_button("edit-skill", "Edit"),
+                        side_button("edit-skill", "Edit").on_click(edit),
                         side_button("turn-off-skill", if is_on { "Turn off" } else { "Turn on" })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_on(&name, !is_on, cx);
+                                this.set_on(&View::Skill(id.clone()), !is_on, cx);
                             })),
-                        side_button("delete-skill", "Delete").color(Color::Error),
+                        self.delete_button(cx),
                     ])),
             )
             .child(
@@ -389,64 +676,266 @@ impl SkillsPage {
                             .gap_4()
                             .child(part(
                                 "When agents use it",
-                                Label::new(skill.when.clone()).into_any_element(),
+                                Label::new(when).into_any_element(),
                             ))
-                            .child(part("What they do", lines(&skill.steps, cx)))
+                            .child(part("What they do", lines(&steps, cx)))
                             .when(!skill.learned_from.is_empty(), |this| {
                                 this.child(part(
                                     "Learned from",
                                     h_flex()
                                         .flex_wrap()
                                         .gap_x_4()
-                                        .children(skill.learned_from.iter().map(|chat| {
-                                            Label::new(chat.clone()).color(Color::Accent)
-                                        }))
+                                        .children(skill.learned_from.iter().enumerate().map(
+                                            |(index, chat)| {
+                                                let title = chat.title.clone();
+                                                let chat = chat.clone();
+                                                Button::new(("chat", index), title)
+                                                    .color(Color::Accent)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_chat(
+                                                                chat.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            },
+                                        ))
                                         .into_any_element(),
                                 ))
                             }),
                     )
-                    .when(!skill.versions.is_empty(), |this| {
-                        this.child(self.render_versions(&skill.versions, cx))
-                    }),
+                    .child(self.render_versions(skill, cx)),
             )
             .into_any_element()
     }
 
-    fn render_waiting(&self, index: usize, waiting: &Waiting, cx: &Context<Self>) -> AnyElement {
-        let finish = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            this.finish_waiting(index, cx);
-        });
-        let finish = std::rc::Rc::new(finish);
-        let finishes = |button: Button| {
-            let finish = finish.clone();
-            button.on_click(move |event, window, cx| finish(event, window, cx))
-        };
-        let (subtitle, title, icon, actions) = match waiting.reason {
-            WaitingReason::ChangeToOwnSkill => (
-                "Written by you, for all projects",
-                "Zed wants to change this skill",
-                IconName::Sparkle,
-                vec![
-                    finishes(main_button("accept", "Accept")),
-                    side_button("edit-first", "Edit first"),
-                    finishes(side_button("keep-mine", "Keep mine")),
-                ],
+    fn render_own(&self, skill: &OwnSkill, cx: &Context<Self>) -> AnyElement {
+        let steps = self
+            .own_steps
+            .as_ref()
+            .filter(|(path, _)| *path == skill.path)
+            .map(|(_, steps)| steps.clone());
+        let (path, is_on) = (skill.path.clone(), skill.is_on);
+        let mut actions = Vec::new();
+        if let Some(steps) = steps.clone() {
+            let (path, name) = (path.clone(), skill.name.clone());
+            actions.push(side_button("edit-skill", "Edit").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let editing = Editing::Own {
+                        path: path.clone(),
+                        before: steps.clone(),
+                    };
+                    let content = Content {
+                        steps: steps.clone(),
+                        ..Default::default()
+                    };
+                    this.edit(editing, name.clone(), content, window, cx);
+                },
+            )));
+        }
+        actions.push(
+            side_button("turn-off-skill", if is_on { "Turn off" } else { "Turn on" }).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.set_on(&View::Own(path.clone()), !is_on, cx);
+                }),
             ),
-            WaitingReason::TextFromOthers => {
-                let mut actions = Vec::new();
-                if let Some(label) = waiting.accept.clone() {
-                    actions.push(finishes(main_button("save-part", label)));
+        );
+        actions.push(self.delete_button(cx));
+        let made_for = match &skill.project {
+            Some(project) => format!("Part of the project {project}"),
+            None => "Written by you, for all projects".into(),
+        };
+        v_flex()
+            .gap_6()
+            .child(self.back(cx))
+            .child(
+                h_flex()
+                    .items_start()
+                    .justify_between()
+                    .child(heading(skill.name.clone(), made_for))
+                    .child(buttons(actions)),
+            )
+            .child(part(
+                "When agents use it",
+                Label::new(skill.summary.clone()).into_any_element(),
+            ))
+            .children(steps.map(|steps| part("What they do", lines(&plain_lines(&steps), cx))))
+            .into_any_element()
+    }
+
+    fn accept_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        is_main: bool,
+        waiting: &Waiting,
+        content: Content,
+        cx: &Context<Self>,
+    ) -> Button {
+        let waiting = waiting.id.clone();
+        let button = if is_main {
+            main_button(id, label)
+        } else {
+            side_button(id, label)
+        };
+        button.on_click(cx.listener(move |this, _, _, cx| {
+            this.show(View::All, cx);
+            this.skills.update(cx, |skills, cx| {
+                skills.accept(&waiting, content.clone(), cx)
+            });
+        }))
+    }
+
+    fn render_waiting(&self, waiting: &Waiting, cx: &Context<Self>) -> AnyElement {
+        let skills = self.skills.read(cx);
+        let store = skills.store();
+        let content = waiting.content.clone();
+        let (subtitle, before) = match &waiting.target {
+            Target::New { project } => (
+                match project {
+                    Some(project) => format!("New, not in use yet, for {}", project.name),
+                    None => "New, not in use yet".into(),
+                },
+                None,
+            ),
+            Target::MadeByZed { skill } => match store.skills.get(skill) {
+                Some(skill) => (made_for(skill), Some(skill.content().steps)),
+                None => ("Made by Zed".into(), None),
+            },
+            Target::Own { before, .. } => ("Written by you".into(), Some(before.clone())),
+        };
+        let is_new = matches!(waiting.target, Target::New { .. });
+        let mut shown = match &before {
+            Some(before) => changed_lines(before, &content.steps),
+            None => plain_lines(&content.steps),
+        };
+        let is_from_others = waiting.reason == WaitingReason::TextFromOthers;
+        let risky = if is_from_others {
+            risky_steps(&content.steps)
+        } else {
+            Vec::new()
+        };
+        if is_new {
+            for line in &risky {
+                if let Some(line) = shown.get_mut(*line) {
+                    line.kind = LineKind::Removed;
                 }
-                actions.push(finishes(side_button("save-all", "Save all of it")));
-                actions.push(finishes(
-                    side_button("throw-away", "Throw away").color(Color::Error),
+            }
+        }
+        let on_other_pc = match &waiting.target {
+            Target::Own { pc, .. } if *pc != skills.this_pc(cx) => Some(*pc),
+            _ => None,
+        };
+        let refuse = |id: &'static str, label: &'static str| {
+            let waiting = waiting.id.clone();
+            side_button(id, label).on_click(cx.listener(move |this, _, _, cx| {
+                this.skills
+                    .update(cx, |skills, cx| skills.refuse(&waiting, cx));
+                this.show(View::All, cx);
+            }))
+        };
+        let edit_first = side_button("edit-first", "Edit first").on_click(cx.listener({
+            let (id, name, content) = (waiting.id.clone(), waiting.name.clone(), content.clone());
+            move |this, _, window, cx| {
+                this.edit(
+                    Editing::Waiting(id.clone()),
+                    name.clone(),
+                    content.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }));
+        let mut actions = Vec::new();
+        if on_other_pc.is_none() {
+            if is_new {
+                let kept = without_lines(&content.steps, &risky);
+                if !risky.is_empty() && !kept.is_empty() {
+                    let label = match risky.as_slice() {
+                        [line] => format!("Save without step {}", line + 1),
+                        _ => "Save without these steps".into(),
+                    };
+                    let without = Content {
+                        steps: kept,
+                        ..content.clone()
+                    };
+                    actions.push(self.accept_button(
+                        "save-part",
+                        label,
+                        true,
+                        waiting,
+                        without,
+                        cx,
+                    ));
+                }
+                let label = if risky.is_empty() {
+                    "Save"
+                } else {
+                    "Save all of it"
+                };
+                actions.push(self.accept_button(
+                    "save-all",
+                    label,
+                    risky.is_empty(),
+                    waiting,
+                    content.clone(),
+                    cx,
                 ));
-                (
-                    "New, not in use yet",
-                    "Read this skill before agents use it",
-                    IconName::Warning,
-                    actions,
-                )
+            } else {
+                actions.push(self.accept_button(
+                    "accept",
+                    "Accept",
+                    true,
+                    waiting,
+                    content.clone(),
+                    cx,
+                ));
+            }
+            actions.push(edit_first);
+        }
+        actions.push(if is_new {
+            refuse("throw-away", "Throw away").color(Color::Error)
+        } else {
+            refuse("keep-mine", "Keep it as it is")
+        });
+        let (title, icon) = match (is_from_others, is_new) {
+            (true, _) => ("Read this skill before agents use it", IconName::Warning),
+            (false, true) => ("Zed wants to save this skill", IconName::Sparkle),
+            (false, false) => ("Zed wants to change this skill", IconName::Sparkle),
+        };
+        let mut explanation = match waiting.reason {
+            WaitingReason::TextFromOthers => format!(
+                "The chat \"{}\" read text from others, such as a web page. That text could make \
+                 agents do things you do not want.",
+                waiting.chat.title
+            ),
+            WaitingReason::ChangeToOwnSkill => format!(
+                "{} Your text stays as it is until you accept.",
+                waiting.explanation
+            ),
+            WaitingReason::AskFirst if is_new => "Agents use it after you save it.".into(),
+            WaitingReason::AskFirst => waiting.explanation.clone(),
+        };
+        if let Some(pc) = on_other_pc {
+            explanation.push_str(&format!(
+                " The file is on your {}. Accept the change there.",
+                pc.lowercase()
+            ));
+        }
+        let warning = match risky.as_slice() {
+            [] => None,
+            [line] => Some(format!(
+                "Look well at step {}. It gets or sends something, or uses something private.",
+                line + 1
+            )),
+            lines => {
+                let lines: Vec<String> = lines.iter().map(|line| (line + 1).to_string()).collect();
+                Some(format!(
+                    "Look well at steps {}. They get or send something, or use something private.",
+                    lines.join(", ")
+                ))
             }
         };
         v_flex()
@@ -456,14 +945,15 @@ impl SkillsPage {
             .child(
                 card(cx)
                     .child(title_row(icon, Color::Warning, title))
-                    .child(Label::new(waiting.explanation.clone()))
-                    .child(lines(&waiting.lines, cx))
-                    .children(
-                        waiting
-                            .warning
-                            .clone()
-                            .map(|warning| Label::new(warning).color(Color::Warning)),
-                    )
+                    .child(Label::new(explanation))
+                    .when(!content.summary().is_empty(), |this| {
+                        this.child(part(
+                            "When agents use it",
+                            Label::new(content.summary()).into_any_element(),
+                        ))
+                    })
+                    .child(lines(&shown, cx))
+                    .children(warning.map(|warning| Label::new(warning).color(Color::Warning)))
                     .child(buttons(actions)),
             )
             .into_any_element()
@@ -488,8 +978,7 @@ impl SkillsPage {
                     None,
                     move |_, cx| {
                         skills.update(cx, |skills, cx| {
-                            set(&mut skills.settings, permission);
-                            cx.notify();
+                            skills.change_settings(|settings| set(settings, permission), cx);
                         });
                     },
                 );
@@ -501,9 +990,59 @@ impl SkillsPage {
             .into_any_element()
     }
 
+    fn model_menu(
+        &self,
+        settings: &SkillSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let local = models::local_model(cx);
+        let local_label = local
+            .as_ref()
+            .map_or_else(|| "Local model".into(), |model| model.label(cx));
+        let current = settings.model.as_ref().map(|(id, _)| id.clone());
+        let label = match &settings.model {
+            Some((_, name)) => name.clone(),
+            None => local_label.clone(),
+        };
+        let mut choices = vec![(local_label, None)];
+        choices.extend(
+            models::other_model(cx).map(|model| (model.label(cx), Some((model.id, model.name)))),
+        );
+        if let Some((id, name)) = &settings.model
+            && !choices
+                .iter()
+                .any(|(_, choice)| choice.as_ref().is_some_and(|(other, _)| other == id))
+        {
+            choices.push((name.clone(), settings.model.clone()));
+        }
+        let skills = self.skills.clone();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (label, choice) in choices {
+                let skills = skills.clone();
+                let is_current = choice.as_ref().map(|(id, _)| id) == current.as_ref();
+                menu = menu.toggleable_entry(
+                    label,
+                    is_current,
+                    IconPosition::End,
+                    None,
+                    move |_, cx| {
+                        let choice = choice.clone();
+                        skills.update(cx, |skills, cx| {
+                            skills.change_settings(|settings| settings.model = choice, cx);
+                        });
+                    },
+                );
+            }
+            menu
+        });
+        DropdownMenu::new("skill-model", label, menu)
+            .style(DropdownStyle::Outlined)
+            .into_any_element()
+    }
+
     fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let settings = self.skills.read(cx).settings;
-        let model = self.skills.read(cx).local_model.clone();
+        let settings = self.skills.read(cx).store().settings.clone();
         let new_skills = self.permission_menu(
             "new-skills",
             settings.new_skills,
@@ -518,13 +1057,7 @@ impl SkillsPage {
             window,
             cx,
         );
-        let model_menu = ContextMenu::build(window, cx, {
-            let model = model.clone();
-            move |menu, _, _| menu.toggleable_entry(model, true, IconPosition::End, None, |_, _| {})
-        });
-        let model = DropdownMenu::new("skill-model", model, model_menu)
-            .style(DropdownStyle::Outlined)
-            .into_any_element();
+        let model = self.model_menu(&settings, window, cx);
         let always = || {
             Label::new("Always asks")
                 .color(Color::Muted)
@@ -535,8 +1068,7 @@ impl SkillsPage {
             .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
                 let is_on = *state == ToggleState::Selected;
                 this.skills.update(cx, |skills, cx| {
-                    skills.settings.share_with_agents = is_on;
-                    cx.notify();
+                    skills.change_settings(|settings| settings.share_with_agents = is_on, cx);
                 });
             }))
             .into_any_element();
@@ -599,21 +1131,28 @@ impl SkillsPage {
 
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skills = self.skills.read(cx);
         let content = match self.view.clone() {
+            _ if let Some((_, form, _)) = &self.form => form.clone().into_any_element(),
             View::Settings => self.render_settings(window, cx),
-            View::Skill(name) => {
-                let skills = self.skills.read(cx);
-                match skills.skills.iter().find(|skill| skill.name == name) {
-                    Some(skill) => self.render_skill(skill, cx),
-                    None => self.render_all(cx),
-                }
-            }
-            View::Waiting(index) => match self.skills.read(cx).waiting.get(index) {
-                Some(waiting) => self.render_waiting(index, waiting, cx),
+            View::Skill(id) => match skills.store().skills.get(&id) {
+                Some(skill) if !skill.is_deleted => self.render_skill(skill, cx),
+                _ => self.render_all(cx),
+            },
+            View::Own(path) => match skills.own_skills().iter().find(|skill| skill.path == path) {
+                Some(skill) => self.render_own(skill, cx),
                 None => self.render_all(cx),
+            },
+            View::Waiting(id) => match skills.store().waiting.get(&id) {
+                Some(waiting) if !waiting.is_done => self.render_waiting(waiting, cx),
+                _ => self.render_all(cx),
             },
             View::All => self.render_all(cx),
         };
+        let problem = self
+            .problem
+            .clone()
+            .or_else(|| self.skills.read(cx).problem.clone());
         div()
             .id("skills")
             .track_focus(&self.focus_handle)
@@ -626,6 +1165,8 @@ impl Render for SkillsPage {
                     .mx_auto()
                     .px_6()
                     .py_8()
+                    .gap_4()
+                    .children(problem.map(|problem| Label::new(problem).color(Color::Error)))
                     .child(content),
             )
     }

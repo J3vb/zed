@@ -5,7 +5,7 @@
 
 mod open;
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use acp_thread::{
     AcpThread, AcpThreadEvent, AgentModelId, AgentModelList, AgentThreadEntry,
@@ -18,7 +18,9 @@ use agent_ui::{
     thread_metadata_store::ThreadMetadataStore,
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+};
 use language_model::{LanguageModel, LanguageModelRegistry, SelectedModel};
 use project::{AgentId, trusted_worktrees::TrustedWorktrees};
 use settings::Settings as _;
@@ -130,6 +132,17 @@ pub struct TaskChat {
 }
 
 impl EventEmitter<StateChanged> for TaskChat {}
+
+#[derive(Default)]
+struct StartedByZed(HashSet<acp::SessionId>);
+
+impl Global for StartedByZed {}
+
+/// Whether Zed wrote the prompt of this chat, and not the person.
+pub fn is_task_chat(session: &acp::SessionId, cx: &App) -> bool {
+    cx.try_global::<StartedByZed>()
+        .is_some_and(|started| started.0.contains(session))
+}
 
 /// Starts a new chat in the background and sends the prompt.
 pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskChat>> {
@@ -270,6 +283,8 @@ impl TaskChat {
         thread: Entity<AcpThread>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let session = thread.read(cx).session_id().clone();
+        cx.default_global::<StartedByZed>().0.insert(session);
         let mut this = Self {
             agent,
             state: ChatState::Idle,

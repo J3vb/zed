@@ -14,12 +14,44 @@ doctest = false
 
 [dependencies]
 acp_thread.workspace = true
+agent.workspace = true
+agent-client-protocol.workspace = true
+agent_skills.workspace = true
 agent_ui.workspace = true
 anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+collections.workspace = true
+context_server.workspace = true
+db.workspace = true
+editor.workspace = true
+extension.workspace = true
+fs.workspace = true
+futures.workspace = true
 gpui.workspace = true
+language_model.workspace = true
+language_models.workspace = true
+log.workspace = true
 my_pcs_ui.workspace = true
+parking_lot.workspace = true
+paths.workspace = true
+pc_link.workspace = true
+pc_sync.workspace = true
+project.workspace = true
+regex.workspace = true
+scheduled_tasks.workspace = true
+second_brain.workspace = true
+second_brain_ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+settings.workspace = true
+similar.workspace = true
+task_chats.workspace = true
 ui.workspace = true
+url.workspace = true
 util.workspace = true
+uuid.workspace = true
 workspace.workspace = true
+zed_actions.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

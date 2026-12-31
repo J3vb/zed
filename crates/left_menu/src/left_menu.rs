@@ -192,15 +192,13 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             scheduled_open,
             update_workspace(workspace, ScheduledTasksPage::open),
         ))
-        .when(learned_skills::is_available(cx), |this| {
-            this.child(menu_item(
-                "left-menu-skills",
-                "Skills",
-                IconName::Sparkle,
-                skills_open,
-                update_workspace(workspace, SkillsPage::open),
-            ))
-        })
+        .child(menu_item(
+            "left-menu-skills",
+            "Skills",
+            IconName::Sparkle,
+            skills_open,
+            update_workspace(workspace, SkillsPage::open),
+        ))
         .child(menu_item(
             "left-menu-usage",
             "Usage",

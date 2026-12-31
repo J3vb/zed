@@ -1,44 +1,62 @@
 //! Skills that Zed makes and improves by itself.
 //!
-//! Only the screens so far. They show the file in `ZED_SKILLS_SAMPLE`, and
-//! without that nothing of this is visible.
+//! When a chat is done, a local model looks back at it. Work that comes back
+//! becomes a skill, and a correction makes a skill better. The person sees each
+//! change in the chat and can undo it.
 
+mod agent_link;
+mod chat;
 mod chat_note;
+mod edit_skill;
+mod learn;
+mod models;
 mod page;
+mod skills;
 mod store;
+#[cfg(test)]
+mod tests;
+mod texts;
 
-use std::path::PathBuf;
+use std::rc::Rc;
 
-use anyhow::{Context as _, Result};
+use acp_thread::AcpThread;
+use agent_skills::LearnedSkills;
 use gpui::{App, AppContext as _, Entity, Global};
-use util::ResultExt as _;
+use pc_link::PcLink;
 
 pub use page::SkillsPage;
-use store::Skills;
+use skills::Skills;
 
 struct GlobalSkills(Entity<Skills>);
 
 impl Global for GlobalSkills {}
 
 pub fn init(cx: &mut App) {
-    let Some(path) = std::env::var_os("ZED_SKILLS_SAMPLE").map(PathBuf::from) else {
-        return;
-    };
-    let Some(skills) = load(&path).log_err() else {
-        return;
-    };
-    let skills = cx.new(|_| skills);
-    cx.set_global(GlobalSkills(skills));
+    let fs = <dyn fs::Fs>::global(cx);
+    let skills = cx.new(|cx| Skills::new(PcLink::global(cx), fs, cx));
+    cx.set_global(GlobalSkills(skills.clone()));
     agent_ui::set_chat_end_note(chat_note::end_note, cx);
-}
-
-fn load(path: &PathBuf) -> Result<Skills> {
-    let text = std::fs::read_to_string(path).context("reading the sample skills")?;
-    serde_json::from_str(&text).context("parsing the sample skills")
-}
-
-pub fn is_available(cx: &App) -> bool {
-    cx.has_global::<GlobalSkills>()
+    cx.set_global(LearnedSkills(Rc::new({
+        let skills = skills.downgrade();
+        move |paths, cx| {
+            let folders = skills::describe(paths, cx);
+            let skills = skills.clone();
+            cx.spawn(async move |cx| {
+                let folders = folders.await;
+                skills
+                    .update(cx, |skills, _| skills.for_folders(&folders))
+                    .unwrap_or_default()
+            })
+        }
+    })));
+    let skills = skills.downgrade();
+    cx.observe_new(move |_: &mut AcpThread, _, cx| {
+        let chat = cx.entity();
+        skills
+            .update(cx, |skills, cx| skills.follow(&chat, cx))
+            .ok();
+    })
+    .detach();
 }
 
 fn skills(cx: &App) -> Option<Entity<Skills>> {

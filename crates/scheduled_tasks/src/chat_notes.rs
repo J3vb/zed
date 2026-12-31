@@ -121,7 +121,8 @@ fn run_of_metadata<'a>(chat: &ThreadMetadata, cx: &'a App) -> Option<&'a Run> {
         .run_of_session(&chat.session_id.as_ref()?.0)
 }
 
-pub(crate) fn open_chat(session: String, window: &mut Window, cx: &mut App) -> Job<Result<()>> {
+/// Opens a chat that this PC knows, with its project.
+pub fn open_chat(session: String, window: &mut Window, cx: &mut App) -> Job<Result<()>> {
     let metadata = ThreadMetadataStore::try_global(cx).and_then(|store| {
         store
             .read(cx)

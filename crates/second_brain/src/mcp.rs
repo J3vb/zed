@@ -19,7 +19,7 @@ use crate::storage::{AppendNoteRequest, WriteNoteRequest};
 use crate::workspace_project::{project_slug_from_name, with_project_slug};
 use crate::{ListNotesQuery, SearchNotesQuery, SecondBrain, SecondBrainError};
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const HEADER_SESSION_ID: &str = "Mcp-Session-Id";
@@ -184,6 +184,24 @@ impl McpServerConfig {
             token,
             worker_threads: 4,
         }
+    }
+}
+
+/// What answers the requests that [`McpHttpServer`] lets through.
+pub trait JsonRpcHandler: Send + Sync + 'static {
+    fn session_id(&self) -> &str;
+    /// `query` is what comes after the `?` in the address. Returns `None` for
+    /// notifications.
+    fn handle(&self, body: &str, query: &str) -> Option<String>;
+}
+
+impl JsonRpcHandler for McpHandler {
+    fn session_id(&self) -> &str {
+        self.session_id()
+    }
+
+    fn handle(&self, body: &str, _: &str) -> Option<String> {
+        self.handle_json_rpc(body)
     }
 }
 
@@ -745,7 +763,7 @@ impl McpHttpServer {
     }
 
     pub fn start_with_handler(
-        handler: McpHandler,
+        handler: impl JsonRpcHandler,
         config: McpServerConfig,
     ) -> Result<Self, SecondBrainError> {
         // Hard-coded loopback IPv4 address so the server is never reachable from other hosts.
@@ -788,7 +806,7 @@ impl McpHttpServer {
                     while !stop_flag.load(Ordering::Relaxed) {
                         match server.recv() {
                             Ok(request) => {
-                                handle_http_request(request, &handler, &token);
+                                handle_http_request(request, handler.as_ref(), &token);
                             }
                             Err(_) => {
                                 if stop_flag.load(Ordering::Relaxed) {
@@ -848,8 +866,9 @@ impl Drop for McpHttpServer {
     }
 }
 
-fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthToken) {
-    let url_path = request.url().split('?').next().unwrap_or(request.url());
+fn handle_http_request(mut request: Request, handler: &impl JsonRpcHandler, token: &AuthToken) {
+    let (url_path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
+    let query = query.to_string();
     if url_path != "/mcp" {
         respond_plain(request, 404, "Not Found");
         return;
@@ -923,7 +942,7 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
                 }
             };
 
-            match handler.handle_json_rpc(&body_text) {
+            match handler.handle(&body_text, &query) {
                 Some(json_body) => {
                     let mut response =
                         Response::from_string(json_body).with_status_code(StatusCode(200));
