@@ -3,7 +3,9 @@ use context_server::test::create_fake_transport;
 use context_server::{ContextServer, ContextServerId};
 use gpui::{AppContext, AsyncApp, Entity, Subscription, Task, TestAppContext, UpdateGlobal as _};
 use http_client::{FakeHttpClient, Response};
-use project::context_server_store::registry::ContextServerDescriptorRegistry;
+use project::context_server_store::registry::{
+    ContextServerDescriptorRegistry, ContextServerHttpEndpoint,
+};
 use project::context_server_store::*;
 use project::project_settings::ContextServerSettings;
 use project::worktree_store::WorktreeStore;
@@ -1856,6 +1858,88 @@ async fn test_is_server_enabled(cx: &mut TestAppContext) {
         assert!(store.is_server_enabled(&server_3_id, cx));
         assert!(!store.is_server_enabled(&server_4_id, cx));
     })
+}
+
+#[gpui::test]
+async fn test_external_agents_get_the_servers_of_zed_itself(cx: &mut TestAppContext) {
+    struct BuiltInServer;
+
+    impl ContextServerDescriptor for BuiltInServer {
+        fn http_endpoint(
+            &self,
+            _: Entity<WorktreeStore>,
+            _: &AsyncApp,
+        ) -> Option<Task<Result<Option<ContextServerHttpEndpoint>>>> {
+            Some(Task::ready(
+                url::Url::parse("http://127.0.0.1:1/mcp")
+                    .map(|url| {
+                        Some(ContextServerHttpEndpoint {
+                            url,
+                            headers: Default::default(),
+                        })
+                    })
+                    .map_err(Into::into),
+            ))
+        }
+
+        fn command(
+            &self,
+            _: Entity<WorktreeStore>,
+            _: &AsyncApp,
+        ) -> Task<Result<ContextServerCommand>> {
+            Task::ready(Err(anyhow::anyhow!("it has no command")))
+        }
+
+        fn configuration(
+            &self,
+            _: Entity<WorktreeStore>,
+            _: &AsyncApp,
+        ) -> Task<Result<Option<::extension::ContextServerConfiguration>>> {
+            Task::ready(Ok(None))
+        }
+    }
+
+    let (_fs, project) = setup_context_server_test(cx, json!({"code.rs": ""}), vec![]).await;
+    let executor = cx.executor();
+    let store = project.read_with(cx, |project, _| project.context_server_store());
+    store.update(cx, |store, cx| {
+        store.set_context_server_factory(Box::new(move |id, _| {
+            Arc::new(ContextServer::new(
+                id.clone(),
+                Arc::new(create_fake_transport(id.0.to_string(), executor.clone())),
+            ))
+        }));
+        store.registry().update(cx, |registry, cx| {
+            registry.register_context_server_descriptor(
+                "built-in".into(),
+                Arc::new(BuiltInServer),
+                cx,
+            );
+            registry.register_context_server_descriptor(
+                "extension".into(),
+                Arc::new(FakeContextServerDescriptor::new("extension")),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store.server_ids_for_external_agents(),
+            vec![ContextServerId("built-in".into())]
+        );
+    });
+
+    store.update(cx, |store, cx| {
+        store.registry().update(cx, |registry, cx| {
+            registry.unregister_context_server_descriptor_by_id("built-in", cx)
+        });
+    });
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.server_ids_for_external_agents(), Vec::new());
+    });
 }
 
 fn assert_server_events(

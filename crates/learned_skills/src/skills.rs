@@ -65,6 +65,7 @@ pub(crate) struct Skills {
     read_text_from_others: HashSet<acp::SessionId>,
     looking_back: Option<Task<()>>,
     own: Vec<OwnSkill>,
+    reading_own: Task<()>,
     /// What went wrong with the last thing that the person did.
     pub problem: Option<String>,
     shelf: Arc<RwLock<Shelf>>,
@@ -123,6 +124,7 @@ impl Skills {
             read_text_from_others: HashSet::new(),
             looking_back: None,
             own: Vec::new(),
+            reading_own: Task::ready(()),
             problem: None,
             shelf: Arc::default(),
             server: None,
@@ -376,10 +378,26 @@ impl Skills {
         cx.notify();
     }
 
-    fn read_own_skills(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = cx.try_global::<SkillIndex>() else {
-            return;
-        };
+    /// Read here and not only taken from the Zed Agent, because that one does not
+    /// start for a person who only uses other agents.
+    pub fn read_own_skills(&mut self, cx: &mut Context<Self>) {
+        let fs = self.fs.clone();
+        let reading = cx.background_spawn(async move {
+            agent_skills::load_skills_from_directory(
+                &fs,
+                &agent_skills::global_skills_dir(),
+                SkillSource::Global,
+            )
+            .await
+        });
+        self.reading_own = cx.spawn(async move |this, cx| {
+            let global = reading.await.into_iter().flatten().collect();
+            this.update(cx, |this, cx| this.set_own_skills(global, cx))
+                .ok();
+        });
+    }
+
+    fn set_own_skills(&mut self, global: Vec<AgentSkill>, cx: &mut Context<Self>) {
         let own = |skill: &AgentSkill, project: Option<String>| OwnSkill {
             name: skill.name.clone(),
             summary: skill.description.clone(),
@@ -387,14 +405,12 @@ impl Skills {
             project,
             is_on: !skill.disable_model_invocation,
         };
-        let mut skills: Vec<OwnSkill> = index
-            .global_skills
-            .iter()
-            .map(|skill| own(skill, None))
-            .collect();
-        for group in &index.project_skills {
-            for skill in &group.skills {
-                skills.push(own(skill, Some(group.worktree_root_name.to_string())));
+        let mut skills: Vec<OwnSkill> = global.iter().map(|skill| own(skill, None)).collect();
+        if let Some(index) = cx.try_global::<SkillIndex>() {
+            for group in &index.project_skills {
+                for skill in &group.skills {
+                    skills.push(own(skill, Some(group.worktree_root_name.to_string())));
+                }
             }
         }
         skills.sort_by(|one, other| (&one.name, &one.path).cmp(&(&other.name, &other.path)));
@@ -512,7 +528,8 @@ impl Skills {
         .detach();
     }
 
-    fn look_at_files_again(&self, cx: &mut Context<Self>) {
+    fn look_at_files_again(&mut self, cx: &mut Context<Self>) {
+        self.read_own_skills(cx);
         cx.defer(|cx| {
             if let Some(hook) = cx.try_global::<SkillsUpdatedHook>() {
                 (hook.0.clone())(cx);
@@ -701,7 +718,7 @@ impl Skills {
             return;
         }
         let now = Utc::now();
-        let Some(chat) = self
+        let Some(mut chat) = self
             .queue
             .iter()
             .find(|chat| {
@@ -717,6 +734,16 @@ impl Skills {
         };
         if !models::is_available(&model.id, cx) || self.is_needed(&model.id, cx) {
             return;
+        }
+        // An agent names a chat while it gives the first answer, or just after.
+        let title = self
+            .open_chats
+            .iter()
+            .filter_map(|open| open.upgrade())
+            .find(|open| open.read(cx).session_id().0.as_ref() == chat.link.session)
+            .and_then(|open| open.read(cx).title());
+        if let Some(title) = title {
+            chat.link.title = title.to_string();
         }
         self.look_back(chat, model, cx);
     }

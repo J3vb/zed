@@ -1,6 +1,7 @@
 use agent_client_protocol::v2::schema as acp;
 use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
 use futures::channel::mpsc;
+use gpui::AppContext as _;
 use pc_link::PcKind;
 use pc_sync::ProjectFolder;
 use second_brain::JsonRpcHandler as _;
@@ -12,7 +13,7 @@ use crate::{
     chat::{Chat, brings_text_from_others},
     learn::{Proposal, Question, UsedSkill, check, prompt, risky_steps, without_lines},
     models::ModelChoice,
-    skills::{Lesson, OwnSkill, learn_in, split_file, with_model_use},
+    skills::{Lesson, OwnSkill, Skills, learn_in, split_file, with_model_use},
     store::{
         ChatLink, Content, LineKind, Permission, SeenChat, SkillProject, Store, Target,
         WaitingReason, changed_lines,
@@ -508,4 +509,29 @@ fn test_skills_for_other_agents() {
             )
             .is_none()
     );
+}
+
+#[gpui::test]
+async fn own_skills_are_found_without_the_zed_agent(cx: &mut gpui::TestAppContext) {
+    let files = fs::FakeFs::new(cx.executor());
+    files
+        .insert_tree(
+            agent_skills::global_skills_dir().join("review-checklist"),
+            json!({ "SKILL.md": "---\nname: review-checklist\ndescription: What to check\n---\n1. Read it.\n" }),
+        )
+        .await;
+    let skills = cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.new(|cx| Skills::new(None, files, cx))
+    });
+    cx.run_until_parked();
+
+    skills.read_with(cx, |skills, _| {
+        let names: Vec<_> = skills
+            .own_skills()
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.is_on))
+            .collect();
+        assert_eq!(names, vec![("review-checklist", true)]);
+    });
 }

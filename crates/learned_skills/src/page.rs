@@ -218,6 +218,7 @@ impl SkillsPage {
         let Some(skills) = crate::skills(cx) else {
             return;
         };
+        skills.update(cx, |skills, cx| skills.read_own_skills(cx));
         let page = cx.new(|cx| {
             let mut page = Self {
                 focus_handle: cx.focus_handle(),
@@ -685,6 +686,7 @@ impl SkillsPage {
                                     h_flex()
                                         .flex_wrap()
                                         .gap_x_4()
+                                        .ml_neg_1()
                                         .children(skill.learned_from.iter().enumerate().map(
                                             |(index, chat)| {
                                                 let title = chat.title.clone();
