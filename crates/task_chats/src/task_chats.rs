@@ -4,15 +4,21 @@
 //! them and go on. Nothing here opens a window in front or takes the focus.
 
 mod open;
+pub mod permissions;
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use acp_thread::{
     AcpThread, AcpThreadEvent, AgentModelId, AgentModelList, AgentThreadEntry,
     AssistantMessageChunk, ThreadStatus,
 };
 use agent_client_protocol::v2::schema as acp;
-use agent_settings::{AgentProfileId, AgentSettings};
+use agent_servers::{CLAUDE_AGENT_ID, limit_sessions};
+use agent_settings::{AgentProfileId, AgentSettings, May};
 use agent_ui::{
     Agent, AgentThreadSource, ConversationView, CreateThreadOptions,
     thread_metadata_store::ThreadMetadataStore,
@@ -22,7 +28,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
 };
 use language_model::{LanguageModel, LanguageModelRegistry, SelectedModel};
-use project::{AgentId, trusted_worktrees::TrustedWorktrees};
+use project::{AgentId, Project, trusted_worktrees::TrustedWorktrees};
 use settings::Settings as _;
 use ui::{ActiveTheme as _, Color, SharedString};
 use util::path_list::PathList;
@@ -42,6 +48,9 @@ pub struct NewTaskChat {
     pub model: Option<String>,
     /// What the agent may do: a profile of the Zed Agent, or a mode of another agent.
     pub profile: Option<String>,
+    /// For work where nobody is there to answer. Then the agent can only read files
+    /// and do this, it never asks, and `profile` does not count.
+    pub may: Option<May>,
     pub title: SharedString,
     /// Often only a text: `vec!["Hello".into()]`.
     pub prompt: Vec<acp::ContentBlock>,
@@ -127,8 +136,16 @@ pub struct TaskChat {
     /// started on the prompt as long as this is still the latest.
     accepted_during: Option<u64>,
     error: Option<SharedString>,
+    limits: Option<Limits>,
+    _answering: Task<()>,
     _changes_in_thread: [Subscription; 2],
     _changes_in_view: Subscription,
+}
+
+#[derive(Clone)]
+struct Limits {
+    may: May,
+    folder: PathBuf,
 }
 
 impl EventEmitter<StateChanged> for TaskChat {}
@@ -148,11 +165,25 @@ pub fn is_task_chat(session: &acp::SessionId, cx: &App) -> bool {
 pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskChat>> {
     let agent = Agent::from(new.agent.clone());
     let is_native = agent == Agent::NativeAgent;
+    let folder = new.folders.ordered_paths().next().cloned();
+    let mut limits = match new.may {
+        Some(may) => Some(Limits {
+            may,
+            folder: folder.context("this chat has no folder")?,
+        }),
+        None => None,
+    };
+    if let Some(limits) = &limits {
+        ensure_can_limit(&new.agent, limits, cx).await?;
+    }
     let native_model = match &new.model {
         Some(model) if is_native => Some(find_model(model, cx).await?),
         _ => None,
     };
-    if is_native && let Some(profile) = &new.profile {
+    if is_native
+        && limits.is_none()
+        && let Some(profile) = &new.profile
+    {
         let profile_id = AgentProfileId(profile.as_str().into());
         let is_known = cx.update(|cx| {
             AgentSettings::get_global(cx)
@@ -163,6 +194,10 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     }
 
     let (panel, window) = panel_for(new.folders, cx).await?;
+    // Another chat that opens in this folder in the meantime gets the limits too.
+    let limits_before = limits.as_ref().map(|limits| {
+        cx.update(|cx| limit_agent(&new.agent, &limits.folder, Some(limits.may), cx))
+    });
     let (thread_id, view) = window.update(cx, |_, window, cx| {
         panel.update(cx, |panel, cx| {
             let thread_id = panel.create_thread_with_options(
@@ -181,7 +216,16 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     let view = view.context("the chat did not open")?;
 
     let started = async {
-        let thread = opened(&view, cx).await?;
+        let thread = opened(&view, cx).await;
+        if let (Some(limits), Some(before)) = (&limits, limits_before) {
+            cx.update(|cx| limit_sessions(&limits.folder, before, cx));
+        }
+        let thread = thread?;
+        if let Some(limits) = &mut limits {
+            limits.folder = cx.update(|cx| {
+                folder_as_opened(&limits.folder, thread.read(cx).project().read(cx), cx)
+            });
+        }
         cx.update(|cx| {
             let worktrees = thread.read(cx).project().read(cx).worktree_store();
             ensure!(
@@ -198,7 +242,9 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
                     .context("the chat did not open")?;
                 native.update(cx, |native, cx| {
                     // A profile can bring its own model, so the model comes last.
-                    if let Some(profile) = &new.profile {
+                    if let Some(limits) = &limits {
+                        native.set_may(limits.may, Some(limits.folder.clone()), cx);
+                    } else if let Some(profile) = &new.profile {
                         native.set_profile(AgentProfileId(profile.as_str().into()), cx);
                     }
                     if let Some(model) = native_model {
@@ -208,7 +254,9 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
                 anyhow::Ok(())
             })?;
         } else {
-            if let Some(profile) = &new.profile {
+            if limits.is_some() {
+                choose_mode(&thread, ASK_FIRST, cx).await?;
+            } else if let Some(profile) = &new.profile {
                 choose_mode(&thread, profile, cx).await?;
             }
             if let Some(model) = &new.model {
@@ -241,8 +289,116 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
         })
     });
     let chat = cx.new(|cx| TaskChat::new(new.agent, view, thread, cx));
-    chat.update(cx, |chat, cx| chat.send(new.prompt, cx));
+    chat.update(cx, |chat, cx| {
+        chat.limits = limits;
+        chat.send(new.prompt, cx);
+    });
     Ok(chat)
+}
+
+/// Zed follows links when it opens a folder, so the project can have another path.
+fn folder_as_opened(folder: &Path, project: &Project, cx: &App) -> PathBuf {
+    let Ok(real_folder) = folder.canonicalize() else {
+        return folder.to_path_buf();
+    };
+    project
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path())
+        .find(|path| path.canonicalize().is_ok_and(|path| path == real_folder))
+        .map_or_else(|| folder.to_path_buf(), |path| path.to_path_buf())
+}
+
+/// The mode in which Claude asks before it does something. Zed answers that.
+const ASK_FIRST: &str = "default";
+
+async fn ensure_can_limit(agent: &AgentId, limits: &Limits, cx: &mut AsyncApp) -> Result<()> {
+    if agent.0.as_ref() == CLAUDE_AGENT_ID {
+        return Ok(());
+    }
+    ensure!(
+        Agent::from(agent.clone()) == Agent::NativeAgent,
+        "Zed cannot limit what {} may do, so it cannot do this without you",
+        agent.0
+    );
+    if limits.may.run_commands {
+        let checking = check_sandbox(limits.folder.clone());
+        cx.background_spawn(checking).await?;
+    }
+    Ok(())
+}
+
+/// Commands of the Zed Agent need the sandbox when nobody is there to look at them.
+pub async fn check_sandbox(folder: PathBuf) -> Result<()> {
+    let sandbox = acp_thread::SandboxWrap {
+        writable_paths: vec![folder],
+        extra_write_paths: Vec::new(),
+        protected_paths: Vec::new(),
+        network: acp_thread::SandboxNetworkAccess::None,
+        allow_fs_write: false,
+    };
+    sandbox.can_create_sandbox().map_err(|error| {
+        anyhow!(
+            "commands need the sandbox of Zed, and that does not work on this PC: {}",
+            error.user_facing_message()
+        )
+    })
+}
+
+/// Chats of this agent in this folder get these limits, also when they open again.
+/// The Zed Agent remembers its limits itself. Returns what the limits were before.
+pub fn limit_agent(
+    agent: &AgentId,
+    folder: &Path,
+    may: Option<May>,
+    cx: &mut App,
+) -> Option<acp::Meta> {
+    let options = may
+        .filter(|_| agent.0.as_ref() == CLAUDE_AGENT_ID)
+        .map(permissions::claude_options);
+    limit_sessions(folder, options, cx)
+}
+
+/// Gives a chat that exists already the limits again, whatever was chosen in it.
+pub async fn limit(
+    chat: &Entity<TaskChat>,
+    may: May,
+    folder: PathBuf,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let (agent, view, thread) = chat.read_with(cx, |chat, _| {
+        (chat.agent.clone(), chat.view.clone(), chat.thread.clone())
+    });
+    let folder = thread.read_with(cx, |thread, cx| {
+        folder_as_opened(&folder, thread.project().read(cx), cx)
+    });
+    let limits = Limits {
+        may,
+        folder: folder.clone(),
+    };
+    ensure_can_limit(&agent, &limits, cx).await?;
+    let native = view.read_with(cx, |view, cx| view.as_native_thread(cx));
+    match native {
+        Some(native) => native.update(cx, |native, cx| native.set_may(may, Some(folder), cx)),
+        None => choose_mode(&thread, ASK_FIRST, cx).await?,
+    }
+    chat.update(cx, |chat, cx| {
+        chat.limits = Some(limits);
+        chat.look(cx);
+    });
+    Ok(())
+}
+
+/// The chat shows this as a small label after the prompt.
+pub fn context_block(text: String) -> acp::ContentBlock {
+    let uri = acp_thread::MentionUri::GitDiff {
+        base_ref: "the last run".into(),
+    };
+    acp::ContentBlock::Resource(acp::EmbeddedResource::new(
+        acp::EmbeddedResourceResource::TextResourceContents(acp::TextResourceContents::new(
+            text,
+            uri.to_uri().to_string(),
+        )),
+    ))
 }
 
 /// Follows a chat that exists already, and loads it in the background when it is
@@ -292,6 +448,8 @@ impl TaskChat {
             is_sending: false,
             accepted_during: None,
             error: None,
+            limits: None,
+            _answering: Task::ready(()),
             _changes_in_thread: Self::follow(&thread, cx),
             _changes_in_view: cx.observe(&view, |this, view, cx| {
                 // A chat that moves to another PC goes on in the same view.
@@ -417,6 +575,27 @@ impl TaskChat {
 
     fn look(&mut self, cx: &mut Context<Self>) {
         let state = self.read_state(cx);
+        if state == ChatState::NeedsPermission
+            && let Some(limits) = self.limits.clone()
+        {
+            let thread = self.thread.clone();
+            // The chat can not change while it tells that it changed.
+            self._answering = cx.spawn(async move |this, cx| {
+                cx.update(|cx| {
+                    permissions::answer_unattended(&thread, limits.may, &limits.folder, cx)
+                });
+                this.update(cx, |this, cx| {
+                    let state = this.read_state(cx);
+                    this.change_state(state, cx);
+                })
+                .ok();
+            });
+            return;
+        }
+        self.change_state(state, cx);
+    }
+
+    fn change_state(&mut self, state: ChatState, cx: &mut Context<Self>) {
         if state != self.state {
             self.state = state;
             cx.emit(StateChanged);

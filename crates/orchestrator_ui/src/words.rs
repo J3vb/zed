@@ -163,6 +163,8 @@ mod tests {
             start_after: None,
             model_allowed: false,
             request: None,
+            may: None,
+            context: None,
         };
         let mut task = Task::new(TaskId::nil(), new, 0).unwrap();
         task.state = state;

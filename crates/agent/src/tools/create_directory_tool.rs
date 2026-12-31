@@ -1,6 +1,6 @@
 use super::tool_permissions::{
-    authorize_symlink_access, canonicalize_worktree_roots, detect_symlink_escape,
-    global_skill_settings_kind, sensitive_settings_kind,
+    authorize_symlink_access, detect_symlink_escape, global_skill_settings_kind,
+    sensitive_settings_kind, writable_roots,
 };
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::AgentSettings;
@@ -133,9 +133,17 @@ impl AgentTool for CreateDirectoryTool {
             // — fully replaces the normal permission and symlink-escape prompts
             // here.
             if global_skill_directory.is_none() && !in_project {
+                event_stream
+                    .ensure_unlimited()
+                    .map_err(|error| error.to_string())?;
                 return create_out_of_project_directory(&project, &input, &event_stream, cx).await;
             }
 
+            project
+                .read_with(cx, |project, cx| {
+                    event_stream.ensure_own_copy(&[Path::new(&input.path)], project, cx)
+                })
+                .map_err(|error| error.to_string())?;
             let decision = cx.update(|cx| {
                 decide_permission_for_path(Self::NAME, &input.path, AgentSettings::get_global(cx))
             });
@@ -146,7 +154,7 @@ impl AgentTool for CreateDirectoryTool {
 
             let destination_path: Arc<str> = input.path.as_str().into();
 
-            let canonical_roots = canonicalize_worktree_roots(&project, &fs, cx).await;
+            let canonical_roots = writable_roots(&project, &event_stream, &fs, cx).await;
 
             let symlink_escape_target = project.read_with(cx, |project, cx| {
                 detect_symlink_escape(project, &input.path, &canonical_roots, cx)

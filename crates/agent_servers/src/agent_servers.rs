@@ -14,9 +14,15 @@ use project::{AgentId, Project, agent_server_store::AgentServerStore};
 use acp_thread::AgentConnection;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::Result;
-use gpui::{App, AppContext, Entity, Task};
+use gpui::{App, AppContext, Entity, Global, Task};
 use settings::{AgentConfigOptionValue, SettingsStore};
-use std::{any::Any, rc::Rc, sync::Arc};
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+use util::path_list::PathList;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use acp::test_support::{
@@ -27,6 +33,41 @@ pub use acp::{
     AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
     GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
 };
+
+#[derive(Default)]
+struct SessionLimits(HashMap<PathBuf, acp_v2::Meta>);
+
+impl Global for SessionLimits {}
+
+/// From now on, chats that an agent opens in this folder get these limits, in the
+/// words of that agent, and no MCP servers. This is for work that nobody watches.
+/// Returns the limits before this.
+pub fn limit_sessions(
+    folder: &Path,
+    limits: Option<acp_v2::Meta>,
+    cx: &mut App,
+) -> Option<acp_v2::Meta> {
+    let folder = real_folder(folder);
+    let all = &mut cx.default_global::<SessionLimits>().0;
+    match limits {
+        Some(limits) => all.insert(folder, limits),
+        None => all.remove(&folder),
+    }
+}
+
+/// Zed can open a folder under another path than was asked, and then the limits must
+/// still count.
+fn real_folder(folder: &Path) -> PathBuf {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf())
+}
+
+pub(crate) fn session_limits(work_dirs: &PathList, cx: &App) -> Option<acp_v2::Meta> {
+    let limits = &cx.try_global::<SessionLimits>()?.0;
+    let folder = work_dirs.ordered_paths().next()?;
+    limits.get(&real_folder(folder)).cloned()
+}
 
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,
@@ -133,4 +174,24 @@ pub fn load_proxy_env(cx: &mut App) -> HashMap<String, String> {
     }
 
     env
+}
+
+#[cfg(all(test, unix))]
+mod limit_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn test_limits_count_for_every_path_of_a_folder(cx: &mut App) {
+        let place = tempfile::tempdir().unwrap();
+        let (folder, link) = (place.path().join("copy"), place.path().join("link"));
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        limit_sessions(&link, Some(acp_v2::Meta::new()), cx);
+        for path in [&folder, &link] {
+            assert!(session_limits(&PathList::new(&[path]), cx).is_some());
+        }
+        assert!(session_limits(&PathList::new(&[place.path()]), cx).is_none());
+        limit_sessions(&folder, None, cx);
+        assert!(session_limits(&PathList::new(&[&link]), cx).is_none());
+    }
 }

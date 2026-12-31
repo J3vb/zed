@@ -3891,7 +3891,7 @@ impl ThreadEnvironment for NativeThreadEnvironment {
             };
         }
         let shell = match self.thread.read_with(cx, |thread, cx| {
-            crate::sandboxing::terminal_shell(thread.project().read(cx), cx)
+            crate::sandboxing::terminal_shell(thread.project().read(cx), thread.may(), cx)
         }) {
             Ok(shell) => shell,
             Err(error) => return Task::ready(Err(error)),

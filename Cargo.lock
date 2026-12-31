@@ -13148,6 +13148,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "orchestrator"
 version = "0.1.0"
 dependencies = [
+ "agent_settings",
  "anyhow",
  "serde",
  "serde_json",
@@ -16895,6 +16896,7 @@ dependencies = [
  "acp_thread",
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "agent_ui",
  "anyhow",
@@ -16907,8 +16909,11 @@ dependencies = [
  "language_models",
  "log",
  "my_pcs_ui",
+ "orchestrator",
+ "orchestrator_ui",
  "pc_link",
  "pc_sync",
+ "project",
  "serde",
  "serde_json",
  "settings",
@@ -19181,6 +19186,7 @@ dependencies = [
  "acp_thread",
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "agent_ui",
  "anyhow",
@@ -19192,6 +19198,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "tempfile",
  "ui",
  "util",
  "workspace",

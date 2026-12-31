@@ -18,7 +18,7 @@ use std::{
 use crate::SandboxFallbackDecision;
 use crate::sandboxing::{
     NetworkRequest, SANDBOX_WRITE_EXCEPTIONS, sandbox_protected_paths,
-    sandbox_worktree_writable_paths, sandboxing_enabled_for_project,
+    sandbox_worktree_writable_paths, uses_sandbox,
 };
 use crate::{AgentTool, ThreadEnvironment, ToolCallEventStream, ToolInput};
 
@@ -384,7 +384,7 @@ async fn run_terminal_tool(
         let authorize =
             event_stream.authorize(SharedString::new(input.command.clone()), context, cx);
         let sandboxing =
-            input.sandbox.is_some() && sandboxing_enabled_for_project(project.read(cx), cx);
+            input.sandbox.is_some() && uses_sandbox(project.read(cx), event_stream.may(), cx);
         let is_local_project = project.read(cx).is_local();
         Result::<_, String>::Ok((working_dir, authorize, sandboxing, is_local_project))
     })?;
@@ -613,7 +613,11 @@ async fn run_terminal_tool(
             }
             let (writable_paths, protected_paths) = cx.update(|cx| {
                 (
-                    sandbox_worktree_writable_paths(project.read(cx), cx),
+                    if event_stream.may().is_some() {
+                        event_stream.own_copy().into_iter().collect()
+                    } else {
+                        sandbox_worktree_writable_paths(project.read(cx), cx)
+                    },
                     sandbox_protected_paths(project.read(cx), cx),
                 )
             });

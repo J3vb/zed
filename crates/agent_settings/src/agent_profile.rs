@@ -5,6 +5,7 @@ use collections::IndexMap;
 use convert_case::{Case, Casing as _};
 use fs::Fs;
 use gpui::{App, SharedString};
+use serde::{Deserialize, Serialize};
 use settings::{
     AgentProfileContent, ContextServerPresetContent, LanguageModelSelection, Settings as _,
     SettingsContent, SettingsStore, update_settings_file,
@@ -25,6 +26,14 @@ pub mod builtin_profiles {
     pub fn is_builtin(profile_id: &AgentProfileId) -> bool {
         matches!(profile_id.as_str(), WRITE | ASK | MINIMAL | SCHEDULED)
     }
+}
+
+/// What an agent can do besides reading files, while nobody is there to ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct May {
+    pub change_files: bool,
+    pub run_commands: bool,
+    pub use_internet: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

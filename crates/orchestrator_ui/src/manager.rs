@@ -51,6 +51,15 @@ pub fn now() -> i64 {
     Utc::now().timestamp_millis()
 }
 
+pub struct Unattended {
+    pub title: String,
+    pub prompt: String,
+    /// What the agent also gets with the prompt.
+    pub context: String,
+    pub model: Model,
+    pub may: agent_settings::May,
+}
+
 pub enum OrchestratorEvent {
     /// Something for the person, to show in the chat of the coordinator.
     Problem(String),
@@ -169,11 +178,55 @@ impl Orchestrator {
             wake,
             _subscriptions: subscriptions,
         };
+        this.limit_agents(cx);
         if this.is_connected(cx) {
             this.connected(cx);
         }
         this.changed(cx);
         this
+    }
+
+    /// The person can open the chat of a task before the task itself goes on.
+    fn limit_agents(&self, cx: &mut App) {
+        for task in self.queue.tasks(None) {
+            if let (Some(may), Some(worktree), Some(chat)) = (task.may, &task.worktree, &task.chat)
+            {
+                let agent = project::AgentId::new(chat.agent.clone());
+                task_chats::limit_agent(&agent, Path::new(&worktree.path), Some(may), cx);
+            }
+        }
+    }
+
+    /// Makes a task on this PC for work that nobody watches.
+    pub fn add_unattended(
+        &mut self,
+        folder: PathBuf,
+        work: Unattended,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<TaskId>> {
+        let looking = self.look_up(folder, cx);
+        cx.spawn(async move |this, cx| {
+            let project = looking.await?;
+            let new = NewTask {
+                project: project.key,
+                title: work.title,
+                prompt: work.prompt,
+                kind: orchestrator::Kind::Code,
+                model: Some(work.model),
+                start_after: None,
+                model_allowed: true,
+                request: None,
+                may: Some(work.may),
+                context: Some(work.context),
+            };
+            this.update(cx, |this, cx| this.add(new, this.this_pc(cx), cx))?
+                .await
+        })
+    }
+
+    /// Stops a task, on whichever PC it runs.
+    pub fn stop_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.act(id, Act::Stop, cx)
     }
 
     /// Call this after every change.
