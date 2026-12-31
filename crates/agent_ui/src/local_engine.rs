@@ -12,11 +12,15 @@ use language_models::provider::llama_cpp::LlamaCppServerSettings;
 use rand::{TryRngCore as _, rngs::OsRng};
 use url::Url;
 use util::{
+    ResultExt as _,
     command::{Stdio, new_std_command},
     process::Child,
 };
 
-use crate::local_engine_install::installed_program;
+use crate::{
+    local_engine_install::installed_program,
+    local_model_templates::{ChatTemplate, templates_for_models_in},
+};
 
 const PROGRAM_NAME: &str = "llama-server";
 
@@ -48,6 +52,12 @@ pub(crate) struct EngineConfig {
     sleep_after_minutes: u64,
     context_sizes: BTreeMap<String, u64>,
     api_key: Option<Arc<str>>,
+}
+
+/// What `EngineConfig::prepare` found and wrote.
+pub(crate) struct PreparedEngine {
+    program: PathBuf,
+    has_presets: bool,
 }
 
 impl EngineConfig {
@@ -115,9 +125,8 @@ impl EngineConfig {
 
     /// Writes the options per model, which llama.cpp only takes from a file.
     ///
-    /// Returns the program to run: the user's choice, else what Zed installed, else
-    /// an absolute binary path resolved from safe `PATH` directories.
-    pub async fn prepare(&self, fs: &dyn Fs) -> Result<PathBuf> {
+    /// Reads the start of every model file, so call this away from the main thread.
+    pub async fn prepare(&self, fs: &dyn Fs) -> Result<PreparedEngine> {
         if let Some(program) = &self.program {
             ensure!(
                 is_program_path(program),
@@ -139,14 +148,36 @@ impl EngineConfig {
         let dir = engine_dir();
         fs.create_dir(&dir).await?;
         tighten_unix_dir_permissions(&dir);
+        let templates = match &self.models_dir {
+            Some(models_dir) => templates_for_models_in(models_dir)
+                .log_err()
+                .unwrap_or_default(),
+            None => BTreeMap::default(),
+        };
+        for template in templates.values() {
+            let template_file = dir.join(template.file_name);
+            fs.atomic_write(template_file.clone(), template.content.to_string())
+                .await?;
+            tighten_unix_file_permissions(&template_file);
+        }
+        let presets = self.presets(&templates);
+        let has_presets = !presets.is_empty();
         let presets_file = presets_path();
-        fs.atomic_write(presets_file.clone(), self.presets())
-            .await?;
+        fs.atomic_write(presets_file.clone(), presets).await?;
         tighten_unix_file_permissions(&presets_file);
         // Reset the log file on each start so it never grows without bound.
         let log_file = log_path();
         fs.atomic_write(log_file.clone(), String::new()).await?;
         tighten_unix_file_permissions(&log_file);
+        Ok(PreparedEngine {
+            program: self.find_program(fs).await?,
+            has_presets,
+        })
+    }
+
+    /// The user's choice, else what Zed installed, else an absolute binary path
+    /// resolved from safe `PATH` directories.
+    async fn find_program(&self, fs: &dyn Fs) -> Result<PathBuf> {
         if let Some(program) = &self.program {
             return Ok(program.clone());
         }
@@ -159,15 +190,30 @@ impl EngineConfig {
         )
     }
 
-    fn presets(&self) -> String {
-        self.context_sizes
-            .iter()
+    fn presets(&self, templates: &BTreeMap<String, &ChatTemplate>) -> String {
+        let mut sections: BTreeMap<&str, String> = BTreeMap::default();
+        for (model, size) in &self.context_sizes {
+            sections
+                .entry(model)
+                .or_default()
+                .push_str(&format!("ctx-size = {size}\n"));
+        }
+        for (model, template) in templates {
+            // Relative to the folder the server runs in, because the presets file
+            // can't hold every path.
+            sections
+                .entry(model)
+                .or_default()
+                .push_str(&format!("chat-template-file = {}\n", template.file_name));
+        }
+        sections
+            .into_iter()
             .filter(|(model, _)| is_safe_preset_section_name(model))
-            .map(|(model, size)| format!("[{model}]\nctx-size = {size}\n"))
+            .map(|(model, options)| format!("[{model}]\n{options}"))
             .collect()
     }
 
-    fn arguments(&self) -> Vec<OsString> {
+    fn arguments(&self, has_presets: bool) -> Vec<OsString> {
         let host = if self.allow_network {
             "0.0.0.0"
         } else {
@@ -185,7 +231,7 @@ impl EngineConfig {
         if let Some(models_dir) = &self.models_dir {
             arguments.extend(["--models-dir".into(), models_dir.into()]);
         }
-        if !self.presets().is_empty() {
+        if has_presets {
             arguments.extend(["--models-preset".into(), presets_path().into()]);
         }
         if self.sleep_after_minutes > 0 {
@@ -196,13 +242,13 @@ impl EngineConfig {
     }
 
     /// Starts the server without a model, so that it can download and switch models.
-    pub fn spawn(&self, program: &Path) -> Result<Child> {
-        let mut command = new_std_command(program);
+    pub fn spawn(&self, prepared: &PreparedEngine) -> Result<Child> {
+        let mut command = new_std_command(&prepared.program);
         let working_dir = engine_dir();
         if working_dir.is_dir() {
             command.current_dir(working_dir);
         }
-        command.args(self.arguments());
+        command.args(self.arguments(prepared.has_presets));
         scrub_inherited_environment(&mut command);
         if let Some(api_key) = &self.api_key {
             // Unlike an argument, this doesn't show up in the list of processes.
@@ -428,6 +474,7 @@ pub(crate) fn is_program_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_model_templates::tests::gguf;
     use settings::LlamaCppModelSettingsContent;
 
     fn settings() -> LlamaCppServerSettings {
@@ -466,7 +513,7 @@ mod tests {
     fn listens_on_this_computer_unless_allowed() {
         let url = "http://localhost:18080";
         let config = EngineConfig::new(&LlamaCppServerSettings::default(), url, None).unwrap();
-        let arguments = text(config.arguments());
+        let arguments = text(config.arguments(false));
         assert!(
             arguments.starts_with("--host 127.0.0.1 --port 18080 --no-webui"),
             "{arguments}"
@@ -482,7 +529,7 @@ mod tests {
         assert!(EngineConfig::new(&shared, url, None).is_err());
         assert!(EngineConfig::new(&shared, url, Some("   ".into())).is_err());
         let config = EngineConfig::new(&shared, url, Some("placeholder-key".into())).unwrap();
-        let arguments = text(config.arguments());
+        let arguments = text(config.arguments(false));
         assert!(arguments.starts_with("--host 0.0.0.0 --port 18080 --no-webui"));
         assert!(arguments.contains("--models-dir /models"));
         assert!(arguments.contains("--sleep-idle-seconds 900"));
@@ -512,10 +559,38 @@ mod tests {
         }
         let config = EngineConfig::new(&custom, "http://localhost:1", None).unwrap();
         assert_eq!(
-            config.presets(),
+            config.presets(&BTreeMap::default()),
             "[acme/Tiny-1B-GGUF:Q4_K_M]\nctx-size = 262144\n"
         );
-        assert!(text(config.arguments()).contains("--models-preset"));
+        assert!(text(config.arguments(true)).contains("--models-preset"));
+    }
+
+    #[test]
+    fn presets_replace_a_template_without_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Chonk-Q4", "Chonk-Q8"] {
+            std::fs::write(
+                dir.path().join(format!("{name}.gguf")),
+                gguf("nemochonk", None),
+            )
+            .unwrap();
+        }
+        let mut custom = settings();
+        custom.models.insert(
+            "Chonk-Q8".into(),
+            LlamaCppModelSettingsContent {
+                context_size: Some(65_536),
+                thinking: None,
+            },
+        );
+        let config = EngineConfig::new(&custom, "http://localhost:1", None).unwrap();
+        let templates = templates_for_models_in(dir.path()).unwrap();
+        assert_eq!(
+            config.presets(&templates),
+            "[Chonk-Q4]\nchat-template-file = nemochonk.jinja\n\
+             [Chonk-Q8]\nctx-size = 65536\nchat-template-file = nemochonk.jinja\n\
+             [acme/Tiny-1B-GGUF:Q4_K_M]\nctx-size = 262144\n"
+        );
     }
 
     #[test]

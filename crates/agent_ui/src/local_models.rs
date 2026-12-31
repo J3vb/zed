@@ -897,13 +897,15 @@ impl LocalModelStore {
             }
             let result = async {
                 let config = this.read_with(cx, |this, cx| this.engine_config(cx))??;
-                let program = config.prepare(fs.as_ref()).await?;
-                anyhow::Ok((program, config))
+                cx.background_spawn(async move {
+                    anyhow::Ok((config.prepare(fs.as_ref()).await?, config))
+                })
+                .await
             }
             .await;
             this.update(cx, |this, cx| {
                 this.engine_task = None;
-                match result.and_then(|(program, config)| Ok((config.spawn(&program)?, config))) {
+                match result.and_then(|(prepared, config)| Ok((config.spawn(&prepared)?, config))) {
                     Ok((process, config)) => {
                         this.engine_process = Some(process);
                         this.running_config = Some(config);
