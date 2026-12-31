@@ -14,6 +14,7 @@ mod external_source_prompt;
 mod local_agents_ui;
 mod local_engine;
 mod local_engine_install;
+mod local_model_templates;
 mod local_models;
 mod local_server_ui;
 mod mention_set;
