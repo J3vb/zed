@@ -23,9 +23,7 @@ pub use index::{
     ChangeCallback, IndexStats, ListNotesQuery, NoteIndex, NoteSummary, NoteWatcher, SearchHit,
     SearchNotesQuery, WatchChange, default_index_path,
 };
-pub use mcp::{
-    AuthToken, JsonRpcHandler, McpHandler, McpHttpServer, McpServerConfig, default_token_path,
-};
+pub use mcp::{AuthToken, JsonRpcHandler, McpHandler, McpHttpServer, McpServerConfig};
 pub use project::{
     DetectedGitRemote, ProjectConfigEntry, ProjectInfo, ProjectResolution, ProjectScope,
     ProjectsRegistryFile, ResolutionSource, detect_git_remotes, load_projects_registry,

@@ -252,11 +252,13 @@ fn another_pc_at_the_same_address_is_not_the_laptop(cx: &mut TestAppContext) {
 fn removing_works_on_both_sides(cx: &mut TestAppContext) {
     let (laptop, desktop, _) = set_up(cx);
     connect(&laptop, &desktop, cx);
-    laptop.link.update(cx, |link, cx| link.remove_paired_pc(cx));
-    wait_until(cx, "both to forget", |cx| {
-        status(&laptop, cx) == Status::NotPaired && status(&desktop, cx) == Status::NotPaired
-    });
-    connect(&laptop, &desktop, cx);
+    for pc in [&laptop, &desktop] {
+        pc.link.update(cx, |link, cx| link.remove_paired_pc(cx));
+        wait_until(cx, "both to forget", |cx| {
+            status(&laptop, cx) == Status::NotPaired && status(&desktop, cx) == Status::NotPaired
+        });
+        connect(&laptop, &desktop, cx);
+    }
 }
 
 #[gpui::test]

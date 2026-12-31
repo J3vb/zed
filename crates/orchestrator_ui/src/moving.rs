@@ -324,9 +324,12 @@ async fn try_to_move(
     }
     if let Some(worktree) = task.worktree.clone() {
         let (project, title) = (project.clone(), task.title.clone());
-        cx.background_spawn(async move { worktree::send(&project, &worktree, &title).await })
-            .await
-            .with_context(|| format!("{} stays on this PC", task.title))?;
+        cx.background_spawn(async move {
+            pc_sync::ensure_no_secrets(Path::new(&worktree.path)).await?;
+            worktree::send(&project, &worktree, &title).await
+        })
+        .await
+        .with_context(|| format!("{} stays on this PC", task.title))?;
     }
     if let Some(chat) = &task.chat {
         // The task can also go on in a new chat.

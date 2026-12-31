@@ -49,7 +49,7 @@ use crate::{
     session_files::{SessionFileMap, SessionFiles},
 };
 pub use crate::{
-    git_files::{ChangedFile, Repository},
+    git_files::{ChangedFile, Repository, ensure_no_secrets},
     live_chat::{Files, Moved, other_pc},
     projects::{ProjectFolder, is_same_project},
 };

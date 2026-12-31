@@ -13172,6 +13172,7 @@ dependencies = [
  "chrono",
  "collections",
  "editor",
+ "fs",
  "futures 0.3.34",
  "gpui",
  "language_model",
