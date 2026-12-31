@@ -613,7 +613,7 @@ async fn test_system_prompt(cx: &mut TestAppContext) {
     let ThreadTest { fake, thread, .. } = setup(cx, TestModel::Fake).await;
 
     let shell = thread.read_with(cx, |thread, cx| {
-        crate::sandboxing::terminal_shell_name(thread.project().read(cx), cx)
+        crate::sandboxing::terminal_shell_name(thread.project().read(cx), None, cx)
     });
     thread.update(cx, |thread, _| thread.add_tool(EchoTool));
     thread
@@ -1807,6 +1807,92 @@ async fn test_profiles(cx: &mut TestAppContext) {
         .map(|tool| tool.name.clone())
         .collect();
     assert_eq!(tool_names, vec![InfiniteTool::NAME]);
+}
+
+#[gpui::test]
+async fn test_scheduled_task_only_gets_what_it_may_do(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        fs,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    // Neither a changed profile nor a sandbox that is off gives a task more.
+    fs.insert_file(
+        paths::settings_file(),
+        json!({
+            "agent": {
+                "sandbox_permissions": { "allow_unsandboxed": true },
+                "profiles": {
+                    "scheduled": { "name": "Scheduled", "tools": { "spawn_agent": true, "terminal": true } }
+                }
+            }
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        let environment = Rc::new(FakeThreadEnvironment::default());
+        thread.add_default_tools(environment, cx);
+    });
+    let tools_with = |may: agent_settings::May, is_own_copy: bool, cx: &mut TestAppContext| {
+        thread
+            .update(cx, |thread, cx| {
+                let own_copy = thread
+                    .project()
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .next()
+                    .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                    .filter(|_| is_own_copy);
+                thread.set_may(may, own_copy, cx);
+                thread.send(ClientUserMessageId::new(), ["test"], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let completion = fake.pending_completions().pop().unwrap();
+        fake.end_last(&model);
+        cx.run_until_parked();
+        completion.tools
+    };
+    let names = |tools: &[language_model::LanguageModelRequestTool]| -> Vec<String> {
+        tools.iter().map(|tool| tool.name.clone()).collect()
+    };
+    let read_only = names(&tools_with(Default::default(), true, cx));
+    assert!(read_only.contains(&"read_file".to_string()));
+    for tool in ["terminal", "write_file", "fetch", "spawn_agent"] {
+        assert!(!read_only.contains(&tool.to_string()), "{tool}");
+    }
+    let commands = tools_with(
+        agent_settings::May {
+            run_commands: true,
+            ..Default::default()
+        },
+        true,
+        cx,
+    );
+    assert!(!names(&commands).contains(&"write_file".to_string()));
+    let terminal = commands
+        .iter()
+        .find(|tool| tool.name == "terminal")
+        .unwrap();
+    assert!(
+        format!("{terminal:?}").contains("unsandboxed"),
+        "commands run in the sandbox, also when it is off for other chats"
+    );
+    let everything = agent_settings::May {
+        change_files: true,
+        run_commands: true,
+        use_internet: true,
+    };
+    let in_the_project = names(&tools_with(everything, false, cx));
+    assert!(in_the_project.contains(&"fetch".to_string()));
+    for tool in ["terminal", "write_file", "delete_path"] {
+        assert!(!in_the_project.contains(&tool.to_string()), "{tool}");
+    }
 }
 
 #[gpui::test]

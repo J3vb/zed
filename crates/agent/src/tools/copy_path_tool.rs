@@ -1,6 +1,6 @@
 use super::tool_permissions::{
-    authorize_symlink_escapes, canonicalize_worktree_roots, collect_symlink_escapes,
-    global_skill_settings_kind, sensitive_settings_kind,
+    authorize_symlink_escapes, collect_symlink_escapes, global_skill_settings_kind,
+    sensitive_settings_kind, writable_roots,
 };
 use crate::{
     AgentTool, GlobalSkillFiles, ToolCallEventStream, ToolInput, ToolPermissionDecision,
@@ -91,6 +91,11 @@ impl AgentTool for CopyPathTool {
         let project = self.project.clone();
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|e| e.to_string())?;
+            project
+                .read_with(cx, |project, cx| {
+                    event_stream.ensure_own_copy(&[Path::new(&input.source_path), Path::new(&input.destination_path)], project, cx)
+                })
+                .map_err(|error| error.to_string())?;
             let paths = vec![input.source_path.clone(), input.destination_path.clone()];
             let decision = cx.update(|cx| {
                 decide_permission_for_paths(Self::NAME, &paths, &AgentSettings::get_global(cx))
@@ -100,7 +105,7 @@ impl AgentTool for CopyPathTool {
             }
 
             let fs = project.read_with(cx, |project, _cx| project.fs().clone());
-            let canonical_roots = canonicalize_worktree_roots(&project, &fs, cx).await;
+            let canonical_roots = writable_roots(&project, &event_stream, &fs, cx).await;
 
             let global_skill_files = cx.update(|cx| GlobalSkillFiles::for_project(&project, cx));
             let global_source_path = global_skill_files

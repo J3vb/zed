@@ -90,6 +90,8 @@ impl NewTaskDialog {
             model: self.model.clone(),
             start_after: self.start_after,
             request: None,
+            may: None,
+            context: None,
         };
         let pc = self.pc;
         let adding = self

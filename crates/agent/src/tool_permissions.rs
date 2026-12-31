@@ -477,6 +477,25 @@ pub fn decide_permission_from_settings(
     )
 }
 
+/// For a scheduled task, where nobody can confirm anything. The person already said
+/// that the agent may use this tool, so only rules for certain inputs still count.
+pub fn decide_permission_unattended(
+    tool_name: &str,
+    inputs: &[String],
+    settings: &AgentSettings,
+) -> ToolPermissionDecision {
+    let decision = decide_permission_from_settings(tool_name, inputs, settings);
+    if decision != ToolPermissionDecision::Confirm {
+        return decision;
+    }
+    let mut permissions = settings.tool_permissions.clone();
+    permissions.default = ToolPermissionMode::Allow;
+    if let Some(rules) = permissions.tools.get_mut(tool_name) {
+        rules.default = Some(ToolPermissionMode::Allow);
+    }
+    ToolPermissionDecision::from_input(tool_name, inputs, &permissions, ShellKind::system())
+}
+
 /// Normalizes a path by collapsing `.` and `..` segments without touching the filesystem.
 pub fn normalize_path(raw: &str) -> String {
     let is_absolute = Path::new(raw).has_root();

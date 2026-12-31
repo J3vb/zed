@@ -287,6 +287,8 @@ async fn start_tasks(
                     start_after,
                     model_allowed: false,
                     request,
+                    may: None,
+                    context: None,
                 };
                 anyhow::Ok(orchestrator.add(new, pc, cx))
             })

@@ -1,6 +1,6 @@
 use super::tool_permissions::{
-    authorize_symlink_access, canonicalize_worktree_roots, detect_symlink_escape,
-    global_skill_settings_kind, sensitive_settings_kind,
+    authorize_symlink_access, detect_symlink_escape, global_skill_settings_kind,
+    sensitive_settings_kind, writable_roots,
 };
 use crate::{
     AgentTool, GlobalSkillFiles, ToolCallEventStream, ToolInput, ToolPermissionDecision,
@@ -86,6 +86,11 @@ impl AgentTool for DeletePathTool {
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|e| e.to_string())?;
             let path = input.path;
+            project
+                .read_with(cx, |project, cx| {
+                    event_stream.ensure_own_copy(&[Path::new(&path)], project, cx)
+                })
+                .map_err(|error| error.to_string())?;
 
             let decision = cx.update(|cx| {
                 decide_permission_for_path(Self::NAME, &path, AgentSettings::get_global(cx))
@@ -96,7 +101,7 @@ impl AgentTool for DeletePathTool {
             }
 
             let fs = project.read_with(cx, |project, _cx| project.fs().clone());
-            let canonical_roots = canonicalize_worktree_roots(&project, &fs, cx).await;
+            let canonical_roots = writable_roots(&project, &event_stream, &fs, cx).await;
 
             let global_skill_files = cx.update(|cx| GlobalSkillFiles::for_project(&project, cx));
             if global_skill_files
@@ -429,6 +434,68 @@ mod tests {
                 Ok(Ok(crate::ThreadEvent::ToolCallAuthorization(_)))
             ),
             "Deleting the skills root should fail before requesting authorization",
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_scheduled_task_only_changes_its_own_copy(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "copy": { "old.rs": "", ".claude": { "settings.json": "{}" } },
+                "library": { "lib.rs": "" }
+            }),
+        )
+        .await;
+        fs.create_symlink(
+            path!("/root/copy/link").as_ref(),
+            PathBuf::from("../library"),
+        )
+        .await
+        .unwrap();
+        let project = Project::test(fs.clone(), [path!("/root/copy").as_ref()], cx).await;
+        // What going to a definition in a library does.
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path!("/root/library"), false, cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        let action_log = cx.new(|_| ActionLog::new(project.clone()));
+        let tool = Arc::new(DeletePathTool::new(project, action_log));
+        let grants = crate::sandboxing::ThreadSandboxGrants::limited(
+            agent_settings::May {
+                change_files: true,
+                ..Default::default()
+            },
+            Some(PathBuf::from(path!("/root/copy"))),
+        );
+        let grants = std::rc::Rc::new(std::cell::RefCell::new(grants));
+        for (file, is_deleted) in [
+            (path!("/root/library/lib.rs"), false),
+            ("copy/link/lib.rs", false),
+            ("copy/.claude/settings.json", false),
+            ("copy/old.rs", true),
+        ] {
+            let (event_stream, _receiver) = ToolCallEventStream::test_with_grants(grants.clone());
+            let result = cx
+                .update(|cx| {
+                    tool.clone().run(
+                        ToolInput::resolved(DeletePathToolInput { path: file.into() }),
+                        event_stream,
+                        cx,
+                    )
+                })
+                .await;
+            assert_eq!(result.is_ok(), is_deleted, "{file}: {result:?}");
+        }
+        assert!(
+            fs.is_file(path!("/root/library/lib.rs").as_ref()).await,
+            "the library is not changed"
         );
     }
 

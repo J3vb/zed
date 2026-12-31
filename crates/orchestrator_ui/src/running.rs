@@ -104,6 +104,10 @@ pub(crate) async fn start(
     let path = PathBuf::from(&worktree.path);
     trust(&project, &path, cx).await?;
     ensure_wanted(this, id, run, cx)?;
+    if task.may.is_some() {
+        let agent = AgentId::new(model.agent.clone());
+        cx.update(|cx| task_chats::limit_agent(&agent, &path, task.may, cx));
+    }
 
     let known = task.chat.clone().filter(|chat| chat.agent == model.agent);
     let chat = match known {
@@ -112,6 +116,9 @@ pub(crate) async fn start(
                 .await
                 .map_err(|error| with_sign_in(error, &model.agent))?;
             ensure_wanted(this, id, run, cx)?;
+            if let Some(may) = task.may {
+                task_chats::limit(&chat, may, path.clone(), cx).await?;
+            }
             if let Some(model) = &model.model {
                 set_model(&chat, model, cx)?;
             }
@@ -122,6 +129,7 @@ pub(crate) async fn start(
             chat
         }
         None => {
+            let context = task.context.clone().map(task_chats::context_block);
             // Another agent does not know what was said before.
             let message = match (&task.chat, message == task.prompt) {
                 (Some(_), false) => format!(
@@ -144,8 +152,13 @@ pub(crate) async fn start(
                     agent: AgentId::new(model.agent.clone()),
                     model: model.model.clone(),
                     profile,
+                    may: task.may,
                     title: task.title.clone().into(),
-                    prompt: vec![message.into()],
+                    prompt: match context {
+                        // The label of the context comes right after the text.
+                        Some(context) => vec![format!("{message} ").into(), context],
+                        None => vec![message.into()],
+                    },
                 },
                 cx,
             )
@@ -376,12 +389,20 @@ impl Orchestrator {
         let Some(folder) = self.running.get(&id).map(|running| running.folder.clone()) else {
             return Ok(());
         };
-        let settings = self.queue.settings().clone();
+        // The choices for work that nobody watches come before the settings, and
+        // `task_chats` already gave the answer that they allow.
+        let settings = self
+            .queue
+            .task(id)
+            .is_ok_and(|task| task.may.is_none())
+            .then(|| self.queue.settings().clone());
         // The chat can not change while it tells that it changed.
         cx.spawn({
             let thread = thread.clone();
             async move |this, cx| {
-                cx.update(|cx| chat::answer_from_settings(&thread, &settings, &folder, cx));
+                if let Some(settings) = settings {
+                    cx.update(|cx| chat::answer_from_settings(&thread, &settings, &folder, cx));
+                }
                 this.update(cx, |this, cx| {
                     let Some(problem) = chat::problem(thread.read(cx), cx) else {
                         return;
