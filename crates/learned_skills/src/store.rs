@@ -222,6 +222,8 @@ pub(crate) struct Waiting {
 pub(crate) struct SeenChat {
     pub chat: ChatLink,
     pub kind: String,
+    /// How many questions it had when Zed looked back at it.
+    pub questions: usize,
     pub project: Option<SkillProject>,
     pub read_text_from_others: bool,
     pub changed_at: DateTime<Utc>,

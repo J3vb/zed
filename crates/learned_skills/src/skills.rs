@@ -616,6 +616,15 @@ impl Skills {
         if task_chats::is_task_chat(&session, cx) || !self.may_learn() {
             return;
         }
+        // Some agents play an old chat again when it is opened.
+        let is_seen = self
+            .store
+            .chats
+            .get(&captured.link.session)
+            .is_some_and(|seen| seen.questions == captured.questions);
+        if is_seen {
+            return;
+        }
         let mut captured = captured;
         captured.read_text_from_others |= self.read_text_from_others.contains(&session);
         self.queue
@@ -943,6 +952,7 @@ pub(crate) fn learn_in(store: &mut Store, lesson: Lesson, now: DateTime<Utc>) ->
         SeenChat {
             chat: chat.link.clone(),
             kind: looked_back.kind,
+            questions: chat.questions,
             project: project.clone(),
             read_text_from_others: chat.read_text_from_others,
             changed_at: now,
