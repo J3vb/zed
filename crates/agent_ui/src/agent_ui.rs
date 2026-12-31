@@ -85,8 +85,8 @@ pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
 pub use conversation_view::open_markdown_in_workspace;
 pub use conversation_view::{
-    ConversationView, StateChange, add_chat_banner, add_message_box_button, set_chat_start_note,
-    set_connections_elsewhere, set_profile_note,
+    ConversationView, StateChange, add_chat_banner, add_message_box_button, set_chat_end_note,
+    set_chat_start_note, set_connections_elsewhere, set_profile_note,
 };
 pub use external_source_prompt::ExternalSourcePrompt;
 pub(crate) use mode_selector::ModeSelector;

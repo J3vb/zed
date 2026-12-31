@@ -405,6 +405,21 @@ impl ContextServerStore {
             .collect()
     }
 
+    /// The servers for agents like Claude Code: the configured ones, and the ones
+    /// that are part of Zed itself, which have an address but no settings.
+    pub fn server_ids_for_external_agents(&self) -> Vec<ContextServerId> {
+        let mut ids = self.configured_server_ids();
+        ids.extend(self.servers.iter().filter_map(|(id, state)| {
+            let is_built_in = !self.context_server_settings.contains_key(&id.0)
+                && matches!(
+                    *state.configuration(),
+                    ContextServerConfiguration::Http { .. }
+                );
+            is_built_in.then(|| id.clone())
+        }));
+        ids
+    }
+
     #[cfg(feature = "test-support")]
     pub fn test(
         registry: Entity<ContextServerDescriptorRegistry>,

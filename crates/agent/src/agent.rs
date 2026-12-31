@@ -1233,6 +1233,19 @@ impl NativeAgent {
             })
         };
 
+        let learned_skills_task = if global_skills_are_remote(project.read(cx)) {
+            Task::ready(Vec::new())
+        } else {
+            let folders = worktrees
+                .iter()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect();
+            match cx.try_global::<agent_skills::LearnedSkills>() {
+                Some(learned) => (learned.0.clone())(folders, cx),
+                None => Task::ready(Vec::new()),
+            }
+        };
+
         // Load project-local skills, but only from worktrees the user has
         // trusted. Skills in `.agents/skills/` ship with the project; a
         // freshly cloned untrusted repo can carry hostile descriptions or
@@ -1367,7 +1380,8 @@ impl NativeAgent {
             // global vs. project-local skills via the source label.
             // Project-overrides-global is applied below, only for the
             // model-facing catalog.
-            let global_skills = global_skills_task.await;
+            let mut global_skills = global_skills_task.await;
+            global_skills.extend(learned_skills_task.await.into_iter().map(Ok));
             let project_skills_results = project_skills_task.await;
             let (skills, skill_errors) =
                 combine_skills(global_skills, project_skills_results.into_iter().flatten());
@@ -1651,6 +1665,8 @@ impl NativeAgent {
             for skill in state.skills.iter() {
                 match &skill.source {
                     SkillSource::BuiltIn => {}
+                    // They have a page of their own.
+                    SkillSource::Global if skill.is_learned() => {}
                     SkillSource::Global => match &mut project_remote_global_skills {
                         Some(remote_skills) => remote_skills.push(skill.clone()),
                         None => {

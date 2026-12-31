@@ -11,7 +11,10 @@ use super::*;
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/shop", json!({ "main.py": "" })).await;
     cx.update(|cx| {
+        <dyn fs::Fs>::set_global(fs.clone(), cx);
         agent::ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
@@ -19,9 +22,6 @@ async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
             .items([gpui::MenuItem::action("New Window", workspace::NewWindow)])]);
         init(cx);
     });
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/shop", json!({ "main.py": "" })).await;
-    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
     let project = Project::test(fs, ["/shop".as_ref()], cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));

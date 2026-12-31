@@ -6,7 +6,7 @@ use const_format::{concatcp, formatcp};
 use fs::Fs;
 use futures::StreamExt;
 pub use global_skill_paths::*;
-use gpui::{App, EntityId, Global, SharedString};
+use gpui::{App, EntityId, Global, SharedString, Task};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -263,6 +263,24 @@ impl Global for SkillIndex {}
 pub struct SkillsUpdatedHook(pub Rc<dyn Fn(&mut App)>);
 
 impl Global for SkillsUpdatedHook {}
+
+type SkillsForFolders = Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Task<Vec<Skill>>>;
+
+/// The skills that Zed made by itself, for the folders that are open.
+pub struct LearnedSkills(pub SkillsForFolders);
+
+impl Global for LearnedSkills {}
+
+/// Where the skills are that Zed made by itself. Only Zed writes there.
+pub fn learned_skills_dir() -> PathBuf {
+    paths::data_dir().join("learned_skills")
+}
+
+impl Skill {
+    pub fn is_learned(&self) -> bool {
+        self.source == SkillSource::Global && self.skill_file_path.starts_with(learned_skills_dir())
+    }
+}
 
 /// Just the frontmatter, used for parsing
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -19,6 +19,7 @@ editor.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language_model.workspace = true
+learned_skills.workspace = true
 menu.workspace = true
 orchestrator_ui.workspace = true
 project.workspace = true
