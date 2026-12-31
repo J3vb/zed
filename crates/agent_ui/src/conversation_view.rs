@@ -934,6 +934,18 @@ pub fn set_chat_start_note(
     cx.set_global(ChatStartNote(Rc::new(note)));
 }
 
+struct ChatEndNote(Rc<ChatNote>);
+
+impl gpui::Global for ChatEndNote {}
+
+/// Shows something under the last message of a chat.
+pub fn set_chat_end_note(
+    note: impl Fn(&Entity<AcpThread>, &App) -> Option<AnyElement> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(ChatEndNote(Rc::new(note)));
+}
+
 struct ProfileNote(Rc<ChatNote>);
 
 impl gpui::Global for ProfileNote {}

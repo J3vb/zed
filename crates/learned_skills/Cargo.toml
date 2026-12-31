@@ -1,0 +1,25 @@
+[package]
+name = "learned_skills"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/learned_skills.rs"
+doctest = false
+
+[dependencies]
+acp_thread.workspace = true
+agent_ui.workspace = true
+anyhow.workspace = true
+gpui.workspace = true
+my_pcs_ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true

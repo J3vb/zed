@@ -10164,6 +10164,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "learned_skills"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "agent_ui",
+ "anyhow",
+ "gpui",
+ "my_pcs_ui",
+ "serde",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "leb128"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10193,6 +10209,7 @@ dependencies = [
  "gpui",
  "itertools 0.14.0",
  "language_model",
+ "learned_skills",
  "menu",
  "orchestrator_ui",
  "project",

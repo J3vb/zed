@@ -8,6 +8,7 @@ mod projects_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
+use learned_skills::SkillsPage;
 use orchestrator_ui::UsagePage;
 use scheduled_tasks::ScheduledTasksPage;
 use second_brain_ui::SecondBrainPage;
@@ -38,6 +39,7 @@ pub fn init(cx: &mut App) {
     settings_ui::embed_in_workspace(cx);
     second_brain_ui::init(cx);
     settings_sync::init(cx);
+    learned_skills::init(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         workspace.enable_full_area::<AgentPanel>(cx);
@@ -133,6 +135,7 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
         second_brain_open,
         local_agents_open,
         scheduled_open,
+        skills_open,
         usage_open,
     ) = {
         let workspace = workspace.read(cx);
@@ -142,6 +145,7 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             workspace.page::<SecondBrainPage>().is_some(),
             workspace.page::<LocalAgentsPage>().is_some(),
             workspace.page::<ScheduledTasksPage>().is_some(),
+            workspace.page::<SkillsPage>().is_some(),
             workspace.page::<UsagePage>().is_some(),
         )
     };
@@ -188,6 +192,15 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             scheduled_open,
             update_workspace(workspace, ScheduledTasksPage::open),
         ))
+        .when(learned_skills::is_available(cx), |this| {
+            this.child(menu_item(
+                "left-menu-skills",
+                "Skills",
+                IconName::Sparkle,
+                skills_open,
+                update_workspace(workspace, SkillsPage::open),
+            ))
+        })
         .child(menu_item(
             "left-menu-usage",
             "Usage",
