@@ -2,7 +2,9 @@
 //! see it, and how it gets there when the person asks for that.
 
 use std::{
+    borrow::Cow,
     fs,
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -13,7 +15,7 @@ use util::command::{Stdio, new_command};
 
 use crate::projects::find_repository;
 
-const MAX_SCANNED_FILE: u64 = 1024 * 1024;
+const MAX_SCANNED_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
@@ -150,12 +152,7 @@ async fn commit_and_push_one(root: &Path, repository: &Repository, from: &str) -
         conflicts.trim().is_empty(),
         "there are conflicts. Solve them in the Git panel first"
     );
-    if let Some(place) = find_secret(root).await? {
-        bail!(
-            "{place} looks like a password or key, so nothing was committed or pushed. If it is \
-             not one, commit and push in the Git panel"
-        );
-    }
+    ensure_no_secrets(root).await?;
     if !repository.files.is_empty() {
         git(root, &["add", "--all"]).await?;
         let message = format!("Work in progress from the {from}");
@@ -178,6 +175,17 @@ async fn commit_and_push_one(root: &Path, repository: &Repository, from: &str) -
     Ok(())
 }
 
+/// Fails when a push would send something that looks like a password or key.
+pub async fn ensure_no_secrets(root: &Path) -> Result<()> {
+    if let Some(place) = find_secret(root).await? {
+        bail!(
+            "{place} looks like a password or key, so nothing was committed or pushed. If it is \
+             not one, commit and push in the Git panel"
+        );
+    }
+    Ok(())
+}
+
 /// Looks in everything that a push would send, and tells where a secret is.
 async fn find_secret(root: &Path) -> Result<Option<String>> {
     let status = git(
@@ -193,12 +201,7 @@ async fn find_secret(root: &Path) -> Result<Option<String>> {
             return Ok(Some(file.path));
         }
         // Git does not show what is in new files.
-        let path = root.join(&file.path);
-        if file.is_new
-            && fs::metadata(&path)?.len() <= MAX_SCANNED_FILE
-            && let Ok(text) = fs::read_to_string(&path)
-            && text.lines().any(has_secret)
-        {
+        if file.is_new && new_file_has_secret(&root.join(&file.path))? {
             return Ok(Some(file.path));
         }
     }
@@ -227,6 +230,36 @@ async fn find_secret(root: &Path) -> Result<Option<String>> {
         );
     }
     Ok(secret_in_changes(&changes))
+}
+
+fn new_file_has_secret(path: &Path) -> Result<bool> {
+    // A link is pushed as a link, without the text of the file it points to.
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SCANNED_BYTES)
+        .read_to_end(&mut bytes)?;
+    Ok(text_of(&bytes).is_some_and(|text| text.lines().any(has_secret)))
+}
+
+/// `None` for files that are not text.
+fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    // `>` in Windows PowerShell writes UTF-16.
+    let decode_utf16 = |bytes: &[u8], to_unit: fn([u8; 2]) -> u16| {
+        let units = bytes
+            .chunks_exact(2)
+            .filter_map(|pair| Some(to_unit(pair.try_into().ok()?)))
+            .collect::<Vec<_>>();
+        Cow::Owned(String::from_utf16_lossy(&units))
+    };
+    match bytes {
+        [0xff, 0xfe, text @ ..] => Some(decode_utf16(text, u16::from_le_bytes)),
+        [0xfe, 0xff, text @ ..] => Some(decode_utf16(text, u16::from_be_bytes)),
+        _ if bytes.contains(&0) => None,
+        _ => Some(String::from_utf8_lossy(bytes)),
+    }
 }
 
 fn secret_in_changes(changes: &str) -> Option<String> {
@@ -364,6 +397,22 @@ mod tests {
         run(&pc, &["add", "--all"])?;
         run(&pc, &["commit", "--quiet", "-m", "oops"])?;
         assert!(smol::block_on(commit_and_push(&paths, "desktop")).is_err());
+
+        let secret = "password = \"correct-horse-battery-9\"\n";
+        let long = format!("{}{secret}", "a line without anything\n".repeat(60_000));
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(secret.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let with_other_bytes = [b"caf\xe9\n", secret.as_bytes()].concat();
+        for text in [long.into_bytes(), utf16, with_other_bytes] {
+            let path = temp.path().join("notes.txt");
+            fs::write(&path, text)?;
+            assert!(new_file_has_secret(&path)?);
+        }
+        let picture = temp.path().join("picture.png");
+        fs::write(&picture, [&[0u8; 8], secret.as_bytes()].concat())?;
+        assert!(!new_file_has_secret(&picture)?);
 
         assert!(has_secret("password = \"correct-horse-battery-9\""));
         assert!(!has_secret("let password = read_password_from_keychain();"));

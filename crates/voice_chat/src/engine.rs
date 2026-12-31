@@ -251,14 +251,22 @@ impl Speaker {
                     if !is_current() {
                         continue;
                     }
-                    let Some(audio) = audio else {
-                        log::warn!("voice: a sentence could not be spoken");
-                        continue;
+                    let (samples, sample_rate) = match audio {
+                        Some(audio) => (
+                            audio.samples().to_vec(),
+                            u32::try_from(audio.sample_rate())?,
+                        ),
+                        None => {
+                            log::warn!("voice: a sentence could not be spoken");
+                            // Without an answer the session thinks that it still speaks, and
+                            // then never turns the microphone off after silence.
+                            (Vec::new(), audio::VOICE_INPUT_SAMPLE_RATE)
+                        }
                     };
                     events.unbounded_send(VoiceEvent::Speech {
                         answer: sentence.answer,
-                        samples: audio.samples().to_vec(),
-                        sample_rate: u32::try_from(audio.sample_rate())?,
+                        samples,
+                        sample_rate,
                     })?;
                 }
                 Ok(())

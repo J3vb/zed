@@ -216,9 +216,18 @@ fn select(
     true
 }
 
-/// Returns whether there was a question with this answer.
-pub(crate) fn answer(thread: &Entity<AcpThread>, answer: Answer, cx: &mut App) -> bool {
+/// Returns whether this question was still open and has this answer. Another one can
+/// have taken its place since the person saw it.
+pub(crate) fn answer(
+    thread: &Entity<AcpThread>,
+    answer: Answer,
+    seen: &Question,
+    cx: &mut App,
+) -> bool {
     thread.update(cx, |thread, cx| {
+        if question(thread, cx).as_ref() != Some(seen) {
+            return false;
+        }
         let Some(id) = first_request(thread).map(|request| request.id) else {
             return false;
         };
@@ -375,7 +384,57 @@ pub(crate) fn test_run(thread: &AcpThread, cx: &App) -> Option<TestRun> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use acp_thread::{AgentConnection as _, PermissionOptions, StubAgentConnection};
+    use agent_client_protocol::v1::schema as acp_v1;
+    use gpui::TestAppContext;
+    use project::Project;
+    use util::path_list::PathList;
+
     use super::*;
+
+    #[gpui::test]
+    async fn test_an_answer_only_goes_to_the_question_that_was_seen(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let connection = Rc::new(StubAgentConnection::new());
+        let starting =
+            cx.update(|cx| connection.new_session(project, PathList::new::<&Path>(&[]), cx));
+        let thread = starting.await.unwrap();
+        let ask = |id: &'static str, title: &'static str, cx: &mut TestAppContext| {
+            thread.update(cx, |thread, cx| {
+                let option = |id: &'static str, kind| acp::PermissionOption::new(id, id, kind);
+                thread
+                    .request_tool_call_authorization(
+                        acp_v1::ToolCall::new(id, title).into(),
+                        PermissionOptions::Flat(vec![
+                            option("allow", acp::PermissionOptionKind::AllowOnce),
+                            option("deny", acp::PermissionOptionKind::RejectOnce),
+                        ]),
+                        AuthorizationKind::PermissionGrant,
+                        cx,
+                    )
+                    .unwrap()
+            })
+        };
+        let _first = ask("first", "Read the notes", cx);
+        let seen = thread.read_with(cx, question).unwrap();
+        assert_eq!(seen.details, "Read the notes");
+        let _second = ask("second", "Delete the notes", cx);
+
+        assert!(cx.update(|cx| answer(&thread, Answer::AllowOnce, &seen, cx)));
+        let open = thread.read_with(cx, question).unwrap();
+        assert_eq!(open.details, "Delete the notes");
+
+        assert!(!cx.update(|cx| answer(&thread, Answer::AllowOnce, &seen, cx)));
+        assert_eq!(thread.read_with(cx, question), Some(open.clone()));
+        assert!(cx.update(|cx| answer(&thread, Answer::Deny, &open, cx)));
+        assert_eq!(thread.read_with(cx, question), None);
+    }
 
     #[test]
     fn test_only_files_of_the_worktree_are_own_files() {

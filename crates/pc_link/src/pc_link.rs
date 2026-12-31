@@ -239,6 +239,7 @@ struct Connected {
     outgoing: mpsc::UnboundedSender<Frame>,
     waiting: HashMap<u64, oneshot::Sender<Result<Vec<u8>>>>,
     switching: Option<Switching>,
+    ended: Option<oneshot::Receiver<()>>,
     _task: Task<()>,
 }
 
@@ -504,6 +505,21 @@ impl PcLink {
     /// Forgets the other PC. When it is connected, it forgets this one too.
     pub fn remove_paired_pc(&mut self, cx: &mut Context<Self>) {
         self.send(Header::Removed.into()).log_err();
+        let ended = self
+            .connected
+            .as_mut()
+            .and_then(|connected| connected.ended.take());
+        if let Some(ended) = ended
+            && !self.is_server()
+        {
+            // The message still has to go out, and stopping the network would lose it.
+            let network = std::mem::replace(&mut self.network_task, Task::ready(()));
+            cx.spawn(async move |_, _| {
+                ended.await.ok();
+                drop(network);
+            })
+            .detach();
+        }
         self.forget(cx);
     }
 
@@ -653,6 +669,7 @@ impl PcLink {
             pc,
             outgoing,
             mut incoming,
+            ended,
         } = session;
         let is_known = self.known.lock().as_ref() == Some(&pc.id);
         if !is_new && !is_known {
@@ -691,6 +708,7 @@ impl PcLink {
             outgoing,
             waiting: HashMap::default(),
             switching: None,
+            ended: Some(ended),
             _task: task,
         });
         self.was_connected = true;

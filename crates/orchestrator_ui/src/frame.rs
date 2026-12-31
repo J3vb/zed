@@ -594,6 +594,7 @@ impl Frame {
             .collect::<Vec<_>>();
         let count = changes
             .as_ref()
+            .filter(|changes| !changes.is_cut_off)
             .map_or(task.files.len(), |changes| changes.files.len());
         let lines = changes.filter(|_| message.is_none()).map(|changes| {
             uniform_list("changes", changes.lines.len(), move |range, _, cx| {
