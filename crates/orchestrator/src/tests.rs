@@ -34,6 +34,8 @@ fn task(title: &str) -> NewTask {
         start_after: None,
         model_allowed: false,
         request: None,
+        may: None,
+        context: None,
     }
 }
 
@@ -472,6 +474,27 @@ fn test_changes_are_merged_after_approve() {
             repository.git(&["branch", "--format=%(refname:short)"]),
             "dev"
         );
+    });
+}
+
+#[test]
+fn test_changes_that_are_too_long_say_so() {
+    smol::block_on(async {
+        let repository = Repository::new();
+        let worktree = worktree::create(
+            &repository.project(),
+            &repository.worktrees(),
+            Uuid::new_v4(),
+        )
+        .await
+        .unwrap();
+        let folder = Path::new(&worktree.path);
+        fs::write(folder.join("long.txt"), "één line\n".repeat(300_000)).unwrap();
+        fs::write(folder.join("short.txt"), "short\n").unwrap();
+        let changes = worktree::changes(&worktree).await.unwrap();
+        assert!(!changes.contains("short.txt"));
+        assert!(changes.ends_with(&format!("+één line\n{}", worktree::NOT_ALL_CHANGES)));
+        assert_eq!(worktree::changed_files(&worktree).await.unwrap().len(), 2);
     });
 }
 

@@ -2,10 +2,9 @@ use rand::TryRngCore;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -19,7 +18,7 @@ use crate::storage::{AppendNoteRequest, WriteNoteRequest};
 use crate::workspace_project::{project_slug_from_name, with_project_slug};
 use crate::{ListNotesQuery, SearchNotesQuery, SecondBrain, SecondBrainError};
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const HEADER_SESSION_ID: &str = "Mcp-Session-Id";
@@ -57,62 +56,6 @@ impl AuthToken {
         })
     }
 
-    pub fn load_or_create(path: &Path) -> Result<Self, SecondBrainError> {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-                    return Err(SecondBrainError::InvalidConfig(format!(
-                        "Refusing to use non-regular or symlink MCP token file: {}",
-                        path.display()
-                    )));
-                }
-                if metadata.len() > 4096 {
-                    return Err(SecondBrainError::InvalidConfig(
-                        "MCP token file exceeds maximum supported size".to_string(),
-                    ));
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                    {
-                        log::warn!(
-                            "Failed to tighten permissions on MCP token file {}: {error}",
-                            path.display()
-                        );
-                    }
-                }
-                let content = fs::read_to_string(path).map_err(|error| SecondBrainError::Io {
-                    path: path.to_path_buf(),
-                    source: error,
-                })?;
-                return Self::from_string(content);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(SecondBrainError::Io {
-                    path: path.to_path_buf(),
-                    source: error,
-                });
-            }
-        }
-
-        if let Some(parent) = path.parent() {
-            crate::storage::create_private_dir_all(parent)?;
-        }
-
-        let token = Self::generate();
-        let mut file = open_private_token_file(path)?;
-        file.write_all(token.value.as_bytes())
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_all())
-            .map_err(|error| SecondBrainError::Io {
-                path: path.to_path_buf(),
-                source: error,
-            })?;
-        Ok(token)
-    }
-
     pub fn expose(&self) -> &str {
         self.value.as_str()
     }
@@ -132,30 +75,6 @@ impl std::fmt::Display for AuthToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("[REDACTED]")
     }
-}
-
-fn open_private_token_file(path: &Path) -> Result<fs::File, SecondBrainError> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(path).map_err(|error| SecondBrainError::Io {
-        path: path.to_path_buf(),
-        source: error,
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| SecondBrainError::Io {
-                path: path.to_path_buf(),
-                source: error,
-            })?;
-    }
-    Ok(file)
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -184,6 +103,24 @@ impl McpServerConfig {
             token,
             worker_threads: 4,
         }
+    }
+}
+
+/// What answers the requests that [`McpHttpServer`] lets through.
+pub trait JsonRpcHandler: Send + Sync + 'static {
+    fn session_id(&self) -> &str;
+    /// `query` is what comes after the `?` in the address. Returns `None` for
+    /// notifications.
+    fn handle(&self, body: &str, query: &str) -> Option<String>;
+}
+
+impl JsonRpcHandler for McpHandler {
+    fn session_id(&self) -> &str {
+        self.session_id()
+    }
+
+    fn handle(&self, body: &str, _: &str) -> Option<String> {
+        self.handle_json_rpc(body)
     }
 }
 
@@ -745,7 +682,7 @@ impl McpHttpServer {
     }
 
     pub fn start_with_handler(
-        handler: McpHandler,
+        handler: impl JsonRpcHandler,
         config: McpServerConfig,
     ) -> Result<Self, SecondBrainError> {
         // Hard-coded loopback IPv4 address so the server is never reachable from other hosts.
@@ -788,7 +725,7 @@ impl McpHttpServer {
                     while !stop_flag.load(Ordering::Relaxed) {
                         match server.recv() {
                             Ok(request) => {
-                                handle_http_request(request, &handler, &token);
+                                handle_http_request(request, handler.as_ref(), &token);
                             }
                             Err(_) => {
                                 if stop_flag.load(Ordering::Relaxed) {
@@ -848,8 +785,9 @@ impl Drop for McpHttpServer {
     }
 }
 
-fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthToken) {
-    let url_path = request.url().split('?').next().unwrap_or(request.url());
+fn handle_http_request(mut request: Request, handler: &impl JsonRpcHandler, token: &AuthToken) {
+    let (url_path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
+    let query = query.to_string();
     if url_path != "/mcp" {
         respond_plain(request, 404, "Not Found");
         return;
@@ -923,7 +861,7 @@ fn handle_http_request(mut request: Request, handler: &McpHandler, token: &AuthT
                 }
             };
 
-            match handler.handle_json_rpc(&body_text) {
+            match handler.handle(&body_text, &query) {
                 Some(json_body) => {
                     let mut response =
                         Response::from_string(json_body).with_status_code(StatusCode(200));
@@ -1194,14 +1132,6 @@ fn agent_write_tool_definitions() -> Vec<Value> {
             }
         }),
     ]
-}
-
-pub fn default_token_path() -> PathBuf {
-    let base_dir = dirs::config_dir()
-        .or_else(dirs::data_local_dir)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
-        .unwrap_or_else(crate::index::private_fallback_temp_dir);
-    base_dir.join("Zed").join("second_brain.token")
 }
 
 #[cfg(test)]

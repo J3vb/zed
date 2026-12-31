@@ -17,7 +17,7 @@ use crate::{ScheduledTasks, store::Run, texts};
 pub(crate) fn init(cx: &mut App) {
     agent_ui::add_chat_banner(banner, cx);
     agent_ui::set_chat_start_note(start_note, cx);
-    agent_ui::set_profile_note(read_only_note, cx);
+    agent_ui::set_profile_note(may_note, cx);
 }
 
 fn run_of<'a>(chat: &Entity<AcpThread>, cx: &'a App) -> Option<&'a Run> {
@@ -78,9 +78,16 @@ fn banner(
     )
 }
 
-/// In place of the profiles, because a scheduled task cannot change files.
-fn read_only_note(chat: &Entity<AcpThread>, cx: &App) -> Option<AnyElement> {
-    run_of(chat, cx)?;
+/// In place of the profiles, because the person chose this in the task.
+fn may_note(chat: &Entity<AcpThread>, cx: &App) -> Option<AnyElement> {
+    let run = run_of(chat, cx)?;
+    let may = ScheduledTasks::global(cx)?
+        .read(cx)
+        .store()
+        .tasks
+        .get(&run.task_id)
+        .map(|task| task.may)
+        .unwrap_or_default();
     Some(
         h_flex()
             .px_1()
@@ -90,7 +97,7 @@ fn read_only_note(chat: &Entity<AcpThread>, cx: &App) -> Option<AnyElement> {
                     .size(IconSize::XSmall)
                     .color(Color::Muted),
             )
-            .child(note("Read only"))
+            .child(note(texts::may(may)))
             .into_any_element(),
     )
 }
@@ -121,7 +128,8 @@ fn run_of_metadata<'a>(chat: &ThreadMetadata, cx: &'a App) -> Option<&'a Run> {
         .run_of_session(&chat.session_id.as_ref()?.0)
 }
 
-pub(crate) fn open_chat(session: String, window: &mut Window, cx: &mut App) -> Job<Result<()>> {
+/// Opens a chat that this PC knows, with its project.
+pub fn open_chat(session: String, window: &mut Window, cx: &mut App) -> Job<Result<()>> {
     let metadata = ThreadMetadataStore::try_global(cx).and_then(|store| {
         store
             .read(cx)

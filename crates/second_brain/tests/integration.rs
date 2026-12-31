@@ -1422,7 +1422,7 @@ fn benchmark_1000_notes_memory_and_search_latency() {
 
 #[test]
 fn ui_helper_methods_and_token_persistence() {
-    let (notes_root, cache_root, brain) = make_test_brain();
+    let (notes_root, _cache_root, brain) = make_test_brain();
 
     let project_info = brain
         .ensure_project("zephyr", Some("Zephyr UI"))
@@ -1445,12 +1445,6 @@ fn ui_helper_methods_and_token_persistence() {
         .expect("project journal path");
     assert!(project_journal.starts_with("projects/zephyr/journal/"));
 
-    // Token persistence via AuthToken::load_or_create
-    let token_path = cache_root.path().join("second_brain.token");
-    let created_token = AuthToken::load_or_create(&token_path).expect("create token");
-    let reloaded_token = AuthToken::load_or_create(&token_path).expect("reload token");
-    assert!(reloaded_token.verify(created_token.expose()));
-
     // Active workspace propagation to MCP server when cwd is omitted
     write_projects_yaml(
         notes_root.path(),
@@ -1465,9 +1459,10 @@ fn ui_helper_methods_and_token_persistence() {
     .expect("write git config");
     brain.set_active_workspace(Some(repo_dir.path().to_path_buf()));
 
-    let server = start_mcp_server(brain, McpServerConfig::loopback(0, reloaded_token.clone()))
-        .expect("start mcp");
-    let auth_header = format!("Bearer {}", reloaded_token.expose());
+    let token = AuthToken::generate();
+    let server =
+        start_mcp_server(brain, McpServerConfig::loopback(0, token.clone())).expect("start mcp");
+    let auth_header = format!("Bearer {}", token.expose());
     let reply = send_http_request(
         server.port(),
         "POST",

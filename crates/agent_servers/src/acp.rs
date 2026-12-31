@@ -58,7 +58,7 @@ fn mcp_configurations_for_project(
     let store = project.read(cx).context_server_store().read(cx);
     let is_local = project.read(cx).is_local();
     store
-        .configured_server_ids()
+        .server_ids_for_external_agents()
         .iter()
         .filter_map(|id| {
             let configuration = store.configuration_for_server(id)?;

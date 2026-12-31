@@ -5,7 +5,7 @@ use crate::{
     GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool, ListDirectoryTool, MovePathTool,
     ProjectSnapshot, ReadFileTool, RenameTool, SandboxedTerminalTool, SpawnAgentTool,
     SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WebSearchTool,
-    WriteFileTool, decide_permission_from_settings,
+    WriteFileTool, decide_permission_from_settings, decide_permission_unattended,
 };
 use acp_thread::{AgentModelId, ClientUserMessageId, MentionUri, ProcessOutput};
 use action_log::ActionLog;
@@ -14,12 +14,12 @@ use agent_settings::UserAgentsMd;
 use crate::sandboxing::{
     SandboxRequest, ThreadSandbox, ThreadSandboxGrants, sandbox_git_dirs,
     sandbox_worktree_writable_paths, sandboxing_available_for_project,
-    sandboxing_enabled_for_project,
+    sandboxing_enabled_for_project, uses_sandbox,
 };
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{
     AgentProfileId, AgentProfileSettings, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT,
-    SUMMARIZE_THREAD_DETAILED_PROMPT, SUMMARIZE_THREAD_PROMPT, builtin_profiles,
+    May, SUMMARIZE_THREAD_DETAILED_PROMPT, SUMMARIZE_THREAD_PROMPT, builtin_profiles,
 };
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Local, Utc};
@@ -2479,6 +2479,10 @@ impl Thread {
         }
 
         self.profile_id = profile_id.clone();
+        if self.may().is_some() {
+            // The person chose another profile, so they are there to ask.
+            self.sandbox_grants.replace(ThreadSandboxGrants::default());
+        }
 
         // Swap to the profile's preferred model when available.
         if let Some(model) = Self::resolve_profile_model(&self.profile_id, cx) {
@@ -2490,6 +2494,19 @@ impl Thread {
                 .update(cx, |thread, cx| thread.set_profile(profile_id.clone(), cx))
                 .ok();
         }
+    }
+
+    /// Limits this thread to what a scheduled task may do, until the person chooses
+    /// another profile. Files change and commands run only in `own_copy`.
+    pub fn set_may(&mut self, may: May, own_copy: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.set_profile(AgentProfileId(builtin_profiles::SCHEDULED.into()), cx);
+        self.sandbox_grants
+            .replace(ThreadSandboxGrants::limited(may, own_copy));
+        cx.notify();
+    }
+
+    pub fn may(&self) -> Option<May> {
+        self.sandbox_grants.borrow().may()
     }
 
     fn model_to_reset_to(&self, cx: &App) -> Option<LanguageModel> {
@@ -4595,7 +4612,11 @@ impl Thread {
         // Terminal variants are configured by users under the canonical
         // `terminal` name. Expose the one matching the current sandbox state
         // to the model under that name.
-        let use_sandboxed_terminal = sandboxing_enabled_for_project(self.project.read(cx), cx);
+        let may = self
+            .sandbox_grants
+            .borrow()
+            .may_in(self.project.read(cx), cx);
+        let use_sandboxed_terminal = uses_sandbox(self.project.read(cx), may, cx);
 
         // Tools that aren't allowed in restricted workspaces must never be
         // provided to the model while the workspace is restricted, regardless
@@ -4618,9 +4639,13 @@ impl Thread {
                     tool_name.as_ref()
                 };
 
-                if tool.supports_provider(&model.provider_id())
-                    && profile.is_tool_enabled(profile_tool_name)
-                {
+                let is_enabled = match may {
+                    // Without a sandbox nothing would hold a command back.
+                    Some(_) if terminal_variant && !use_sandboxed_terminal => false,
+                    Some(may) => crate::tools::is_allowed_unattended(profile_tool_name, may),
+                    None => profile.is_tool_enabled(profile_tool_name),
+                };
+                if tool.supports_provider(&model.provider_id()) && is_enabled {
                     match (tool_name.as_ref(), use_sandboxed_terminal) {
                         (TerminalTool::NAME, false) | (SandboxedTerminalTool::NAME, true) => {
                             Some((SharedString::from(TerminalTool::NAME), tool.clone()))
@@ -4637,6 +4662,10 @@ impl Thread {
             })
             .filter(|(tool_name, _)| crate::tools::tool_feature_flag_enabled(tool_name, cx))
             .collect::<BTreeMap<_, _>>();
+
+        if may.is_some() {
+            return tools;
+        }
 
         if let Some(role) = &self.role {
             for tool in &role.tools {
@@ -4809,13 +4838,10 @@ impl Thread {
             model_name: self.model().map(|m| m.name().0.to_string()),
             date: Local::now().format("%Y-%m-%d").to_string(),
             user_agents_md,
-            sandboxing: crate::sandboxing::sandboxing_enabled_for_project(
-                self.project.read(cx),
-                cx,
-            ),
+            sandboxing: crate::sandboxing::uses_sandbox(self.project.read(cx), self.may(), cx),
             is_linux: cfg!(target_os = "linux"),
             is_windows: cfg!(target_os = "windows"),
-            shell: crate::sandboxing::terminal_shell_name(self.project.read(cx), cx),
+            shell: crate::sandboxing::terminal_shell_name(self.project.read(cx), self.may(), cx),
         }
         .render(&self.templates)
         .context("failed to build system prompt")
@@ -6120,6 +6146,10 @@ pub(crate) enum SandboxFallbackDecision {
     Deny,
 }
 
+/// What the agent hears when it wants something that only a person can allow.
+const NOBODY_THERE: &str = "This is not allowed. It is a scheduled task, so nobody is there to ask. \
+     Go on without it, and say at the end what you could not do.";
+
 #[derive(Clone)]
 pub struct ToolCallEventStream {
     tool_use_id: LanguageModelToolUseId,
@@ -6220,6 +6250,61 @@ impl ToolCallEventStream {
             sandbox_grants,
             thread,
         }
+    }
+
+    /// What the agent may do when this is a scheduled task. Then nothing asks.
+    pub(crate) fn may(&self) -> Option<May> {
+        self.sandbox_grants.borrow().may()
+    }
+
+    /// The only folder that a scheduled task can change. The project can have more
+    /// folders than that, because Zed adds hidden ones for files outside of it.
+    pub(crate) fn own_copy(&self) -> Option<PathBuf> {
+        self.sandbox_grants.borrow().own_copy().cloned()
+    }
+
+    /// In a scheduled task, an error for each path that is not a normal file of its
+    /// own copy.
+    pub(crate) fn ensure_own_copy(
+        &self,
+        paths: &[&Path],
+        project: &Project,
+        cx: &App,
+    ) -> Result<()> {
+        if self.may().is_none() {
+            return Ok(());
+        }
+        let own_copy = self.own_copy();
+        let is_own_file = |path: &Path| {
+            // Settings of these can run commands.
+            let is_of_settings = path.components().any(|part| {
+                [".git", ".zed", ".claude"]
+                    .iter()
+                    .any(|folder| part.as_os_str().eq_ignore_ascii_case(folder))
+            });
+            let folder = project
+                .find_project_path(path, cx)
+                .and_then(|path| project.worktree_for_id(path.worktree_id, cx))
+                .map(|worktree| worktree.read(cx).abs_path());
+            !is_of_settings && folder.is_some() && folder.as_deref() == own_copy.as_deref()
+        };
+        if paths.iter().all(|path| is_own_file(path)) {
+            Ok(())
+        } else {
+            self.ensure_unlimited()
+        }
+    }
+
+    /// An error in a scheduled task, which cannot get more than it has.
+    pub(crate) fn ensure_unlimited(&self) -> Result<()> {
+        if self.may().is_some() {
+            return Self::nobody_there();
+        }
+        Ok(())
+    }
+
+    fn nobody_there<T>() -> Result<T> {
+        Err(anyhow!(NOBODY_THERE))
     }
 
     /// Whether the owning thread is a subagent, so prompts can say "for this
@@ -6385,9 +6470,14 @@ impl ToolCallEventStream {
 
         let tool_name = context.tool_name.clone();
         let input_values = context.input_values.clone();
+        let decide = if self.may().is_some() {
+            decide_permission_unattended
+        } else {
+            decide_permission_from_settings
+        };
         let check_settings: Box<dyn Fn(&App) -> ToolPermissionDecision> =
             Box::new(move |cx: &App| {
-                decide_permission_from_settings(
+                decide(
                     &tool_name,
                     &input_values,
                     agent_settings::AgentSettings::get_global(cx),
@@ -6429,6 +6519,9 @@ impl ToolCallEventStream {
     ) -> Task<Result<()>> {
         if Self::sandbox_request_covered_by_grants(&request, &self.sandbox_grants, cx) {
             return Task::ready(Ok(()));
+        }
+        if self.may().is_some() {
+            return Task::ready(Self::nobody_there());
         }
 
         let (network_hosts, network_all_hosts) = match &request.network {
@@ -6703,6 +6796,9 @@ impl ToolCallEventStream {
     /// no longer provide isolation and callers may skip host authorization
     /// entirely.
     pub(crate) fn unsandboxed_access_granted(&self, cx: &App) -> bool {
+        if self.may().is_some() {
+            return false;
+        }
         self.unsandboxed_granted_for_thread()
             || self.sandbox_fallback_granted_for_thread()
             || AgentSettings::get_global(cx)
@@ -6735,6 +6831,9 @@ impl ToolCallEventStream {
         retries: usize,
         cx: &mut App,
     ) -> Task<Result<SandboxFallbackDecision>> {
+        if self.may().is_some() {
+            return Task::ready(Ok(SandboxFallbackDecision::Deny));
+        }
         let details = acp_thread::SandboxFallbackAuthorizationDetails {
             command,
             reason,
@@ -6887,6 +6986,9 @@ impl ToolCallEventStream {
         options: Vec<acp_v2::PermissionOption>,
         cx: &mut App,
     ) -> Task<Result<acp_v2::PermissionOptionId>> {
+        if self.may().is_some() {
+            return Task::ready(Self::nobody_there());
+        }
         let options = acp_thread::PermissionOptions::Flat(options);
         let stream = self.stream.clone();
         let tool_call_id = self.tool_call_id.clone();
@@ -6938,6 +7040,9 @@ impl ToolCallEventStream {
         schema: acp_v2::ElicitationSchema,
         cx: &mut App,
     ) -> Task<Result<acp_v2::CreateElicitationResponse>> {
+        if self.may().is_some() {
+            return Task::ready(Self::nobody_there());
+        }
         let stream = self.stream.clone();
         let tool_call_id = self.tool_call_id.clone();
         cx.spawn(async move |_cx| {
@@ -6991,6 +7096,9 @@ impl ToolCallEventStream {
                 }
                 ToolPermissionDecision::Confirm => {}
             }
+        }
+        if self.may().is_some() {
+            return Task::ready(Self::nobody_there());
         }
 
         let fs = self.fs.clone();

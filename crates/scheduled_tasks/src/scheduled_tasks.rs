@@ -21,7 +21,6 @@ use std::{
     time::Duration,
 };
 
-use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use db::kvp::KeyValueStore;
@@ -29,27 +28,27 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, Task as Job,
     TaskExt as _, WeakEntity,
 };
+use orchestrator::{Ending, Problem, State, TaskId};
+use orchestrator_ui::{Orchestrator, Unattended};
 use pc_link::{PcKind, PcLink, PcLinkEvent};
 use pc_sync::PcSync;
 use serde::{Deserialize, Serialize};
-use task_chats::{ChatState, NewTaskChat, StateChanged, TaskChat};
+use task_chats::{ChatState, NewTaskChat, StateChanged, TaskChat, context_block};
 use util::{ResultExt as _, path_list::PathList};
 
 use crate::{
     git_changes::ProjectPlace,
     schedule::{Due, covers_from, due, next_time, runs_on},
-    store::{FilesNotInGit, Store},
+    store::{Changes, FilesNotInGit, Store, needs_own_copy},
 };
 
 pub use crate::{
-    chat_notes::{thread_icon, thread_line},
+    chat_notes::{open_chat, thread_icon, thread_line},
     page::ScheduledTasksPage,
     schedule::{Repeat, WhenOff},
     store::{NotIncluded, Run, RunState, Task, TaskProject},
 };
 
-/// Hidden from the list of profiles, see `AgentProfile::available_profiles`.
-const PROFILE: &str = agent_settings::builtin_profiles::SCHEDULED;
 const STORE_KEY: &str = "scheduled_tasks";
 const SHARE: &str = "scheduled-tasks/share";
 const ASK: &str = "scheduled-tasks/ask";
@@ -100,6 +99,13 @@ struct Active {
     chat: Option<Entity<TaskChat>>,
     _changes: Option<Subscription>,
     _starting: Job<()>,
+}
+
+/// What does a run: a chat in the project, or a task of the Coordinator in its own
+/// copy of it.
+enum Doing {
+    Chat(Entity<TaskChat>),
+    Work(TaskId),
 }
 
 /// A run that did not happen because of something that is off.
@@ -178,6 +184,10 @@ impl ScheduledTasks {
         })];
         subscriptions.extend(
             PcSync::global(cx).map(|sync| cx.observe(&sync, |this, _, cx| this.look_at_files(cx))),
+        );
+        subscriptions.extend(
+            Orchestrator::global(cx)
+                .map(|orchestrator| cx.observe(&orchestrator, |this, _, cx| this.follow_work(cx))),
         );
         let mut this = Self {
             store: saved.store,
@@ -270,7 +280,8 @@ impl ScheduledTasks {
             .store
             .runs
             .values()
-            .filter(|run| run.pc == this_pc && run.state.is_active())
+            // The Coordinator goes on with its tasks by itself.
+            .filter(|run| run.pc == this_pc && run.state.is_active() && run.work.is_none())
             .cloned()
             .collect();
         for mut run in interrupted {
@@ -494,7 +505,10 @@ impl ScheduledTasks {
             .into_iter()
             .filter_map(|task| {
                 let due = due(task, &self.store.runs, now, &Local)?;
-                if now - due.at < BEFORE_MISSED || self.is_wanted(&task.id) {
+                if now - due.at < BEFORE_MISSED
+                    || self.is_wanted(&task.id)
+                    || self.waits_for_person(&task.id)
+                {
                     return None;
                 }
                 let pc = self.pc_of(task, cx);
@@ -612,15 +626,23 @@ impl ScheduledTasks {
         }
     }
 
+    /// Changes that nobody looked at yet never pile up.
+    fn waits_for_person(&self, task_id: &str) -> bool {
+        self.store.runs_of(task_id).iter().any(|run| {
+            matches!(run.state, RunState::Review(_))
+                || (run.work.is_some() && run.state.is_active())
+        })
+    }
+
     /// One at a time, so that a small PC does not get everything at once after it
     /// was off.
     fn start_next(&mut self, cx: &mut Context<Self>) {
-        let is_busy = self.active.iter().any(|active| {
-            self.store
-                .runs
-                .get(&active.run_id)
-                .is_some_and(|run| run.state == RunState::Working)
-        });
+        let this_pc = self.this_pc(cx);
+        let is_busy = self
+            .store
+            .runs
+            .values()
+            .any(|run| run.pc == this_pc && run.state == RunState::Working);
         if is_busy {
             return;
         }
@@ -643,6 +665,18 @@ impl ScheduledTasks {
                 self.wanted.remove(index);
                 continue;
             };
+            if self.waits_for_person(&task.id) {
+                // Then it is not late because a PC was off.
+                if let Some(due) = self
+                    .wanted
+                    .get_mut(index)
+                    .and_then(|wanted| wanted.due.as_mut())
+                {
+                    due.is_late = false;
+                }
+                index += 1;
+                continue;
+            }
             let model = wanted.model.clone().unwrap_or(task.model.clone());
             // A local model needs time after the PC was started. When it takes too
             // long, the run starts to say what is wrong.
@@ -688,6 +722,7 @@ impl ScheduledTasks {
             started_at: now,
             state: RunState::Working,
             session: None,
+            work: None,
             not_included,
             seen: Default::default(),
             changed_at: now,
@@ -697,7 +732,7 @@ impl ScheduledTasks {
         let starting = cx.spawn({
             let run = run.clone();
             async move |this, cx| {
-                let result = start_chat(&this, &task, &run, model, cx).await;
+                let result = start_run(&this, &task, &run, model, cx).await;
                 this.update(cx, |this, cx| this.started(&run.id, result, cx))
                     .ok();
             }
@@ -714,21 +749,35 @@ impl ScheduledTasks {
     fn started(
         &mut self,
         run_id: &str,
-        result: Result<(Entity<TaskChat>, git_changes::SeenCommits)>,
+        result: Result<(Doing, git_changes::SeenCommits)>,
         cx: &mut Context<Self>,
     ) {
-        let (chat, seen) = match result {
+        let (doing, seen) = match result {
             Ok(started) => started,
             Err(error) => {
-                self.set_state(run_id, RunState::Failed(texts::sentence(&error)), cx);
+                self.set_state(
+                    run_id,
+                    RunState::Failed(texts::sentence(&format!("{error:#}"))),
+                    cx,
+                );
                 return;
             }
         };
         let Some(mut run) = self.store.runs.get(run_id).cloned() else {
             return;
         };
-        run.session = Some(chat.read(cx).session_id(cx).0.to_string());
         run.seen = seen;
+        let chat = match doing {
+            Doing::Chat(chat) => chat,
+            Doing::Work(work) => {
+                run.work = Some(work);
+                self.active.retain(|active| active.run_id != run_id);
+                self.save_run(run, cx);
+                self.follow_work(cx);
+                return;
+            }
+        };
+        run.session = Some(chat.read(cx).session_id(cx).0.to_string());
         let changes = cx.subscribe(&chat, {
             let run_id = run.id.clone();
             move |this, chat, _: &StateChanged, cx| this.follow(&run_id, &chat, cx)
@@ -754,6 +803,38 @@ impl ScheduledTasks {
             ChatState::Failed(reason) => RunState::Failed(reason.to_string()),
         };
         self.set_state(run_id, state, cx);
+    }
+
+    /// Takes over how the tasks of the Coordinator on this PC are doing.
+    fn follow_work(&mut self, cx: &mut Context<Self>) {
+        let Some(orchestrator) = Orchestrator::global(cx) else {
+            return;
+        };
+        let this_pc = self.this_pc(cx);
+        let changed: Vec<Run> = self
+            .store
+            .runs
+            .values()
+            .filter(|run| run.pc == this_pc)
+            .filter_map(|run| {
+                // It can be moved to the other PC.
+                let task = orchestrator.read(cx).task(run.work?, cx)?.row.task;
+                let state = state_of_work(&task, &run.state);
+                let session = task.chat.as_ref().map(|chat| chat.session.clone());
+                (state != run.state || session != run.session).then(|| Run {
+                    state,
+                    session,
+                    ..run.clone()
+                })
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for run in changed {
+            self.save_run(run, cx);
+        }
+        self.start_next(cx);
     }
 
     fn set_state(&mut self, run_id: &str, state: RunState, cx: &mut Context<Self>) {
@@ -787,6 +868,11 @@ impl ScheduledTasks {
                 cx,
             );
         }
+        if let Some(work) = run.work
+            && let Some(orchestrator) = Orchestrator::global(cx)
+        {
+            return orchestrator.update(cx, |orchestrator, cx| orchestrator.stop_task(work, cx));
+        }
         let chat = self
             .active
             .iter()
@@ -801,13 +887,43 @@ impl ScheduledTasks {
     }
 }
 
-async fn start_chat(
+fn state_of_work(task: &orchestrator::Task, before: &RunState) -> RunState {
+    match &task.state {
+        State::Waiting | State::Working { .. } => RunState::Working,
+        State::NeedsInput(problem) => match problem {
+            Problem::Permission(_)
+            | Problem::Question(_)
+            | Problem::UseModel(_)
+            | Problem::Interrupted { .. } => RunState::NeedsInput,
+            Problem::SignIn(_) => RunState::Failed("Claude is not signed in on this PC.".into()),
+            Problem::Stopped { .. } => RunState::Stopped,
+            Problem::Failed(reason) => RunState::Failed(texts::sentence(reason)),
+        },
+        State::Review { .. } => RunState::Review(Changes {
+            files: task.files.len(),
+            tests: task.tests.map(|tests| match tests.failed {
+                0 => "tests pass".to_string(),
+                1 => "1 test fails".to_string(),
+                failed => format!("{failed} tests fail"),
+            }),
+        }),
+        // Throwing away what a failed run left does not make it a run that worked.
+        State::Done(Ending::Discarded)
+            if matches!(before, RunState::Failed(_) | RunState::Stopped) =>
+        {
+            before.clone()
+        }
+        State::Done(_) => RunState::Done,
+    }
+}
+
+async fn start_run(
     tasks: &WeakEntity<ScheduledTasks>,
     task: &Task,
     run: &Run,
     model: String,
     cx: &mut AsyncApp,
-) -> Result<(Entity<TaskChat>, git_changes::SeenCommits)> {
+) -> Result<(Doing, git_changes::SeenCommits)> {
     let sync = cx
         .update(|cx| PcSync::global(cx))
         .context("the list of projects is not there")?;
@@ -860,31 +976,43 @@ async fn start_chat(
             (projects, changes)
         })
         .await;
-    let context = texts::context_for_agent(run, &projects, &not_here, &changes.text);
+    let context = texts::context_for_agent(run, task.may, &projects, &not_here, &changes.text);
+    let (agent, model) = models::agent_and_model(&model);
+    if needs_own_copy(task.may) {
+        let [folder] = folders.paths() else {
+            anyhow::bail!("a task can only change a project that has one folder");
+        };
+        let orchestrator = cx
+            .update(|cx| Orchestrator::global(cx))
+            .context("the Coordinator is off")?;
+        let work = Unattended {
+            title: task.name.clone(),
+            prompt: task.prompt.clone(),
+            context,
+            model: orchestrator::Model {
+                agent: agent.to_string(),
+                model,
+                name: task.model_name.clone(),
+            },
+            may: task.may,
+        };
+        let adding = orchestrator.update(cx, |orchestrator, cx| {
+            orchestrator.add_unattended(folder.clone(), work, cx)
+        });
+        return Ok((Doing::Work(adding.await?), changes.seen));
+    }
     let chat = task_chats::start(
         NewTaskChat {
             folders,
-            agent: agent::ZED_AGENT_ID.clone(),
-            model: Some(model),
-            profile: Some(PROFILE.into()),
+            agent,
+            model,
+            profile: None,
+            may: Some(task.may),
             title: task.name.clone().into(),
             prompt: vec![format!("{} ", task.prompt).into(), context_block(context)],
         },
         cx,
     )
     .await?;
-    Ok((chat, changes.seen))
-}
-
-/// The chat shows this as a small label after the prompt.
-fn context_block(text: String) -> acp::ContentBlock {
-    let uri = acp_thread::MentionUri::GitDiff {
-        base_ref: "the last run".into(),
-    };
-    acp::ContentBlock::Resource(acp::EmbeddedResource::new(
-        acp::EmbeddedResourceResource::TextResourceContents(acp::TextResourceContents::new(
-            text,
-            uri.to_uri().to_string(),
-        )),
-    ))
+    Ok((Doing::Chat(chat), changes.seen))
 }

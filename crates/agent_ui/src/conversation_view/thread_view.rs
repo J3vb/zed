@@ -7868,9 +7868,17 @@ impl ThreadView {
                     let note = (index == 0)
                         .then(|| cx.try_global::<super::ChatStartNote>()?.0(&this.thread, cx))
                         .flatten();
-                    centered_container(match note {
-                        Some(note) => v_flex().child(rendered).child(note).into_any_element(),
-                        None => rendered,
+                    let end_note = (index + 1 == entries.len())
+                        .then(|| cx.try_global::<super::ChatEndNote>()?.0(&this.thread, cx))
+                        .flatten();
+                    centered_container(if note.is_some() || end_note.is_some() {
+                        v_flex()
+                            .child(rendered)
+                            .children(note)
+                            .children(end_note)
+                            .into_any_element()
+                    } else {
+                        rendered
                     })
                     .into_any_element()
                 } else if this.generating_indicator_in_list {

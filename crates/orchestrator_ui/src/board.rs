@@ -67,7 +67,8 @@ pub struct Board {
 pub enum Act {
     Stop,
     Continue,
-    Answer(Answer),
+    /// With the question that the person saw.
+    Answer(Answer, Question),
     RunAgain(bool),
     UseModel(Model),
     AskForChanges(String),

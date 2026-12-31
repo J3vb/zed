@@ -253,18 +253,16 @@ fn question_of_task(shown: &Shown, cx: &App) -> Option<AnyElement> {
     match problem {
         Problem::Permission(_) => {
             let asked = shown.row.question.as_ref()?;
-            let mut actions =
-                vec![side_button("deny", "Deny").on_click(does(id, Act::Answer(Answer::Deny)))];
+            let answer = |answer| does(id, Act::Answer(answer, asked.clone()));
+            let mut actions = vec![side_button("deny", "Deny").on_click(answer(Answer::Deny))];
             if asked.can_allow_always {
                 actions.push(
                     side_button("always-allow", "Always allow")
-                        .on_click(does(id, Act::Answer(Answer::AlwaysAllow))),
+                        .on_click(answer(Answer::AlwaysAllow)),
                 );
             }
-            actions.push(
-                main_button("allow-once", "Allow once")
-                    .on_click(does(id, Act::Answer(Answer::AllowOnce))),
-            );
+            actions
+                .push(main_button("allow-once", "Allow once").on_click(answer(Answer::AllowOnce)));
             Some(question(
                 asked.title.clone(),
                 format!(

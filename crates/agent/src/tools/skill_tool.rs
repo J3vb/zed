@@ -219,8 +219,10 @@ impl AgentTool for SkillTool {
             // Built-in skills ship with Zed and are trusted by default,
             // so they skip the authorization prompt. User-installed skills
             // go through the standard Allow-Once / Always-Allow UX.
-            let is_builtin = skill.source == agent_skills::SkillSource::BuiltIn;
-            if !is_builtin {
+            // The person already saw the ones that Zed made, and can undo them.
+            let is_trusted =
+                skill.source == agent_skills::SkillSource::BuiltIn || skill.is_learned();
+            if !is_trusted {
                 let authorize = cx.update(|cx| {
                     let context =
                         crate::ToolPermissionContext::new(Self::NAME, vec![skill_file_path]);

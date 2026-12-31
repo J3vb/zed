@@ -14,6 +14,9 @@ use util::{ResultExt, markdown::MarkdownEscaped};
 /// collapsed tool-call header. Longer values are truncated with an ellipsis.
 const MAX_INLINE_ARG_LEN: usize = 120;
 
+/// Gives the skills that Zed made to Claude and Codex.
+pub const LEARNED_SKILLS_SERVER: &str = "zed-skills";
+
 /// Generates a tool ID for an MCP tool that can be used in settings.
 ///
 /// The format is `mcp:<server_id>:<tool_name>` to avoid collisions with built-in tools.
@@ -157,6 +160,10 @@ impl ContextServerRegistry {
     }
 
     fn reload_tools_for_server(&mut self, server_id: ContextServerId, cx: &mut Context<Self>) {
+        // This agent gets the same skills through its own `skill` tool.
+        if server_id.0.as_ref() == LEARNED_SKILLS_SERVER {
+            return;
+        }
         let Some(server) = self.server_store.read(cx).get_running_server(&server_id) else {
             return;
         };

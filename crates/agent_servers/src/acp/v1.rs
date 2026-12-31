@@ -1455,12 +1455,18 @@ impl AgentConnection for AcpConnection {
             Err(error) => return Task::ready(Err(error)),
         };
         let name = self.id.0.clone();
-        let mcp_servers = self.mcp_servers_for_project(&project, cx);
+        let limits = crate::session_limits(&work_dirs, cx);
+        let mcp_servers = match limits {
+            Some(_) => Vec::new(),
+            None => self.mcp_servers_for_project(&project, cx),
+        };
 
         cx.spawn(async move |cx| {
             let (response_sender, response_received) = futures::channel::oneshot::channel();
             let (registered, registration_finished) = futures::channel::oneshot::channel();
-            let mut request = directories.into_new_session_request(mcp_servers);
+            let mut request = directories
+                .into_new_session_request(mcp_servers)
+                .meta(limits);
             if self.agent_capabilities.session_capabilities.options.is_some() {
                 // The default-application pass below still runs, so defaults the agent ignored
                 // here (for example, ones that depend on another option) get another chance.
@@ -1629,7 +1635,11 @@ impl AgentConnection for AcpConnection {
             ))));
         }
 
-        let mcp_servers = self.mcp_servers_for_project(&project, cx);
+        let limits = crate::session_limits(&work_dirs, cx);
+        let mcp_servers = match limits {
+            Some(_) => Vec::new(),
+            None => self.mcp_servers_for_project(&project, cx),
+        };
         self.open_or_create_session(
             session_id,
             project,
@@ -1640,7 +1650,9 @@ impl AgentConnection for AcpConnection {
                 Box::pin(async move {
                     let response = ordered_response(
                         &connection,
-                        directories.into_load_session_request(session_id.clone(), mcp_servers),
+                        directories
+                            .into_load_session_request(session_id.clone(), mcp_servers)
+                            .meta(limits),
                         applied,
                     )
                     .await?;
@@ -1668,7 +1680,11 @@ impl AgentConnection for AcpConnection {
             ))));
         }
 
-        let mcp_servers = self.mcp_servers_for_project(&project, cx);
+        let limits = crate::session_limits(&work_dirs, cx);
+        let mcp_servers = match limits {
+            Some(_) => Vec::new(),
+            None => self.mcp_servers_for_project(&project, cx),
+        };
         self.open_or_create_session(
             session_id,
             project,
@@ -1679,7 +1695,9 @@ impl AgentConnection for AcpConnection {
                 Box::pin(async move {
                     let response = ordered_response(
                         &connection,
-                        directories.into_resume_session_request(session_id.clone(), mcp_servers),
+                        directories
+                            .into_resume_session_request(session_id.clone(), mcp_servers)
+                            .meta(limits),
                         applied,
                     )
                     .await?;

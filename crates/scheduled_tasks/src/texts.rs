@@ -1,20 +1,20 @@
 //! The sentences on the screens.
 
+use agent_settings::May;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc, Weekday};
 use pc_link::PcKind;
 
 use crate::{
     git_changes::ProjectPlace,
     schedule::Repeat,
-    store::{NotIncluded, Run, RunState, Task},
+    store::{Changes, NotIncluded, Run, RunState, Task, needs_own_copy},
 };
 
-pub(crate) fn sentence(error: &anyhow::Error) -> String {
-    let text = format!("{error:#}");
+pub(crate) fn sentence(text: &str) -> String {
     let mut letters = text.chars();
     let mut text: String = match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => return text,
+        None => return String::new(),
     };
     if !text.ends_with(['.', '!', '?']) {
         text.push('.');
@@ -98,7 +98,42 @@ pub(crate) fn projects(task: &Task) -> String {
         .iter()
         .map(|project| project.name.as_str())
         .collect();
-    format!("Projects: {}. Read only.", names.join(", "))
+    let word = if names.len() == 1 {
+        "Project"
+    } else {
+        "Projects"
+    };
+    format!("{word}: {}. {}.", names.join(", "), may(task.may))
+}
+
+/// Such as "Changes files and runs commands".
+pub(crate) fn may(may: May) -> String {
+    let parts: Vec<&str> = [
+        (may.change_files, "changes files"),
+        (may.run_commands, "runs commands"),
+        (may.use_internet, "uses the internet"),
+    ]
+    .into_iter()
+    .filter_map(|(is_on, text)| is_on.then_some(text))
+    .collect();
+    let text = match parts.as_slice() {
+        [] => return "Read only".into(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn changes(changes: &Changes) -> String {
+    let word = if changes.files == 1 { "file" } else { "files" };
+    match &changes.tests {
+        Some(tests) => format!("{} {word} changed, {tests}", changes.files),
+        None => format!("{} {word} changed", changes.files),
+    }
 }
 
 /// More than one day, so it is worth to tell.
@@ -116,6 +151,7 @@ pub(crate) fn result(run: &Run) -> String {
             run.pc.lowercase()
         ),
         RunState::Done => "Done".into(),
+        RunState::Review(files) => changes(files),
         RunState::Stopped => "Stopped".into(),
         RunState::Failed(reason) => format!("Failed. {reason}"),
         RunState::Interrupted => "Zed was closed during this run.".into(),
@@ -181,9 +217,43 @@ pub(crate) fn not_included(files: &[NotIncluded]) -> Option<String> {
     ))
 }
 
+fn abilities(may: May) -> String {
+    let choices = [
+        (may.change_files, "change files"),
+        (may.run_commands, "run commands"),
+        (may.use_internet, "use the internet"),
+    ];
+    let list = |is_on: bool, word: &str| {
+        let parts: Vec<&str> = choices
+            .iter()
+            .filter_map(|(on, text)| (*on == is_on).then_some(*text))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(word))
+    };
+    let mut text = "You can read files".to_string();
+    if let Some(can) = list(true, ", ") {
+        text.push_str(&format!(", {can}"));
+    }
+    text.push('.');
+    if let Some(cannot) = list(false, " or ") {
+        text.push_str(&format!(
+            " You cannot {cannot}. If the task needs that, say so and do the rest."
+        ));
+    }
+    if needs_own_copy(may) {
+        text.push_str(
+            " You work in your own copy of the project. Do not commit and do not push: the \
+             person looks at your changes first, and Zed does the rest. End with one short \
+             sentence on what you changed.",
+        );
+    }
+    text
+}
+
 /// What the agent gets next to the prompt of the person.
 pub(crate) fn context_for_agent(
     run: &Run,
+    may: May,
     projects: &[ProjectPlace],
     not_here: &[&str],
     changes: &str,
@@ -196,8 +266,9 @@ pub(crate) fn context_for_agent(
     let mut text = format!(
         "This is a scheduled task. Nobody is at the computer, so do not ask questions: give your \
          answer in one go, in the language of the task.\n\
-         You can read files, but not change them and not run commands.\n\
+         {}\n\
          It is now {}. The period to cover starts at {}.\n",
+        abilities(may),
         time(run.started_at),
         time(run.covers_from),
     );

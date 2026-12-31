@@ -22,14 +22,15 @@ mod usage_page;
 mod words;
 
 pub use frame::Frame;
-pub use manager::Orchestrator;
+pub use manager::{Orchestrator, Unattended};
 pub use settings_page::settings_page;
 pub use usage_page::UsagePage;
 
 use std::path::PathBuf;
 
 use agent_ui::{AgentPanel, thread_metadata_store::ThreadMetadata};
-use gpui::{AnyElement, App, SharedString, WeakEntity, Window, prelude::*};
+use anyhow::{Context as _, Result};
+use gpui::{AnyElement, App, SharedString, Task, WeakEntity, Window, prelude::*};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::Workspace;
@@ -73,6 +74,50 @@ fn add_frame(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     let handle = cx.entity();
     let frame = cx.new(|cx| Frame::new(&handle, panel, orchestrator, window, cx));
     workspace.set_chat_frame(frame.into(), cx);
+}
+
+/// Shows what a task changed, with the buttons to approve or discard it.
+pub fn review(id: orchestrator::TaskId, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+    let shown = Orchestrator::global(cx)
+        .and_then(|orchestrator| orchestrator.read(cx).task(id, cx))
+        .context("These changes are not there any more");
+    let task = match shown {
+        Ok(shown) => shown.row.task,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let chat = task.chat.filter(|chat| open::is_here(chat, cx));
+    let opening = match &chat {
+        Some(chat) => open::show(chat, window, cx),
+        None => {
+            let folder = Orchestrator::global(cx)
+                .context("The Coordinator is off")
+                .and_then(|orchestrator| orchestrator.read(cx).project_folder(&task.project));
+            let folder = match folder {
+                Ok(folder) => folder,
+                Err(error) => return Task::ready(Err(error)),
+            };
+            let opening = open::open_folder(PathList::new(&[folder]), window, cx);
+            window.spawn(cx, async move |_| opening.await.map(|_| ()))
+        }
+    };
+    window.spawn(cx, async move |cx| {
+        opening.await?;
+        cx.update(|window, cx| {
+            let frame = Frame::of_window(window, cx).context("The chat panel is still loading")?;
+            let workspace = frame.read(cx).workspace.clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.close_page(window, cx);
+                workspace.focus_panel::<AgentPanel>(window, cx);
+            })?;
+            frame.update(cx, |frame, cx| {
+                if chat.is_none() {
+                    frame.open_task(id, window, cx);
+                }
+                frame.show_changes(id, cx);
+            });
+            Ok(())
+        })?
+    })
 }
 
 /// Chats of tasks are in the list of tasks, and a coordinator is under its project,

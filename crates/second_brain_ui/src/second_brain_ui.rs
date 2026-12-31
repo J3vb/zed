@@ -15,6 +15,7 @@ use gpui::{App, Window, actions, prelude::*};
 use second_brain::AgentWriteStatus;
 use workspace::{MultiWorkspace, Toast, Workspace, notifications::NotificationId};
 
+pub use agent_link::can_give_to_agents;
 pub use pc_notes::{NotesOnPcs, notes_on_pcs};
 pub use second_brain_page::SecondBrainPage;
 pub use store::{SecondBrainStore, StoreEvent};

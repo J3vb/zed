@@ -12,7 +12,7 @@ use crate::storage::{
     slugify_title, title_fallback_from_path, validate_note_path,
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -250,6 +250,8 @@ pub struct NoteSync {
     failed: Mutex<BTreeMap<String, String>>,
     scanned: Mutex<HashMap<Hash, Option<usize>>>,
     running: smol::lock::Mutex<()>,
+    /// Held while a stored text is not in the state yet, so that it is not removed.
+    texts_in_use: RwLock<()>,
 }
 
 impl NoteSync {
@@ -278,6 +280,7 @@ impl NoteSync {
             failed: Mutex::default(),
             scanned: Mutex::default(),
             running: smol::lock::Mutex::new(()),
+            texts_in_use: RwLock::new(()),
         };
         if this.is_on() {
             this.check_folder()?;
@@ -429,6 +432,7 @@ impl NoteSync {
     }
 
     fn keep(&self, path: &str, text: &str) -> Result<()> {
+        let _in_use = self.texts_in_use.read_recursive();
         let hash = self.store_text(text)?;
         let version = KeptVersion {
             path: path.to_string(),
@@ -439,6 +443,7 @@ impl NoteSync {
     }
 
     fn clean_up(&self) -> Result<()> {
+        let _nothing_in_use = self.texts_in_use.write();
         let oldest = now() - KEEP_SECONDS;
         let used = self.change_state(|state| {
             state.kept.retain(|version| version.kept_at >= oldest);
@@ -1128,6 +1133,7 @@ impl NoteSync {
 
     /// Uses a version for both PCs. Returns the new note that "keep both" made.
     pub fn choose(&self, texts: &ConflictTexts, choice: Choice) -> Result<Option<String>> {
+        let _in_use = self.texts_in_use.read_recursive();
         let path = texts.path.as_str();
         ensure!(
             self.conflict(path)?.as_ref() == Some(texts),

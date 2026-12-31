@@ -52,10 +52,8 @@ pub(crate) fn register(store: &Entity<SecondBrainStore>, cx: &mut App) {
     });
 }
 
-fn can_expose_second_brain_to_worktrees(
-    worktree_store: &Entity<WorktreeStore>,
-    cx: &mut App,
-) -> bool {
+/// Not for the projects of others, and not for ones that the person does not trust.
+pub fn can_give_to_agents(worktree_store: &Entity<WorktreeStore>, cx: &mut App) -> bool {
     if worktree_store.read(cx).is_via_collab() {
         return false;
     }
@@ -83,7 +81,7 @@ impl ContextServerDescriptor for SecondBrainServerDescriptor {
     ) -> Option<Task<Result<Option<ContextServerHttpEndpoint>>>> {
         let store = self.store.clone();
         Some(cx.spawn(async move |cx| {
-            let allowed = cx.update(|cx| can_expose_second_brain_to_worktrees(&worktree_store, cx));
+            let allowed = cx.update(|cx| can_give_to_agents(&worktree_store, cx));
             if !allowed {
                 return Ok(None);
             }

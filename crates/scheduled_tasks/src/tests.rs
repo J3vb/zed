@@ -32,6 +32,7 @@ fn task(repeat: Repeat) -> Task {
         model_name: "Qwen4".into(),
         when_off: WhenOff::RunOnce,
         get_commits: true,
+        may: Default::default(),
         counts_from: december(1, 12, 0),
         changed_at: december(1, 12, 0),
         is_deleted: false,
@@ -50,6 +51,7 @@ fn run(id: &str, due_at: Option<DateTime<Utc>>, state: RunState) -> Run {
         started_at,
         state,
         session: None,
+        work: None,
         not_included: Vec::new(),
         seen: Default::default(),
         changed_at: started_at,
@@ -277,4 +279,73 @@ fn test_time_field() {
     assert_eq!(parse_time(" 23.30 "), NaiveTime::from_hms_opt(23, 30, 0));
     assert_eq!(parse_time("24:00"), None);
     assert_eq!(parse_time("8"), None);
+}
+
+#[test]
+fn test_a_run_follows_its_task() {
+    let mut work = orchestrator::Task::new(
+        uuid::Uuid::new_v4(),
+        orchestrator::NewTask {
+            project: "project".into(),
+            title: "Fix it".into(),
+            prompt: "Fix it".into(),
+            kind: orchestrator::Kind::Code,
+            model: None,
+            start_after: None,
+            model_allowed: true,
+            request: None,
+            may: None,
+            context: None,
+        },
+        0,
+    )
+    .expect("a task");
+    let mut state = |state: State, before: RunState| {
+        work.state = state;
+        state_of_work(&work, &before)
+    };
+    assert_eq!(state(State::Waiting, RunState::Working), RunState::Working);
+    let failed = state(
+        State::NeedsInput(Problem::Failed("the model is gone".into())),
+        RunState::Working,
+    );
+    assert_eq!(failed, RunState::Failed("The model is gone.".into()));
+    assert_eq!(
+        state(State::Done(Ending::Discarded), failed.clone()),
+        failed
+    );
+    let review = state(
+        State::Review {
+            conflicts: Vec::new(),
+        },
+        RunState::Working,
+    );
+    assert_eq!(
+        review,
+        RunState::Review(Changes {
+            files: 0,
+            tests: None
+        })
+    );
+    assert_eq!(
+        state(State::Done(Ending::Discarded), review),
+        RunState::Done
+    );
+}
+
+#[test]
+fn test_the_agent_knows_what_it_may_do() {
+    let now = run("one", None, RunState::Working);
+    let context = |may| texts::context_for_agent(&now, may, &[], &[], "");
+    let read_only = context(agent_settings::May::default());
+    assert!(read_only.contains("You can read files. You cannot change files or run commands"));
+    assert!(!read_only.contains("own copy"));
+    let more = context(agent_settings::May {
+        change_files: true,
+        run_commands: true,
+        use_internet: false,
+    });
+    assert!(more.contains("You can read files, change files, run commands."));
+    assert!(more.contains("You cannot use the internet"));
+    assert!(more.contains("own copy"));
 }

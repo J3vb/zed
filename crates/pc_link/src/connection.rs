@@ -63,6 +63,8 @@ pub(crate) struct Session {
     pub outgoing: mpsc::UnboundedSender<Frame>,
     /// Ends when the connection does.
     pub incoming: mpsc::UnboundedReceiver<Frame>,
+    /// Is done when the connection has ended, and everything was sent before that.
+    pub ended: oneshot::Receiver<()>,
 }
 
 pub(crate) enum Event {
@@ -466,7 +468,9 @@ fn session(
 ) -> (Session, impl Future<Output = Result<()>>) {
     let (outgoing, mut to_send) = mpsc::unbounded::<Frame>();
     let (received, incoming) = mpsc::unbounded();
+    let (is_open, ended) = oneshot::channel::<()>();
     let connection = async move {
+        let _is_open = is_open;
         let (mut reader, mut writer) = tokio::io::split(stream);
         let read = async {
             loop {
@@ -497,6 +501,7 @@ fn session(
         pc,
         outgoing,
         incoming,
+        ended,
     };
     (session, connection)
 }

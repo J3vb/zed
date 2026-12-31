@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use agent_settings::May;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use pc_link::PcKind;
 use pc_sync::ProjectFolder;
@@ -39,6 +40,18 @@ impl TaskProject {
     }
 }
 
+/// Then the agent works in its own copy, and a copy is of one project.
+pub(crate) fn needs_own_copy(may: May) -> bool {
+    may.change_files || may.run_commands
+}
+
+/// What a run did to the files, for the person to review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    pub files: usize,
+    pub tests: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -53,6 +66,8 @@ pub struct Task {
     pub model_name: String,
     pub when_off: WhenOff,
     pub get_commits: bool,
+    #[serde(default)]
+    pub may: May,
     /// Times before this one do not count, such as from before the task was made.
     pub counts_from: DateTime<Utc>,
     pub changed_at: DateTime<Utc>,
@@ -65,6 +80,8 @@ pub enum RunState {
     /// The agent asks for something.
     NeedsInput,
     Done,
+    /// It changed files, and nobody approved or discarded them yet.
+    Review(Changes),
     Stopped,
     Failed(String),
     /// Zed was closed while it was working.
@@ -97,6 +114,9 @@ pub struct Run {
     pub started_at: DateTime<Utc>,
     pub state: RunState,
     pub session: Option<String>,
+    /// The task of the Coordinator that does this run, in its own copy.
+    #[serde(default)]
+    pub work: Option<uuid::Uuid>,
     pub not_included: Vec<NotIncluded>,
     /// Only kept for the last run of a task that worked.
     #[serde(default)]

@@ -25,7 +25,7 @@
 //! Naming note: this module is about agent terminal sandboxing specifically.
 //! Other agent operations (e.g. file edits) are gated separately.
 
-use agent_settings::{AgentSettings, SandboxPermissions};
+use agent_settings::{AgentSettings, May, SandboxPermissions};
 use agent_skills::{AGENTS_DIR_NAME, SKILLS_DIR_NAME};
 use feature_flags::{FeatureFlagAppExt as _, SandboxingFeatureFlag};
 use gpui::App;
@@ -249,9 +249,20 @@ pub(crate) fn sandboxing_enabled_for_project(project: &Project, cx: &App) -> boo
             .allow_unsandboxed
 }
 
-pub(crate) fn terminal_shell(project: &Project, cx: &App) -> String {
+/// A scheduled task always uses the sandbox, also when the person turned it off for
+/// chats where they are there to ask.
+pub(crate) fn uses_sandbox(project: &Project, may: Option<May>, cx: &App) -> bool {
+    if may.is_some() {
+        sandboxing_available_for_project(project, cx)
+    } else {
+        sandboxing_enabled_for_project(project, cx)
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+pub(crate) fn terminal_shell(project: &Project, may: Option<May>, cx: &App) -> String {
     #[cfg(target_os = "windows")]
-    if sandboxing_enabled_for_project(project, cx) {
+    if uses_sandbox(project, may, cx) {
         // Git Bash runs in the native Windows sandbox starting with Git for Windows
         // 2.98, whose MSYS2 runtime supports AppContainers.
         if let Some((bash, Some(version))) = util::shell::get_windows_bash()
@@ -275,9 +286,9 @@ pub(crate) fn terminal_shell(project: &Project, cx: &App) -> String {
 }
 
 /// The name of the shell [`terminal_shell`] picks, for the system prompt.
-pub(crate) fn terminal_shell_name(project: &Project, cx: &App) -> String {
+pub(crate) fn terminal_shell_name(project: &Project, may: Option<May>, cx: &App) -> String {
     util::shell::ShellKind::new(
-        &terminal_shell(project, cx),
+        &terminal_shell(project, may, cx),
         project.path_style(cx).is_windows(),
     )
     .to_string()
@@ -397,9 +408,45 @@ pub(crate) struct ThreadSandboxGrants {
     /// target resolved at approval time. Each covers its whole subtree; redundant
     /// children are pruned on insert (by canonical target).
     write_paths: Vec<GrantedWritePath>,
+    /// The limits of a scheduled task. Then neither the settings nor the model can
+    /// give more than this.
+    may: Option<May>,
+    /// The own copy of the project, outside of which the agent can only read.
+    own_copy: Option<PathBuf>,
 }
 
 impl ThreadSandboxGrants {
+    pub fn limited(may: May, own_copy: Option<PathBuf>) -> Self {
+        Self {
+            may: Some(may),
+            own_copy,
+            ..Self::default()
+        }
+    }
+
+    pub fn may(&self) -> Option<May> {
+        self.may
+    }
+
+    pub fn own_copy(&self) -> Option<&PathBuf> {
+        self.own_copy.as_ref()
+    }
+
+    /// The same chat goes on in the project itself once its work is approved.
+    pub fn may_in(&self, project: &Project, cx: &App) -> Option<May> {
+        let may = self.may?;
+        let mut worktrees = project.visible_worktrees(cx).peekable();
+        let is_own_copy = worktrees.peek().is_some()
+            && worktrees.all(|worktree| {
+                Some(worktree.read(cx).abs_path().as_ref()) == self.own_copy.as_deref()
+            });
+        Some(May {
+            change_files: may.change_files && is_own_copy,
+            run_commands: may.run_commands && is_own_copy,
+            use_internet: may.use_internet,
+        })
+    }
+
     /// Whether the union of thread grants and persistent "allow always" grants
     /// covers everything `request` asks for, so the command can run without
     /// prompting again.
@@ -413,6 +460,12 @@ impl ThreadSandboxGrants {
         request: &SandboxRequest,
         persistent: &SandboxPermissions,
     ) -> bool {
+        if let Some(may) = self.may {
+            return !request.unsandboxed
+                && !request.allow_fs_write_all
+                && request.write_paths.is_empty()
+                && (may.use_internet || !request.network.is_requested());
+        }
         if request.unsandboxed {
             // The persistent `allow_unsandboxed` setting is intentionally not
             // consulted here: when it's set, sandboxing is removed from the
@@ -575,6 +628,8 @@ impl ThreadSandboxGrants {
             allow_fs_write_all: self.allow_fs_write_all,
             unsandboxed: self.unsandboxed,
             sandbox_fallback: self.sandbox_fallback,
+            may: self.may,
+            own_copy: self.own_copy.clone(),
         }
     }
 
@@ -598,6 +653,8 @@ impl ThreadSandboxGrants {
             unsandboxed: db.unsandboxed,
             sandbox_fallback: db.sandbox_fallback,
             write_paths: db.write_paths.clone(),
+            may: db.may,
+            own_copy: db.own_copy.clone(),
         }
     }
 
@@ -635,6 +692,16 @@ impl ThreadSandboxGrants {
         request: &SandboxRequest,
         persistent: &SandboxPermissions,
     ) -> SandboxRequest {
+        if let Some(may) = self.may {
+            return SandboxRequest {
+                network: if may.use_internet {
+                    NetworkRequest::AnyHost
+                } else {
+                    NetworkRequest::None
+                },
+                ..SandboxRequest::default()
+            };
+        }
         let network = if self.network_any_host
             || persistent.allow_all_hosts
             || matches!(request.network, NetworkRequest::AnyHost)
@@ -1016,6 +1083,54 @@ mod tests {
         assert_eq!(
             restored.network_hosts,
             vec![HostPattern::parse("github.com").unwrap()]
+        );
+    }
+
+    #[test]
+    fn limits_of_a_scheduled_task_win_from_the_settings() {
+        let settings = SandboxPermissions {
+            allow_all_hosts: true,
+            allow_fs_write_all: true,
+            allow_unsandboxed: true,
+            ..Default::default()
+        };
+        let offline = ThreadSandboxGrants::limited(
+            May {
+                run_commands: true,
+                ..Default::default()
+            },
+            None,
+        );
+        for wanted in [
+            request(NetworkRequest::AnyHost, false, &[]),
+            request(hosts(&["github.com"]), false, &[]),
+            request(NetworkRequest::None, true, &[]),
+            request(NetworkRequest::None, false, &["/tmp"]),
+            SandboxRequest {
+                unsandboxed: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(!offline.covers_with_persistent(&wanted, &settings));
+            assert_eq!(
+                offline.effective_with_persistent(&wanted, &settings),
+                SandboxRequest::default()
+            );
+        }
+        let online = ThreadSandboxGrants::limited(
+            May {
+                use_internet: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(online.covers_with_persistent(
+            &request(hosts(&["github.com"]), false, &[]),
+            &SandboxPermissions::default()
+        ));
+        assert_eq!(
+            ThreadSandboxGrants::from_db(&online.to_db()).may(),
+            online.may()
         );
     }
 

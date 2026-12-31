@@ -1,15 +1,16 @@
 //! Reads from the chat of a task what it is doing, and answers its questions.
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 use acp_thread::{
-    AcpThread, AgentThreadEntry, AssistantMessageChunk, AuthorizationKind, ElicitationStatus,
-    PermissionRequest, PermissionRequestId, SelectedPermissionOutcome, ToolCall, ToolCallStatus,
+    AcpThread, AgentThreadEntry, AssistantMessageChunk, ElicitationStatus, PermissionRequest,
+    PermissionRequestId, ToolCall, ToolCallStatus,
 };
 use agent_client_protocol::v2::schema as acp;
-use gpui::{App, Context, Entity};
+use gpui::{App, Entity};
 use orchestrator::{Permission, Problem, Protected, Settings, TestRun};
 use serde::{Deserialize, Serialize};
+use task_chats::permissions::{call_of, is_own_file, is_permission, kinds, select};
 use util::ResultExt as _;
 
 const MAX_SUMMARY: usize = 240;
@@ -98,45 +99,6 @@ pub struct Question {
     pub can_allow_always: bool,
 }
 
-fn call_of<'a>(thread: &'a AcpThread, request: &'a PermissionRequest) -> Option<&'a ToolCall> {
-    let id = match request.generic_request() {
-        None => request.legacy_tool_call_id()?,
-        Some(generic) => match generic.subject.as_ref()? {
-            acp::RequestPermissionSubject::ToolCall(subject) => &subject.tool_call.tool_call_id,
-            _ => return None,
-        },
-    };
-    Some(thread.tool_call(id)?.1)
-}
-
-fn kinds(request: &PermissionRequest) -> Vec<(acp::PermissionOptionId, acp::PermissionOptionKind)> {
-    if let Some(generic) = request.generic_request() {
-        return generic
-            .options
-            .iter()
-            .map(|option| (option.option_id.clone(), option.kind.clone()))
-            .collect();
-    }
-    let Some(options) = request.legacy_options() else {
-        return Vec::new();
-    };
-    [
-        acp::PermissionOptionKind::AllowOnce,
-        acp::PermissionOptionKind::AllowAlways,
-        acp::PermissionOptionKind::RejectOnce,
-        acp::PermissionOptionKind::RejectAlways,
-    ]
-    .into_iter()
-    .filter_map(|kind| options.first_option_of_kind(kind))
-    .map(|option| (option.option_id.clone(), option.kind.clone()))
-    .collect()
-}
-
-/// A choice between actions, such as "Save" or "Discard", is not a permission.
-fn is_permission(request: &PermissionRequest) -> bool {
-    request.legacy_kind() != Some(AuthorizationKind::ActionChoice)
-}
-
 fn first_request(thread: &AcpThread) -> Option<&PermissionRequest> {
     thread
         .pending_permission_requests()
@@ -195,30 +157,18 @@ pub(crate) fn problem(thread: &AcpThread, cx: &App) -> Option<Problem> {
     has_question.then(|| Problem::Question("has a question".into()))
 }
 
-fn select(
-    thread: &mut AcpThread,
-    id: PermissionRequestId,
-    wanted: acp::PermissionOptionKind,
-    cx: &mut Context<AcpThread>,
+/// Returns whether this question was still open and has this answer. Another one can
+/// have taken its place since the person saw it.
+pub(crate) fn answer(
+    thread: &Entity<AcpThread>,
+    answer: Answer,
+    seen: &Question,
+    cx: &mut App,
 ) -> bool {
-    let Some(request) = thread.permission_request(id) else {
-        return false;
-    };
-    let is_generic = request.generic_request().is_some();
-    let Some((option, kind)) = kinds(request).into_iter().find(|(_, kind)| *kind == wanted) else {
-        return false;
-    };
-    if is_generic {
-        thread.select_permission_option(id, option, cx);
-    } else {
-        thread.authorize_permission_request(id, SelectedPermissionOutcome::new(option, kind), cx);
-    }
-    true
-}
-
-/// Returns whether there was a question with this answer.
-pub(crate) fn answer(thread: &Entity<AcpThread>, answer: Answer, cx: &mut App) -> bool {
     thread.update(cx, |thread, cx| {
+        if question(thread, cx).as_ref() != Some(seen) {
+            return false;
+        }
         let Some(id) = first_request(thread).map(|request| request.id) else {
             return false;
         };
@@ -279,37 +229,6 @@ pub(crate) fn answer_from_settings(
                 select(thread, id, kind, cx);
             }
         });
-    }
-}
-
-/// Settings of Git and Zed can run commands, so a file there is never a normal
-/// file of the project.
-fn is_own_file(path: &Path, worktree: &Path) -> bool {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        worktree.join(path)
-    };
-    let Ok(inside) = path.strip_prefix(worktree) else {
-        return false;
-    };
-    let is_normal = inside.components().all(|part| match part {
-        Component::Normal(name) => !matches!(
-            name.to_string_lossy().to_lowercase().as_str(),
-            ".git" | ".zed"
-        ),
-        _ => false,
-    });
-    if !is_normal {
-        return false;
-    }
-    // A link in the project can lead to somewhere else.
-    let Some(existing) = path.ancestors().find(|path| path.exists()) else {
-        return false;
-    };
-    match (existing.canonicalize(), worktree.canonicalize()) {
-        (Ok(existing), Ok(worktree)) => existing.starts_with(worktree),
-        _ => false,
     }
 }
 
@@ -375,26 +294,58 @@ pub(crate) fn test_run(thread: &AcpThread, cx: &App) -> Option<TestRun> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use acp_thread::{
+        AgentConnection as _, AuthorizationKind, PermissionOptions, StubAgentConnection,
+    };
+    use agent_client_protocol::v1::schema as acp_v1;
+    use gpui::TestAppContext;
+    use project::Project;
+    use util::path_list::PathList;
+
     use super::*;
 
-    #[test]
-    fn test_only_files_of_the_worktree_are_own_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let worktree = folder.path().join("task");
-        std::fs::create_dir_all(worktree.join("src")).unwrap();
-        let is_own = |path: &str| is_own_file(&worktree.join(path), &worktree);
-        assert!(is_own("src/new.rs"));
-        assert!(is_own("src/new/deep.rs"));
-        assert!(is_own_file(Path::new("src/new.rs"), &worktree));
-        assert!(!is_own("../other/file.rs"));
-        assert!(!is_own(".git/config"));
-        assert!(!is_own("src/.zed/settings.json"));
-        assert!(!is_own_file(folder.path(), &worktree));
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(folder.path(), worktree.join("link")).unwrap();
-            assert!(!is_own("link/secret.txt"));
-        }
+    #[gpui::test]
+    async fn test_an_answer_only_goes_to_the_question_that_was_seen(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let connection = Rc::new(StubAgentConnection::new());
+        let starting =
+            cx.update(|cx| connection.new_session(project, PathList::new::<&Path>(&[]), cx));
+        let thread = starting.await.unwrap();
+        let ask = |id: &'static str, title: &'static str, cx: &mut TestAppContext| {
+            thread.update(cx, |thread, cx| {
+                let option = |id: &'static str, kind| acp::PermissionOption::new(id, id, kind);
+                thread
+                    .request_tool_call_authorization(
+                        acp_v1::ToolCall::new(id, title).into(),
+                        PermissionOptions::Flat(vec![
+                            option("allow", acp::PermissionOptionKind::AllowOnce),
+                            option("deny", acp::PermissionOptionKind::RejectOnce),
+                        ]),
+                        AuthorizationKind::PermissionGrant,
+                        cx,
+                    )
+                    .unwrap()
+            })
+        };
+        let _first = ask("first", "Read the notes", cx);
+        let seen = thread.read_with(cx, question).unwrap();
+        assert_eq!(seen.details, "Read the notes");
+        let _second = ask("second", "Delete the notes", cx);
+
+        assert!(cx.update(|cx| answer(&thread, Answer::AllowOnce, &seen, cx)));
+        let open = thread.read_with(cx, question).unwrap();
+        assert_eq!(open.details, "Delete the notes");
+
+        assert!(!cx.update(|cx| answer(&thread, Answer::AllowOnce, &seen, cx)));
+        assert_eq!(thread.read_with(cx, question), Some(open.clone()));
+        assert!(cx.update(|cx| answer(&thread, Answer::Deny, &open, cx)));
+        assert_eq!(thread.read_with(cx, question), None);
     }
 
     #[test]

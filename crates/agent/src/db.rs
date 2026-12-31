@@ -126,6 +126,11 @@ pub struct DbSandboxGrants {
     /// could not be created (the fallback prompt's "for this thread" option).
     #[serde(default)]
     pub sandbox_fallback: bool,
+    /// The limits of a scheduled task. These replace all other grants.
+    #[serde(default)]
+    pub may: Option<agent_settings::May>,
+    #[serde(default)]
+    pub own_copy: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1270,6 +1275,11 @@ mod tests {
             allow_fs_write_all: false,
             unsandboxed: true,
             sandbox_fallback: true,
+            may: Some(agent_settings::May {
+                run_commands: true,
+                ..Default::default()
+            }),
+            own_copy: Some(PathBuf::from("/tmp/copy")),
         };
         thread.sandbox_grants = grants.clone();
 

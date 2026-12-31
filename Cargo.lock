@@ -10164,6 +10164,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "learned_skills"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "agent",
+ "agent-client-protocol",
+ "agent_skills",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "collections",
+ "context_server",
+ "db",
+ "editor",
+ "extension",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language_model",
+ "language_models",
+ "log",
+ "my_pcs_ui",
+ "parking_lot",
+ "paths",
+ "pc_link",
+ "pc_sync",
+ "project",
+ "regex",
+ "scheduled_tasks",
+ "second_brain",
+ "second_brain_ui",
+ "serde",
+ "serde_json",
+ "settings",
+ "similar",
+ "task_chats",
+ "ui",
+ "url",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "leb128"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10193,6 +10238,7 @@ dependencies = [
  "gpui",
  "itertools 0.14.0",
  "language_model",
+ "learned_skills",
  "menu",
  "orchestrator_ui",
  "project",
@@ -13102,6 +13148,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "orchestrator"
 version = "0.1.0"
 dependencies = [
+ "agent_settings",
  "anyhow",
  "serde",
  "serde_json",
@@ -13126,6 +13173,7 @@ dependencies = [
  "chrono",
  "collections",
  "editor",
+ "fs",
  "futures 0.3.34",
  "gpui",
  "language_model",
@@ -16848,6 +16896,7 @@ dependencies = [
  "acp_thread",
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "agent_ui",
  "anyhow",
@@ -16860,8 +16909,11 @@ dependencies = [
  "language_models",
  "log",
  "my_pcs_ui",
+ "orchestrator",
+ "orchestrator_ui",
  "pc_link",
  "pc_sync",
+ "project",
  "serde",
  "serde_json",
  "settings",
@@ -19134,6 +19186,7 @@ dependencies = [
  "acp_thread",
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "agent_ui",
  "anyhow",
@@ -19145,6 +19198,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "tempfile",
  "ui",
  "util",
  "workspace",

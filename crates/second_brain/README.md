@@ -93,8 +93,7 @@ Alle hoofdmethoden hangen aan [`SecondBrain`](src/second_brain.rs) (veilig te de
 
 | Functie / Type | Doel voor het scherm / Zed-init |
 | --- | --- |
-| `default_token_path()` | Standaard lokaal pad voor het bearer-token buiten elke Git-repo. |
-| `AuthToken::load_or_create(path)` / `AuthToken::generate()` | Laadt of genereert een 256-bit lokaal bearer-token (ge-zeroized bij drop, altijd `[REDACTED]` in logs). |
+| `AuthToken::generate()` | Genereert bij elke start een 256-bit bearer-token dat nooit wordt opgeslagen (ge-zeroized bij drop, altijd `[REDACTED]` in logs). |
 | `McpServerConfig::loopback(port, token)` | Configureert de MCP-server op `127.0.0.1:<port>` (poort `0` kiest automatisch een vrije poort). |
 | `start_mcp_server(Arc<SecondBrain>, config) -> Result<McpHttpServer, _>` | Start de loopback-only Streamable HTTP MCP-server op `http://127.0.0.1:<port>/mcp`. |
 | `server.endpoint_url()` / `server.port()` / `server.shutdown()` | Leest het lokale endpoint voor registratie/configuratie uit en sluit netjes af. |
@@ -130,7 +129,7 @@ De server biedt exact de 6 tools uit het ontwerp aan (bereikbaar op `POST http:/
 ```rust
 use second_brain::{
     AuthToken, ListNotesQuery, McpServerConfig, ProjectScope, SecondBrain, SecondBrainConfig,
-    WatchChange, default_token_path, start_mcp_server,
+    WatchChange, start_mcp_server,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -143,7 +142,7 @@ let _watcher = brain.start_watcher(Some(Arc::new(|change: WatchChange| {
     let _ = change;
 })))?;
 
-let token = AuthToken::load_or_create(&default_token_path())?;
+let token = AuthToken::generate();
 let mcp_server = start_mcp_server(brain.clone(), McpServerConfig::loopback(0, token))?;
 let _endpoint = mcp_server.endpoint_url();
 
