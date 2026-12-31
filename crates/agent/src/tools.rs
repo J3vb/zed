@@ -242,6 +242,30 @@ pub fn tool_feature_flag_enabled(tool_name: &str, cx: &App) -> bool {
     }
 }
 
+/// What a scheduled task gets. This does not follow the profiles, which a person can
+/// change, and other chats and MCP servers would be a way around the limits.
+pub(crate) fn is_allowed_unattended(tool_name: &str, may: agent_settings::May) -> bool {
+    match tool_name {
+        DiagnosticsTool::NAME
+        | FindPathTool::NAME
+        | FindReferencesTool::NAME
+        | GoToDefinitionTool::NAME
+        | GrepTool::NAME
+        | ListDirectoryTool::NAME
+        | ReadFileTool::NAME => true,
+        CopyPathTool::NAME
+        | CreateDirectoryTool::NAME
+        | DeletePathTool::NAME
+        | EditFileTool::NAME
+        | MovePathTool::NAME
+        | RenameTool::NAME
+        | WriteFileTool::NAME => may.change_files,
+        TerminalTool::NAME => may.run_commands,
+        FetchTool::NAME | WebSearchTool::NAME => may.use_internet,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,6 +13,7 @@ path = "src/orchestrator.rs"
 doctest = false
 
 [dependencies]
+agent_settings.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

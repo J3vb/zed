@@ -1047,9 +1047,13 @@ impl AcpV2Connection {
                 "ACP subagent sessions are loaded with their parent"
             )));
         }
+        let limits = crate::session_limits(&work_dirs, cx);
         let path_style = project.read(cx).path_style(cx);
         let context = match self.session_context(
-            mcp_configurations_for_project(&project, cx),
+            match limits {
+                Some(_) => Vec::new(),
+                None => mcp_configurations_for_project(&project, cx),
+            },
             &work_dirs,
             |path| path_style.is_absolute(path),
         ) {
@@ -1109,7 +1113,8 @@ impl AcpV2Connection {
         }
         let mut request = acp::ResumeSessionRequest::new(session_id.clone(), context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
-            .mcp_servers(context.mcp_servers.clone());
+            .mcp_servers(context.mcp_servers.clone())
+            .meta(limits);
         if replay_history {
             request = request.replay_from(acp::ReplayFrom::Start(acp::ReplayFromStart::new()));
         }
@@ -1440,9 +1445,13 @@ impl AgentConnection for AcpV2Connection {
         work_dirs: PathList,
         cx: &mut App,
     ) -> Task<Result<Entity<AcpThread>>> {
+        let limits = crate::session_limits(&work_dirs, cx);
         let path_style = project.read(cx).path_style(cx);
         let context = match self.session_context(
-            mcp_configurations_for_project(&project, cx),
+            match limits {
+                Some(_) => Vec::new(),
+                None => mcp_configurations_for_project(&project, cx),
+            },
             &work_dirs,
             |path| path_style.is_absolute(path),
         ) {
@@ -1451,7 +1460,8 @@ impl AgentConnection for AcpV2Connection {
         };
         let mut request = acp::NewSessionRequest::new(context.cwd.clone())
             .additional_directories(context.additional_directories.clone())
-            .mcp_servers(context.mcp_servers.clone());
+            .mcp_servers(context.mcp_servers.clone())
+            .meta(limits);
         if self
             .initialize_response
             .capabilities

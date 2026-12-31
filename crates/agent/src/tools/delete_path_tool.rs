@@ -86,6 +86,9 @@ impl AgentTool for DeletePathTool {
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|e| e.to_string())?;
             let path = input.path;
+            event_stream
+                .ensure_no_git_files(&[&path])
+                .map_err(|error| error.to_string())?;
 
             let decision = cx.update(|cx| {
                 decide_permission_for_path(Self::NAME, &path, AgentSettings::get_global(cx))

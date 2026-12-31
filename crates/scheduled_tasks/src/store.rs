@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use agent_settings::May;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use pc_link::PcKind;
 use pc_sync::ProjectFolder;
@@ -39,19 +40,9 @@ impl TaskProject {
     }
 }
 
-/// What the agent can do besides reading files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct May {
-    pub change_files: bool,
-    pub run_commands: bool,
-    pub use_internet: bool,
-}
-
-impl May {
-    /// Then it works in its own copy, and a copy is of one project.
-    pub fn needs_own_copy(&self) -> bool {
-        self.change_files || self.run_commands
-    }
+/// Then the agent works in its own copy, and a copy is of one project.
+pub(crate) fn needs_own_copy(may: May) -> bool {
+    may.change_files || may.run_commands
 }
 
 /// What a run did to the files, for the person to review.
@@ -123,6 +114,9 @@ pub struct Run {
     pub started_at: DateTime<Utc>,
     pub state: RunState,
     pub session: Option<String>,
+    /// The task of the Coordinator that does this run, in its own copy.
+    #[serde(default)]
+    pub work: Option<uuid::Uuid>,
     pub not_included: Vec<NotIncluded>,
     /// Only kept for the last run of a task that worked.
     #[serde(default)]

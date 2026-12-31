@@ -34,6 +34,8 @@ fn task(title: &str) -> NewTask {
         start_after: None,
         model_allowed: false,
         request: None,
+        may: None,
+        context: None,
     }
 }
 

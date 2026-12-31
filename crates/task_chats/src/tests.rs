@@ -1,6 +1,8 @@
-use std::path::Path;
+use std::{cell::RefCell, path::Path, rc::Rc};
 
-use acp_thread::StubAgentConnection;
+use acp_thread::{
+    AuthorizationKind, PermissionOptions, RequestPermissionOutcome, StubAgentConnection,
+};
 use agent_client_protocol::v1::schema as acp_v1;
 use agent_ui::{
     AgentPanel,
@@ -43,6 +45,7 @@ fn new_chat(prompt: &str) -> NewTaskChat {
         agent: "stub".into(),
         model: None,
         profile: None,
+        may: None,
         title: "Morning summary".into(),
         prompt: vec![prompt.into()],
     }
@@ -182,4 +185,82 @@ async fn test_never_another_model(cx: &mut TestAppContext) {
         let chats = ThreadMetadataStore::global(cx).read(cx).entries().count();
         assert_eq!(chats, 0, "no empty chat stays behind");
     });
+}
+
+#[gpui::test]
+async fn test_nobody_is_asked(cx: &mut TestAppContext) {
+    setup(cx).await;
+    let chat = started(cx).await;
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&chat, {
+            let states = states.clone();
+            move |chat, _: &StateChanged, cx| {
+                states.borrow_mut().push(chat.read(cx).state().clone());
+            }
+        })
+    });
+    let thread = chat.update(cx, |chat, _| {
+        chat.limits = Some(Limits {
+            may: May {
+                run_commands: true,
+                ..May::default()
+            },
+            folder: "/project".into(),
+        });
+        chat.thread().clone()
+    });
+    for (id, kind, expected) in [
+        ("command", acp_v1::ToolKind::Execute, "yes"),
+        ("web", acp_v1::ToolKind::Fetch, "no"),
+        ("file", acp_v1::ToolKind::Edit, "no"),
+        ("read elsewhere", acp_v1::ToolKind::Read, "no"),
+    ] {
+        let asking = thread
+            .update(cx, |thread, cx| {
+                thread.request_tool_call_authorization(
+                    acp_v1::ToolCall::new(id, id).kind(kind).into(),
+                    PermissionOptions::Flat(vec![
+                        acp::PermissionOption::new(
+                            "yes",
+                            "Yes",
+                            acp::PermissionOptionKind::AllowOnce,
+                        ),
+                        acp::PermissionOption::new(
+                            "no",
+                            "No",
+                            acp::PermissionOptionKind::RejectOnce,
+                        ),
+                    ]),
+                    AuthorizationKind::PermissionGrant,
+                    cx,
+                )
+            })
+            .expect("the agent asks");
+        let RequestPermissionOutcome::Selected(answer) = asking.await else {
+            panic!("no answer to {id}");
+        };
+        assert_eq!(answer.option_id.0.as_ref(), expected, "{id}");
+    }
+    cx.run_until_parked();
+    assert!(!states.borrow().contains(&ChatState::NeedsPermission));
+}
+
+#[gpui::test]
+async fn test_only_agents_that_can_be_limited_work_alone(cx: &mut TestAppContext) {
+    setup(cx).await;
+    let result = cx
+        .spawn(async move |mut cx| {
+            start(
+                NewTaskChat {
+                    may: Some(May::default()),
+                    ..new_chat("Hello")
+                },
+                &mut cx,
+            )
+            .await
+        })
+        .await;
+    let error = result.err().expect("it does not start").to_string();
+    assert!(error.contains("cannot limit"), "{error}");
 }

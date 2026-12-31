@@ -5,6 +5,7 @@ use language_model::{
     LanguageModel, LanguageModelProviderId, LanguageModelRegistry, SelectedModel,
 };
 use language_models::provider::llama_cpp::PROVIDER_ID as LLAMA_CPP;
+use project::AgentId;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModelChoice {
@@ -14,14 +15,30 @@ pub(crate) struct ModelChoice {
 }
 
 /// Claude is an agent of its own, so it has no provider in front of its name.
-pub(crate) const CLAUDE: &str = "claude-acp";
+pub(crate) const CLAUDE: &str = agent_servers::CLAUDE_AGENT_ID;
 
 impl ModelChoice {
+    fn claude() -> Self {
+        Self {
+            id: CLAUDE.into(),
+            name: "Claude".into(),
+        }
+    }
+
     fn new(model: &LanguageModel) -> Self {
         Self {
             id: format!("{}/{}", model.provider_id().0, model.id().0),
             name: model.name().0,
         }
+    }
+}
+
+/// The agent of a choice, and the model that it has to use.
+pub(crate) fn agent_and_model(id: &str) -> (AgentId, Option<String>) {
+    if id == CLAUDE {
+        (AgentId::new(CLAUDE), None)
+    } else {
+        (agent::ZED_AGENT_ID.clone(), Some(id.to_string()))
     }
 }
 
@@ -44,10 +61,14 @@ pub(crate) fn needs_laptop_that_is_off(id: &str, cx: &App) -> bool {
 
 /// Without trying to get the list of models.
 pub(crate) fn is_available_now(id: &str, cx: &App) -> bool {
-    find(id, cx).is_some()
+    // Only starting Claude tells whether it works.
+    id == CLAUDE || find(id, cx).is_some()
 }
 
 pub(crate) fn is_available(id: &str, cx: &mut App) -> bool {
+    if id == CLAUDE {
+        return true;
+    }
     let Ok(selected) = id.parse::<SelectedModel>() else {
         return false;
     };
@@ -80,10 +101,7 @@ fn local_model(cx: &App) -> Option<ModelChoice> {
 pub(crate) fn choices(current: Option<ModelChoice>, cx: &App) -> Vec<ModelChoice> {
     let mut choices: Vec<ModelChoice> = local_model(cx).into_iter().collect();
     choices.extend(my_pcs_ui::other_model(cx).map(|other| ModelChoice::new(&other.model)));
-    choices.push(ModelChoice {
-        id: CLAUDE.into(),
-        name: "Claude".into(),
-    });
+    choices.push(ModelChoice::claude());
     if let Some(current) = current
         && !choices.iter().any(|choice| choice.id == current.id)
     {
@@ -106,6 +124,9 @@ pub(crate) fn in_place_of(id: &str, cx: &App) -> Option<ModelChoice> {
 }
 
 fn find(id: &str, cx: &App) -> Option<ModelChoice> {
+    if id == CLAUDE {
+        return Some(ModelChoice::claude());
+    }
     let selected: SelectedModel = id.parse().ok()?;
     LanguageModelRegistry::read_global(cx)
         .provider(&selected.provider)?

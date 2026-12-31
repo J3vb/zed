@@ -1,3 +1,4 @@
+use agent_settings::May;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -169,6 +170,12 @@ pub struct NewTask {
     pub model_allowed: bool,
     /// Tasks that the coordinator gave out together.
     pub request: Option<Uuid>,
+    /// For work that nobody watches: the agent can only do this, and never asks.
+    #[serde(default)]
+    pub may: Option<May>,
+    /// What the agent also gets with the prompt.
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +190,10 @@ pub struct Task {
     pub allowed_model: Option<Model>,
     pub start_after: Option<TaskId>,
     pub request: Option<Uuid>,
+    #[serde(default)]
+    pub may: Option<May>,
+    #[serde(default)]
+    pub context: Option<String>,
     pub state: State,
     pub created: i64,
     pub changed: i64,
@@ -222,6 +233,8 @@ impl Task {
             model: new.model,
             start_after: new.start_after,
             request: new.request,
+            may: new.may,
+            context: new.context,
             state: State::Waiting,
             created: now,
             changed: now,

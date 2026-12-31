@@ -13,7 +13,7 @@ use crate::{
     Missed, ScheduledTasks, chat_notes,
     edit_task::{Closed, EditTask},
     models,
-    store::{Run, RunState, Task},
+    store::{Run, RunState, Task, needs_own_copy},
     texts,
 };
 
@@ -70,7 +70,7 @@ impl ScheduledTasksPage {
         cx.spawn(async move |this, cx| {
             if let Err(error) = job.await {
                 this.update(cx, |this, cx| {
-                    this.problem = Some(texts::sentence(&error).into());
+                    this.problem = Some(texts::sentence(&format!("{error:#}")).into());
                     cx.notify();
                 })
                 .ok();
@@ -202,6 +202,15 @@ impl ScheduledTasksPage {
                 ),
                 _ => (TaskGroup::Working, texts::started(run), Color::Default),
             }
+        } else if let Some(RunState::Review(changes)) = last.map(|run| &run.state) {
+            (
+                TaskGroup::ReadyForReview,
+                format!(
+                    "{}. The next run waits for your review.",
+                    texts::changes(changes)
+                ),
+                Color::Accent,
+            )
         } else if tasks.is_wanted(&task.id) {
             (
                 TaskGroup::Waiting,
@@ -230,14 +239,6 @@ impl ScheduledTasksPage {
         } else {
             match last.map(|run| &run.state) {
                 None => (TaskGroup::Waiting, next, Color::Muted),
-                Some(RunState::Review(changes)) => (
-                    TaskGroup::ReadyForReview,
-                    format!(
-                        "{}. The next run waits for your review.",
-                        texts::changes(changes)
-                    ),
-                    Color::Accent,
-                ),
                 Some(RunState::Done) => (TaskGroup::Done, next, Color::Muted),
                 Some(_) => (
                     TaskGroup::NeedsYourInput,
@@ -279,12 +280,17 @@ impl ScheduledTasksPage {
         } else {
             if let Some(run) = last {
                 let label = match run.state {
-                    RunState::Done if task.may.needs_own_copy() => "Open last chat",
+                    RunState::Done if needs_own_copy(task.may) => "Open last chat",
                     RunState::Done => "Open last summary",
                     _ => "Open chat",
                 };
-                if matches!(run.state, RunState::Review(_)) {
-                    actions.push(main_button(("review", index), "Review changes"));
+                if let (RunState::Review(_), Some(work)) = (&run.state, run.work) {
+                    actions.push(main_button(("review", index), "Review changes").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let job = orchestrator_ui::review(work, window, cx);
+                            this.follow(job, cx);
+                        }),
+                    ));
                 }
                 actions.extend(self.chat_button(("open-chat", index), label, run, cx));
             }

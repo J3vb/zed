@@ -421,6 +421,9 @@ pub fn authorize_file_edit(
     cx: &mut App,
 ) -> Task<Result<()>> {
     let path_str = path.to_string_lossy();
+    if let Err(error) = event_stream.ensure_no_git_files(&[&path_str]) {
+        return Task::ready(Err(error));
+    }
 
     let settings = agent_settings::AgentSettings::get_global(cx);
     let decision = decide_permission_for_path(tool_name, &path_str, settings);

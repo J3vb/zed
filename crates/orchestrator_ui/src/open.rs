@@ -27,7 +27,7 @@ pub(crate) fn open_chat(
     show(chat, window, cx).detach_and_notify_err(workspace, window, cx);
 }
 
-fn show(chat: &Chat, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+pub(crate) fn show(chat: &Chat, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
     let metadata = ThreadMetadataStore::try_global(cx)
         .and_then(|store| {
             store

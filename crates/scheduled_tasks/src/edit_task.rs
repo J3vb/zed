@@ -19,9 +19,10 @@ use crate::{
     ScheduledTasks,
     models::{self, ModelChoice},
     schedule::{Repeat, WhenOff},
-    store::{May, Task, TaskProject},
+    store::{Task, TaskProject, needs_own_copy},
     texts,
 };
+use agent_settings::May;
 use my_pcs_ui::{buttons, main_button, note, side_button};
 
 const DAYS: [Weekday; 7] = [
@@ -49,6 +50,7 @@ pub(crate) struct EditTask {
     /// Deleting asks for a second click.
     is_deleting: bool,
     _finding_projects: Job<()>,
+    _saving: Job<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,6 +153,7 @@ impl EditTask {
             problem: None,
             is_deleting: false,
             _finding_projects: finding_projects,
+            _saving: Job::ready(()),
             _subscriptions: subscriptions,
         }
     }
@@ -200,6 +203,14 @@ impl EditTask {
         if task.projects.is_empty() {
             bail!("Choose at least one project.");
         }
+        if needs_own_copy(task.may)
+            && task
+                .projects
+                .iter()
+                .any(|project| project.folders.len() != 1)
+        {
+            bail!("A task can only change a project that has one folder.");
+        }
         let Some(time) = parse_time(&self.time.read(cx).text(cx)) else {
             bail!("Write the time like 08:00.");
         };
@@ -211,16 +222,36 @@ impl EditTask {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        match self.filled_in(cx) {
-            Ok(task) => {
-                self.tasks.update(cx, |tasks, cx| tasks.save_task(task, cx));
-                cx.emit(Closed);
-            }
+        let task = match self.filled_in(cx) {
+            Ok(task) => task,
             Err(problem) => {
                 self.problem = Some(problem.to_string().into());
                 cx.notify();
+                return;
             }
+        };
+        let is_here = self.tasks.read(cx).this_pc(cx) == task.runs_on;
+        if !(is_here && task.may.run_commands && task.model != models::CLAUDE) {
+            self.save_task(task, cx);
+            return;
         }
+        let checking = cx.background_spawn(task_chats::check_sandbox(std::env::temp_dir()));
+        self._saving = cx.spawn(async move |this, cx| {
+            let result = checking.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.save_task(task, cx),
+                Err(problem) => {
+                    this.problem = Some(texts::sentence(&problem.to_string()).into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn save_task(&mut self, task: Task, cx: &mut Context<Self>) {
+        self.tasks.update(cx, |tasks, cx| tasks.save_task(task, cx));
+        cx.emit(Closed);
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
@@ -238,7 +269,7 @@ impl EditTask {
         let before = self.task.projects.len();
         self.task.projects.retain(|chosen| !chosen.is_same(project));
         if self.task.projects.len() == before {
-            if self.task.may.needs_own_copy() {
+            if needs_own_copy(self.task.may) {
                 self.task.projects.clear();
             }
             self.task.projects.push(project.clone());
@@ -298,7 +329,7 @@ impl EditTask {
                         .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             change(&mut this.task.may);
-                            if this.task.may.needs_own_copy() {
+                            if needs_own_copy(this.task.may) {
                                 this.task.projects.truncate(1);
                             }
                             cx.notify();
@@ -311,7 +342,7 @@ impl EditTask {
                 "Commands of Claude can reach your whole PC. With Qwen or GPT they can only \
                  write in the copy.",
             )
-        } else if may.use_internet && may.needs_own_copy() {
+        } else if may.use_internet && needs_own_copy(may) {
             Some(
                 "A web page can try to mislead the agent. Look at the changes well before you \
                  approve them.",
@@ -562,13 +593,13 @@ impl Render for EditTask {
             ))
             .child(section("What may it do?", self.render_may(cx)))
             .child(section(
-                if self.task.may.needs_own_copy() {
+                if needs_own_copy(self.task.may) {
                     "Project"
                 } else {
                     "Projects"
                 },
                 v_flex().gap_1p5().child(self.render_projects(cx)).when(
-                    self.task.may.needs_own_copy(),
+                    needs_own_copy(self.task.may),
                     |this| {
                         this.child(note(
                             "A task that changes files or runs commands works in one project.",

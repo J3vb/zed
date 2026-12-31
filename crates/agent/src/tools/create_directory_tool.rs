@@ -133,9 +133,15 @@ impl AgentTool for CreateDirectoryTool {
             // — fully replaces the normal permission and symlink-escape prompts
             // here.
             if global_skill_directory.is_none() && !in_project {
+                event_stream
+                    .ensure_unlimited()
+                    .map_err(|error| error.to_string())?;
                 return create_out_of_project_directory(&project, &input, &event_stream, cx).await;
             }
 
+            event_stream
+                .ensure_no_git_files(&[&input.path])
+                .map_err(|error| error.to_string())?;
             let decision = cx.update(|cx| {
                 decide_permission_for_path(Self::NAME, &input.path, AgentSettings::get_global(cx))
             });

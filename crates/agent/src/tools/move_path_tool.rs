@@ -110,6 +110,9 @@ impl AgentTool for MovePathTool {
                 .recv()
                 .await
                 .map_err(|e| e.to_string())?;
+            event_stream
+                .ensure_no_git_files(&[&input.source_path, &input.destination_path])
+                .map_err(|error| error.to_string())?;
             let paths = vec![input.source_path.clone(), input.destination_path.clone()];
             let decision = cx.update(|cx| {
                 decide_permission_for_paths(Self::NAME, &paths, AgentSettings::get_global(cx))

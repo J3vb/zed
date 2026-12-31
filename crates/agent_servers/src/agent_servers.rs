@@ -14,9 +14,15 @@ use project::{AgentId, Project, agent_server_store::AgentServerStore};
 use acp_thread::AgentConnection;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::Result;
-use gpui::{App, AppContext, Entity, Task};
+use gpui::{App, AppContext, Entity, Global, Task};
 use settings::{AgentConfigOptionValue, SettingsStore};
-use std::{any::Any, rc::Rc, sync::Arc};
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+use util::path_list::PathList;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use acp::test_support::{
@@ -27,6 +33,31 @@ pub use acp::{
     AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
     GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
 };
+
+#[derive(Default)]
+struct SessionLimits(HashMap<PathBuf, acp_v2::Meta>);
+
+impl Global for SessionLimits {}
+
+/// From now on, chats that an agent opens in this folder get these limits, in the
+/// words of that agent, and no MCP servers. This is for work that nobody watches.
+/// Returns the limits before this.
+pub fn limit_sessions(
+    folder: &Path,
+    limits: Option<acp_v2::Meta>,
+    cx: &mut App,
+) -> Option<acp_v2::Meta> {
+    let all = &mut cx.default_global::<SessionLimits>().0;
+    match limits {
+        Some(limits) => all.insert(folder.to_path_buf(), limits),
+        None => all.remove(folder),
+    }
+}
+
+pub(crate) fn session_limits(work_dirs: &PathList, cx: &App) -> Option<acp_v2::Meta> {
+    let folder = work_dirs.ordered_paths().next()?;
+    cx.try_global::<SessionLimits>()?.0.get(folder).cloned()
+}
 
 pub struct AgentServerDelegate {
     store: Entity<AgentServerStore>,
