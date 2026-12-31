@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 use crate::SecondBrainError;
+use crate::workspace_project::project_slug_from_name;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,8 +29,7 @@ impl ProjectScope {
             return Ok(Self::All);
         }
         if let Some(slug) = trimmed.strip_prefix("project:") {
-            validate_project_slug(slug)?;
-            return Ok(Self::Project(slug.to_string()));
+            return Ok(Self::Project(project_slug_from_name(slug)?));
         }
         Err(SecondBrainError::InvalidScope(trimmed.to_string()))
     }
@@ -536,8 +536,7 @@ fn read_workspace_marker_file(workspace_dir: &Path) -> Result<Option<String>, Se
                     message: error.to_string(),
                 }
             })?;
-            validate_project_slug(&parsed.project)?;
-            return Ok(Some(parsed.project));
+            return Ok(Some(project_slug_from_name(&parsed.project)?));
         }
         if directory.join(".git").exists() {
             break;

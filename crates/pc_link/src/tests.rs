@@ -51,7 +51,10 @@ fn set_up(cx: &mut TestAppContext) -> (Pc, Pc, u16) {
     let desktop = start(PcKind::Desktop, port, "1.0.0+dev.1", Arc::default(), cx);
     laptop
         .link
-        .update(cx, |link, cx| link.set_is_server(true, cx));
+        .update(cx, |link, cx| link.set_role(Role::Server, cx));
+    desktop
+        .link
+        .update(cx, |link, cx| link.set_role(Role::Client, cx));
     (laptop, desktop, port)
 }
 
@@ -194,6 +197,7 @@ fn a_pc_that_does_not_ask_is_not_let_in(cx: &mut TestAppContext) {
     // A stranger that claims to be paired already.
     let store = cx.update(|cx| KeyValueStore::global(cx));
     let stored = Stored {
+        role: Some(Role::Client),
         is_server: false,
         paired: Some(PairedPc {
             id: laptop_id,
@@ -315,4 +319,100 @@ fn different_versions_connect_but_wait(cx: &mut TestAppContext) {
         .link
         .update(cx, |link, cx| link.request("echo", b"x".to_vec(), cx));
     assert!(cx.foreground_executor().block_test(answer).is_err());
+}
+
+fn role(pc: &Pc, cx: &mut TestAppContext) -> Option<Role> {
+    pc.link.read_with(cx, |link, _| link.role())
+}
+
+#[gpui::test]
+fn switching_roles_works_from_both_pcs(cx: &mut TestAppContext) {
+    let (laptop, desktop, port) = set_up(cx);
+    connect(&laptop, &desktop, cx);
+    for (clicked, server) in [
+        (&desktop, PcKind::Desktop),
+        (&desktop, PcKind::Laptop),
+        (&laptop, PcKind::Desktop),
+    ] {
+        clicked.link.update(cx, |link, cx| {
+            // The question has to arrive, also when there is a lot to send before it.
+            link.request("large", vec![0; 16 * 1024 * 1024], cx)
+                .detach();
+            link.switch_roles(cx);
+        });
+        wait_until(cx, "both to have the other role", |cx| {
+            [&laptop, &desktop].iter().all(|pc| {
+                pc.link
+                    .read_with(cx, |link, _| link.server_pc() == Some(server))
+            })
+        });
+        wait_until_connected(&laptop, &desktop, cx);
+    }
+
+    let credentials = desktop.credentials.clone();
+    cx.update(|_| drop(desktop));
+    let desktop = start(PcKind::Desktop, port, "1.0.0+dev.1", credentials, cx);
+    assert_eq!(role(&desktop, cx), Some(Role::Server));
+    wait_until_connected(&laptop, &desktop, cx);
+}
+
+#[gpui::test]
+fn switching_while_the_other_is_off_has_to_be_done_on_both(cx: &mut TestAppContext) {
+    let (laptop, desktop, port) = set_up(cx);
+    connect(&laptop, &desktop, cx);
+    let credentials = laptop.credentials.clone();
+    cx.update(|_| drop(laptop));
+    wait_until(cx, "noticing that the laptop is off", |cx| {
+        status(&desktop, cx) == Status::Off
+    });
+    desktop.link.update(cx, |link, cx| link.switch_roles(cx));
+    assert_eq!(role(&desktop, cx), Some(Role::Server));
+    let laptop = start(PcKind::Laptop, port, "1.0.0+dev.1", credentials, cx);
+    assert_eq!(role(&laptop, cx), Some(Role::Server));
+    laptop.link.update(cx, |link, cx| link.switch_roles(cx));
+    wait_until_connected(&laptop, &desktop, cx);
+}
+
+#[test]
+fn a_pc_from_before_roles_keeps_what_it_was() {
+    let role = |text: &str| {
+        serde_json::from_str::<Stored>(text)
+            .expect("json")
+            .with_role()
+            .role
+    };
+    let paired = r#""paired":{"id":"aa","name":"PC","kind":"laptop","last_address":null}"#;
+    assert_eq!(role(r#"{"is_server":true}"#), Some(Role::Server));
+    assert_eq!(
+        role(&format!(r#"{{"is_server":true,{paired}}}"#)),
+        Some(Role::Server)
+    );
+    assert_eq!(
+        role(&format!(r#"{{"is_server":false,{paired}}}"#)),
+        Some(Role::Client)
+    );
+    assert_eq!(role(r#"{"is_server":false,"paired":null}"#), None);
+}
+
+#[gpui::test]
+fn two_pcs_of_the_same_kind_do_not_connect(cx: &mut TestAppContext) {
+    let (laptop, _, port) = set_up(cx);
+    let other = start(PcKind::Desktop, port, "1.0.0+dev.1", Arc::default(), cx);
+    other.link.update(cx, |link, _| {
+        link.config.about.kind = PcKind::Laptop;
+    });
+    let mut search = other.link.read_with(cx, |link, cx| link.search(cx));
+    let mut found = None;
+    wait_until(cx, "finding the laptop", |_| {
+        found = search.try_recv().ok().and_then(|mut pcs| pcs.pop());
+        found.is_some()
+    });
+    let found = found.expect("found");
+    other.link.update(cx, |link, cx| link.pair(found, cx));
+    for pc in [&laptop, &other] {
+        wait_until(cx, "being refused", |cx| {
+            pc.link.read_with(cx, |link, _| link.problem().is_some())
+        });
+        assert_eq!(status(pc, cx), Status::NotPaired);
+    }
 }

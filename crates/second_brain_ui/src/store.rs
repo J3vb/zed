@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use db::kvp::KeyValueStore;
@@ -246,6 +247,7 @@ impl SecondBrainStore {
                 };
                 cx.emit(StoreEvent::FolderChanged);
                 this.refresh_overview(cx).detach();
+                this.sync_with_other_pc(Duration::ZERO, cx);
                 cx.notify();
                 to_drop
             })?;

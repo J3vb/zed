@@ -1,16 +1,31 @@
 # My PCs
 
-Connects the laptop (server) and the desktop on the home network.
+Connects a laptop and a desktop on the home network. One of them is the server, the other one the
+client. You choose which.
 
 ## Set up once
 
-1. On the laptop: Settings, Network, My PCs. Turn on "Use this PC as the server".
+1. On the PC that is on the most: Settings, Network, My PCs. Choose Server.
 2. If Windows asks whether Zed may use the network, allow it for private networks.
-3. On the desktop: Settings, Network, My PCs. Click Connect.
-4. Check that both PCs show the same six digits. Click Allow on the laptop.
+3. On the other PC: Settings, Network, My PCs. Choose Client and click Connect.
+4. Check that both PCs show the same six digits. Click Allow on the server.
 
 After that they connect by themselves, also after a restart or with a new IP address.
 The icon at the right of the title bar shows the other PC.
+
+## Server and client
+
+- The server has the main copy, makes the backups and is where scheduled tasks run unless you choose
+  the other PC. The client connects to it and has a full copy too, so it works on when the server is
+  off.
+- To switch, open My PCs on one of them and click Switch. The other PC switches too, and nothing is
+  lost. They connect again in a few seconds.
+- When the other PC is not connected, do the same there. Two servers or two clients can not find each
+  other.
+- The new server also gets "Stay awake" and "Open Zed when Windows starts". It keeps the folder on the
+  NAS, but has to be able to write there itself.
+- The local model stays on the PC where it runs.
+- Zed only connects a laptop with a desktop, because a thread remembers on which of the two it runs.
 
 ## Projects and threads
 
@@ -44,17 +59,17 @@ PC shows it live: you can send messages, choose the model, answer questions and 
 - The project list shows how many files are not in Git, and Zed asks about them before it closes.
 - On the PC that only shows the thread you can not edit earlier messages or choose Write or Ask.
 
-## Keep the laptop reachable
+## Keep the server reachable
 
-These choices are on the My PCs page of the laptop.
+These choices are on the My PCs page of the server.
 
-- "Stay awake" says when the laptop may not go to sleep, apart for plugged in and on battery.
-  "During tasks" also counts a Zed Agent thread that works on the desktop, because it may use the
-  model of the laptop. With 15% battery left the laptop may always sleep. Closing the lid still does
+- "Stay awake" says when the server may not go to sleep, on a laptop apart for plugged in and on battery.
+  "During tasks" also counts a Zed Agent thread that works on the other PC, because it may use the
+  model of this one. With 15% battery left the laptop may always sleep. Closing the lid still does
   what Windows is set to do.
 - Some laptops with Windows let no program keep them awake for long on battery. Then "Always" only
   works while plugged in.
-- "Open Zed when Windows starts" goes on together with "Use this PC as the server".
+- "Open Zed when Windows starts" goes on for the server and off for the client.
 
 ## The model of the laptop
 
@@ -68,14 +83,14 @@ The desktop uses it through Settings, LLM Providers, llama.cpp, like before.
 
 ## Second Brain
 
-The notes go directly between both PCs, and no longer through GitHub. The laptop has the main copy.
-The desktop has a full copy, so it works on when the laptop is off.
+The notes go directly between both PCs, and no longer through GitHub. The server has the main copy.
+The client has a full copy, so it works on when the server is off.
 
 Set up once, after pairing:
 
-1. On the laptop: open Second Brain and click Start. Zed makes a backup and gets the last notes from
+1. On the server: open Second Brain and click Start. Zed makes a backup and gets the last notes from
    GitHub first. A folder without Git needs no click.
-2. On the desktop: open Second Brain, check the folder and click Get my notes.
+2. On the client: open Second Brain, check the folder and click Get my notes.
 
 - Changes to different parts of a note are combined. When the same part was changed on both PCs, the
   note shows both versions and asks what to use. That works on both PCs, also when the other one is off.
@@ -102,20 +117,20 @@ are kept for 30 days.
 ## How it works
 
 - `crates/pc_link` holds the connection, `crates/my_pcs_ui` the page and the icon.
-- The desktop asks on UDP port 47815 which laptop is there and connects to TCP port 47815.
+- The client asks on UDP port 47815 which server is there and connects to TCP port 47815.
 - Everything after that goes through TLS 1.3. Each PC has its own key, kept in the Windows
   keychain. After pairing, a PC only talks to the key it knows.
 - Only private IPv4 addresses are let in, so it does not work from outside the house.
 - PCs with different versions of Zed connect, but send nothing until both are the same.
-- A PC with a battery counts as the laptop. Debug builds can set `ZED_PC_KIND` to `laptop` or
+- A PC with a battery counts as a laptop. Debug builds can set `ZED_PC_KIND` to `laptop` or
   `desktop`.
-- `crates/pc_sync` compares and copies the projects and threads. Only the desktop decides, the
-  laptop answers and tells when something changed. `PcSync::backup_items`, `export` and
+- `crates/pc_sync` compares and copies the projects and threads. Only the client decides, the
+  server answers and tells when something changed. `PcSync::backup_items`, `export` and
   `restore_as_copy` are for backups.
 
 - `crates/pc_sync/src/live_chat.rs` shows a thread of the other PC: the PC where it runs sends what
   changed, `acp_thread::mirror` puts that in a normal thread. `git_files.rs` does the Git part.
-- `crates/second_brain/src/note_sync.rs` compares and combines the notes. Here too the desktop decides.
+- `crates/second_brain/src/note_sync.rs` compares and combines the notes. Here too the client decides.
   What both PCs last agreed on, the backup from before moving over and the kept versions are in
   `second_brain/second_brain_sync` in the data folder of Zed. The file `.second-brain-folder` tells a
   folder that was emptied or swapped from one where the notes were deleted.

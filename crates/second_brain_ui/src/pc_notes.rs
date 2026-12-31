@@ -9,7 +9,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{App, AsyncApp, Context, Entity, SharedString, Task, WeakEntity, prelude::*};
-use pc_link::{PcLink, PcLinkEvent, Status};
+use pc_link::{PcKind, PcLink, PcLinkEvent, Status};
 use second_brain::note_sync::{
     self, Choice, ConflictTexts, FirstLook, HeldNote, KeptVersion, NoteForBackup, Overview, Pc,
     Request, Response, SyncOutcome,
@@ -53,6 +53,8 @@ pub(crate) struct PcNotes {
 pub(crate) struct OtherPc {
     pub(crate) name: SharedString,
     pub(crate) pc: Pc,
+    /// The server has the main copy, and the client asks it for changes.
+    pub(crate) is_server: bool,
     pub(crate) status: Status,
 }
 
@@ -61,11 +63,11 @@ pub(crate) fn other_pc(cx: &App) -> Option<OtherPc> {
     let paired = link.paired_pc()?;
     Some(OtherPc {
         name: paired.name.clone().into(),
-        pc: if link.is_server() {
-            Pc::Desktop
-        } else {
-            Pc::Laptop
+        pc: match paired.kind {
+            PcKind::Laptop => Pc::Laptop,
+            PcKind::Desktop => Pc::Desktop,
         },
+        is_server: !link.is_server(),
         status: link.status(),
     })
 }
@@ -118,7 +120,11 @@ fn answer(
             Message::Look => {
                 store.sync_with_other_pc(Duration::ZERO, cx);
                 cx.emit(StoreEvent::OtherPcChanged);
-                return Ok(Task::ready(Ok(Vec::new())));
+                let answer = match store.folder() {
+                    Some(_) => Response::Finished,
+                    None => Response::Off,
+                };
+                return Ok(Task::ready(Ok(serde_json::to_vec(&answer)?)));
             }
         };
         if store.folder().is_none() {
@@ -136,6 +142,7 @@ fn answer(
                     cx.emit(StoreEvent::NotesChanged);
                 }
                 if is_last {
+                    store.pc_notes.other_is_off = false;
                     store.refresh_overview(cx).detach();
                 }
             })?;
@@ -192,9 +199,9 @@ impl Asker {
     }
 }
 
-/// What getting the notes on this desktop will do. `None` when the laptop is not
-/// set up yet.
-pub(crate) fn look_at_laptop(folder: PathBuf, cx: &App) -> Task<Result<Option<FirstLook>>> {
+/// What getting the notes on this PC will do. `None` when the server is not set up
+/// yet.
+pub(crate) fn look_at_server(folder: PathBuf, cx: &App) -> Task<Result<Option<FirstLook>>> {
     cx.spawn(async move |cx| {
         with_other_pc(cx, |asker| async move {
             note_sync::first_look(&folder, |request| asker.ask(request)).await
@@ -253,13 +260,13 @@ impl SecondBrainStore {
     }
 
     pub(crate) fn refresh_overview(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let this_pc = other_pc(cx).map(|other| other.pc.other());
+        let other = other_pc(cx);
         let generation = self.generation;
         let work = self.run(cx, move |opened| {
-            if let Some(pc) = this_pc {
-                opened.note_sync.set_pc(pc);
-                // The laptop has nothing to move over from without a Git repository.
-                if pc == Pc::Laptop
+            if let Some(other) = other {
+                opened.note_sync.set_pc(other.pc.other());
+                // The server has nothing to move over from without a Git repository.
+                if !other.is_server
                     && !opened.note_sync.is_on()
                     && !opened.brain.root_dir().join(".git").exists()
                 {
@@ -295,13 +302,8 @@ impl SecondBrainStore {
         if other.status != Status::Connected || !self.syncs_between_pcs() {
             return;
         }
-        if other.pc == Pc::Desktop {
-            let has_changes = self
-                .overview()
-                .is_some_and(|overview| !overview.waiting.is_empty());
-            if has_changes {
-                self.tell_desktop_to_look(cx);
-            }
+        if !other.is_server {
+            self.tell_client_to_look(cx);
             return;
         }
         if self.pc_notes.syncing.is_some() {
@@ -339,15 +341,25 @@ impl SecondBrainStore {
         cx.emit(StoreEvent::OtherPcChanged);
     }
 
-    fn tell_desktop_to_look(&mut self, cx: &mut Context<Self>) {
+    fn tell_client_to_look(&mut self, cx: &mut Context<Self>) {
         let Some(link) = PcLink::global(cx) else {
             return;
         };
         let Some(message) = serde_json::to_vec(&Message::Look).log_err() else {
             return;
         };
-        link.update(cx, |link, cx| link.request(CHANNEL, message, cx))
-            .detach_and_log_err(cx);
+        let request = link.update(cx, |link, cx| link.request(CHANNEL, message, cx));
+        cx.spawn(async move |this, cx| {
+            let answer: Response = serde_json::from_slice(&request.await?)?;
+            this.update(cx, |this, cx| {
+                let is_off = matches!(answer, Response::Off);
+                if this.pc_notes.other_is_off != is_off {
+                    this.pc_notes.other_is_off = is_off;
+                    cx.emit(StoreEvent::OtherPcChanged);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     /// From Git to the direct connection, for the folder that is open now.
@@ -356,7 +368,9 @@ impl SecondBrainStore {
         needs_git: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<MoveOutcome>> {
-        let this_pc = other_pc(cx).map(|other| other.pc.other());
+        let other = other_pc(cx);
+        let this_pc = other.as_ref().map(|other| other.pc.other());
+        let is_server = other.is_some_and(|other| !other.is_server);
         let work = self.run(cx, move |opened| {
             if let Some(git_sync) = opened.git_sync() {
                 let status = git_sync.sync_now();
@@ -383,8 +397,8 @@ impl SecondBrainStore {
                 })?;
                 refresh.await;
                 this.update(cx, |this, cx| {
-                    if this_pc == Some(Pc::Laptop) {
-                        this.tell_desktop_to_look(cx);
+                    if is_server {
+                        this.tell_client_to_look(cx);
                     }
                     this.start_sync(cx);
                     cx.emit(StoreEvent::NotesChanged);
@@ -405,7 +419,7 @@ impl SecondBrainStore {
             if let Some(change_folder) = change_folder {
                 change_folder.await?;
             }
-            // The laptop already has everything from GitHub.
+            // The server already has everything from GitHub.
             this.update(cx, |this, cx| this.move_to_direct_sync(false, cx))?
                 .await?;
             Ok(())
@@ -565,10 +579,7 @@ pub fn notes_on_pcs(cx: &App) -> Option<NotesOnPcs> {
     let other = other_pc(cx)?;
     let store = SecondBrainStore::global(cx);
     let store = store.read(cx);
-    let role = |pc| match pc {
-        Pc::Laptop => "Main copy",
-        Pc::Desktop => "Copy",
-    };
+    let role = |is_server| if is_server { "Main copy" } else { "Copy" };
     let Some(overview) = store.overview().filter(|overview| overview.is_on) else {
         let text = "Not set up yet".to_string();
         return Some(NotesOnPcs {
@@ -634,8 +645,8 @@ pub fn notes_on_pcs(cx: &App) -> Option<NotesOnPcs> {
         _ if waiting == 0 => "Not found".to_string(),
         _ => format!("Not found. Gets {} later", changes(waiting)),
     };
-    let own_text = format!("{}. {own_text}", role(other.pc.other()));
-    let other_text = format!("{}. {other_text}", role(other.pc));
+    let own_text = format!("{}. {own_text}", role(!other.is_server));
+    let other_text = format!("{}. {other_text}", role(other.is_server));
     let (laptop, desktop) = match other.pc {
         Pc::Laptop => (other_text, own_text),
         Pc::Desktop => (own_text, other_text),

@@ -5,7 +5,7 @@ An agent does a task at a set time, such as a summary each morning. Open it with
 ## How it works
 
 - Tasks run while Zed is open. Nothing runs outside of Zed.
-- With two PCs both have the same list, and each task runs on one of them. The laptop is the default.
+- With two PCs both have the same list, and each task runs on one of them. The server is the default.
 - A task that was missed runs once when that PC is back. That one run covers everything since the last run that worked, up to 7 days back. **Skip it** waits for the next normal time instead.
 - Missed tasks run one after another.
 - When Zed is closed in the middle of a run, that run starts again once.

@@ -1,4 +1,4 @@
-//! Both sides of a connection: the laptop listens, the desktop connects.
+//! Both sides of a connection: the server listens, the client connects.
 
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -77,7 +77,7 @@ pub(crate) enum Event {
     /// The PC that asked went away before there was an answer.
     StoppedAsking,
     ShowCode(PairingCode),
-    /// The laptop does not know this PC any more.
+    /// The server does not know this PC any more.
     Forgotten,
     Connected {
         session: Session,
@@ -92,7 +92,7 @@ struct Hello {
     name: String,
     kind: PcKind,
     version: String,
-    /// Asks to be allowed, even when the laptop already knows this PC.
+    /// Asks to be allowed, even when the server already knows this PC.
     wants_to_pair: bool,
 }
 
@@ -361,7 +361,7 @@ impl Client {
         self.events.unbounded_send(event).ok();
     }
 
-    /// Asks the laptop to be allowed, then stays connected until that ends.
+    /// Asks the server to be allowed, then stays connected until that ends.
     pub async fn pair(&self, found: &FoundPc) -> Result<()> {
         let (mut stream, welcome) = self.connect(&found.id, found.address, true).await?;
         match welcome.state {
@@ -378,8 +378,8 @@ impl Client {
         self.stay(stream, found, welcome, true).await
     }
 
-    /// Looks for the laptop and connects, again and again. Ends only when the
-    /// laptop does not know this PC any more.
+    /// Looks for the server and connects, again and again. Ends only when the
+    /// server does not know this PC any more.
     pub async fn keep_connected(&self, server: PcId, mut address: Option<Ipv4Addr>) {
         loop {
             match self.find_and_connect(&server, &mut address).await {

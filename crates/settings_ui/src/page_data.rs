@@ -9883,7 +9883,7 @@ fn network_page() -> SettingsPage {
                 r#type: Default::default(),
                 json_path: Some(my_pcs_ui::SETTINGS_PATH),
                 description: Some("Connect your laptop and desktop at home.".into()),
-                search_aliases: &["laptop", "desktop", "server", "sync"],
+                search_aliases: &["laptop", "desktop", "server", "client", "sync"],
                 in_json: false,
                 files: USER,
                 render: |_, scroll, window, cx| my_pcs_ui::settings_page(scroll, window, cx),

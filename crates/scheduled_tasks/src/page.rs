@@ -105,7 +105,7 @@ impl ScheduledTasksPage {
         let this_pc = tasks.this_pc(cx);
         let other_model = models::in_place_of(&missed.task.model, cx);
         let is_local = models::is_local(&missed.task.model);
-        let when = if is_local && missed.pc_off == pc_link::PcKind::Laptop {
+        let when = if is_local && missed.pc_off == my_pcs_ui::model_pc(cx) {
             format!(
                 "It runs once when the {off} is back. {} is not available until then.",
                 missed.task.model_name

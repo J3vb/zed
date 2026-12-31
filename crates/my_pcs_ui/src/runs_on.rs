@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, AsyncWindowContext, Entity, SharedString, Task, WeakEntity, Window,
     WindowHandle, prelude::*,
 };
-use pc_link::PcKind;
+use pc_link::{PcKind, PcLink};
 use pc_sync::{Files, Moved, PcSync, Repository, other_pc};
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use util::{ResultExt as _, path_list::PathList};
@@ -81,7 +81,7 @@ fn button(
                         let view = view.clone();
                         let thread = thread.clone();
                         menu = menu.custom_entry(
-                            move |_, _| choice(pc, this_pc, moving.unwrap_or(selected)),
+                            move |_, cx| choice(pc, moving.unwrap_or(selected), cx),
                             move |window, cx| {
                                 choose(&view, &thread, pc, selected, window, cx);
                             },
@@ -94,16 +94,24 @@ fn button(
     )
 }
 
-fn choice(pc: PcKind, this_pc: PcKind, selected: PcKind) -> AnyElement {
-    let off = if this_pc == PcKind::Desktop {
-        "this PC"
+/// What it means for something that runs on `pc` when the client is off. The
+/// server is the one that stays on.
+pub fn when_off(pc: PcKind, cx: &App) -> Option<String> {
+    let link = PcLink::global(cx)?.read(cx);
+    let server = link.server_pc()?;
+    let client = if link.is_server() {
+        format!("the {}", server.other().lowercase())
     } else {
-        "the desktop"
+        "this PC".into()
     };
-    let description = match pc {
-        PcKind::Desktop => format!("Stops when {off} is off"),
-        PcKind::Laptop => format!("Goes on when {off} is off"),
-    };
+    Some(if pc == server {
+        format!("Goes on when {client} is off")
+    } else {
+        format!("Stops when {client} is off")
+    })
+}
+
+fn choice(pc: PcKind, selected: PcKind, cx: &App) -> AnyElement {
     h_flex()
         .w(rems(15.))
         .py_1()
@@ -111,7 +119,7 @@ fn choice(pc: PcKind, this_pc: PcKind, selected: PcKind) -> AnyElement {
         .child(
             v_flex()
                 .child(Label::new(pc.label()))
-                .child(note(description)),
+                .children(when_off(pc, cx).map(note)),
         )
         .when(pc == selected, |this| {
             this.child(

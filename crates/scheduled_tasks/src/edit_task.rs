@@ -93,14 +93,7 @@ impl EditTask {
         cx: &mut Context<Self>,
     ) -> Self {
         let is_new = task.is_none();
-        let mut task = task.unwrap_or_else(|| {
-            let tasks = tasks.read(cx);
-            new_task(if tasks.has_other_pc(cx) {
-                PcKind::Laptop
-            } else {
-                tasks.this_pc(cx)
-            })
-        });
+        let mut task = task.unwrap_or_else(|| new_task(tasks.read(cx).server_pc(cx)));
         let current = (!task.model.is_empty()).then(|| ModelChoice {
             id: task.model.clone(),
             name: task.model_name.clone().into(),
@@ -369,21 +362,22 @@ impl EditTask {
             },
         };
         let explanation = if models::is_local(&self.task.model) {
-            match (
-                self.tasks.read(cx).has_other_pc(cx),
-                self.tasks.read(cx).pc_of(&self.task, cx),
-            ) {
-                (true, PcKind::Laptop) => "Runs on the laptop. Uses no subscription.".into(),
-                (true, PcKind::Desktop) => "Qwen runs on the laptop, so both PCs must be on."
-                    .replace(
-                        "Qwen",
-                        self.task
-                            .model_name
-                            .split(['-', ' '])
-                            .next()
-                            .unwrap_or("The model"),
-                    ),
-                (false, _) => "A local model. Uses no subscription.".into(),
+            let tasks = self.tasks.read(cx);
+            let task_pc = tasks.pc_of(&self.task, cx);
+            match my_pcs_ui::local_model_runs_on(cx).filter(|_| tasks.has_other_pc(cx)) {
+                Some(pc) if pc == task_pc => {
+                    format!("Runs on the {}. Uses no subscription.", pc.lowercase())
+                }
+                Some(pc) => format!(
+                    "{} runs on the {}, so both PCs must be on.",
+                    self.task
+                        .model_name
+                        .split(['-', ' '])
+                        .next()
+                        .unwrap_or("The model"),
+                    pc.lowercase()
+                ),
+                None => "A local model. Uses no subscription.".into(),
             }
         } else {
             match models::subscription(&self.task.model) {
@@ -441,11 +435,13 @@ impl Render for EditTask {
         let other = pc.other().lowercase();
         let has_other_pc = self.tasks.read(cx).has_other_pc(cx);
         let runs_on = has_other_pc.then(|| {
-            let explanation = match pc {
-                PcKind::Laptop => format!(
-                    "Runs even when the {other} is off. The laptop must be awake with Zed open."
-                ),
-                PcKind::Desktop => "Runs only when the desktop is on with Zed open.".into(),
+            let name = pc.lowercase();
+            let explanation = if pc == self.tasks.read(cx).server_pc(cx) {
+                format!(
+                    "Runs even when the {other} is off. The {name} must be awake with Zed open."
+                )
+            } else {
+                format!("Runs only when the {name} is on with Zed open.")
             };
             section(
                 "Runs on",

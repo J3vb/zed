@@ -41,10 +41,10 @@ pub(crate) fn summary(cx: &App) -> Option<(SharedString, bool)> {
     };
     let newest = when(newest);
     if !backup.is_on_both_pcs() {
-        let text = if backup.is_laptop(cx) {
-            format!("The desktop does not have the last one yet. Laptop: {newest}")
+        let text = if backup.is_server(cx) {
+            format!("The other PC does not have the last one yet. This PC: {newest}")
         } else {
-            format!("This desktop does not have the last one yet. Its last one: {newest}")
+            format!("This PC does not have the last one yet. Its last one: {newest}")
         };
         return Some((text.into(), false));
     }
@@ -67,11 +67,11 @@ pub(crate) fn summary(cx: &App) -> Option<(SharedString, bool)> {
 }
 
 fn problem_text(backup: &PcBackup, cx: &App) -> Option<String> {
-    let is_laptop = backup.is_laptop(cx);
+    let is_server = backup.is_server(cx);
     let (what, pc) = match backup.problem()? {
-        BackupProblem::OnThisPc if !is_laptop => ("save the last backup on this desktop", "it"),
-        BackupProblem::OnThisPc => ("make a backup on this laptop", "it"),
-        BackupProblem::OnTheLaptop => ("make a backup on the laptop", "the laptop"),
+        BackupProblem::OnThisPc if !is_server => ("save the last backup on this PC", "it"),
+        BackupProblem::OnThisPc => ("make a backup on this PC", "it"),
+        BackupProblem::OnTheServer => ("make a backup on the server", "the server"),
     };
     let mut text = format!("Zed can not {what}. Check if {pc} has free space");
     if let Some(newest) = backup.newest() {
@@ -309,7 +309,7 @@ impl BackupsView {
                 )
                 .when(!can_change, |this| {
                     this.child(note(
-                        "The laptop looks after this folder. Turn it on to change something here.",
+                        "The server looks after this folder. Turn it on to change something here.",
                     ))
                 });
         };
@@ -510,7 +510,7 @@ impl Render for BackupsView {
                 None => card(cx).child(note(if self.backup.read(cx).is_working() {
                     "Making the first backup…"
                 } else {
-                    "There is no backup yet. The laptop makes the first one a minute after Zed \
+                    "There is no backup yet. The server makes the first one a minute after Zed \
                      starts."
                 })),
             })
