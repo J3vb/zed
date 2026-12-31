@@ -287,13 +287,30 @@ macro_rules! stamped {
 
 stamped!(Skill, Learned, Waiting, SeenChat, SkillSettings);
 
-fn merge<T: Stamped>(known: &mut HashMap<String, T>, other: HashMap<String, T>) -> bool {
+/// Both PCs must choose the same one, also when both changed it at the same time.
+fn is_newer<T: Stamped + Serialize>(item: &T, known: &T) -> bool {
+    match item.changed_at().cmp(&known.changed_at()) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            match (serde_json::to_string(item), serde_json::to_string(known)) {
+                (Ok(item), Ok(known)) => item > known,
+                (Err(error), _) | (_, Err(error)) => {
+                    log::warn!("skills: could not compare two changes: {error}");
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn merge<T: Stamped + Serialize>(
+    known: &mut HashMap<String, T>,
+    other: HashMap<String, T>,
+) -> bool {
     let mut is_changed = false;
     for (id, item) in other {
-        if known
-            .get(&id)
-            .is_none_or(|known| known.changed_at() < item.changed_at())
-        {
+        if known.get(&id).is_none_or(|known| is_newer(&item, known)) {
             known.insert(id, item);
             is_changed = true;
         }
@@ -344,7 +361,7 @@ impl Store {
                 }
             }
         }
-        if self.settings.changed_at < other.settings.changed_at {
+        if is_newer(&other.settings, &self.settings) {
             self.settings = other.settings;
             is_changed = true;
         }

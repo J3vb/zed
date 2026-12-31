@@ -25,7 +25,7 @@ pub(crate) struct UsedSkill {
 pub(crate) struct Question<'a> {
     pub chat: &'a Chat,
     /// Other chats, the newest first.
-    pub known_chats: Vec<&'a SeenChat>,
+    pub known_chats: Vec<SeenChat>,
     pub used: &'a [UsedSkill],
     /// The name and the summary of the other skills that are there.
     pub other_skills: Vec<(String, String)>,

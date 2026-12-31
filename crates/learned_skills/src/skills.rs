@@ -826,20 +826,26 @@ impl Skills {
             });
             own_files.push(skill);
         }
-        let prompt = this.update(cx, |this, _| {
-            learn::prompt(&this.question(chat, &used, project.as_ref()))
+        let (prompt, known_chats) = this.update(cx, |this, _| {
+            let question = this.question(chat, &used, project.as_ref());
+            (learn::prompt(&question), question.known_chats)
         })?;
         let answer = models::ask(model.id.clone(), prompt, cx).await?;
         this.update(cx, |this, cx| {
-            let looked_back =
-                match learn::check(&answer, &this.question(chat, &used, project.as_ref())) {
-                    Ok(looked_back) => looked_back,
-                    Err(error) => {
-                        // The same model would give the same kind of answer again.
-                        log::warn!("skills: the answer of the model is no use: {error:#}");
-                        return;
-                    }
-                };
+            // The answer has the numbers of the chats in the prompt, and the other PC
+            // can send new chats in the meantime.
+            let question = Question {
+                known_chats,
+                ..this.question(chat, &used, project.as_ref())
+            };
+            let looked_back = match learn::check(&answer, &question) {
+                Ok(looked_back) => looked_back,
+                Err(error) => {
+                    // The same model would give the same kind of answer again.
+                    log::warn!("skills: the answer of the model is no use: {error:#}");
+                    return;
+                }
+            };
             let pc = this.this_pc(cx);
             let is_changed = learn_in(
                 &mut this.store,
@@ -902,16 +908,17 @@ impl Skills {
     }
 
     fn question<'a>(
-        &'a self,
+        &self,
         chat: &'a Chat,
         used: &'a [UsedSkill],
         project: Option<&SkillProject>,
     ) -> Question<'a> {
-        let mut known_chats: Vec<&SeenChat> = self
+        let mut known_chats: Vec<SeenChat> = self
             .store
             .chats
             .values()
             .filter(|known| known.chat.session != chat.link.session && !known.kind.is_empty())
+            .cloned()
             .collect();
         known_chats.sort_by_key(|known| std::cmp::Reverse(known.changed_at));
         let open = project.map_or(&[][..], |project| &project.folders);

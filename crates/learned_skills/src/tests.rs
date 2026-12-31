@@ -108,10 +108,11 @@ impl Look<'_> {
     }
 
     fn learn(self, store: &mut Store, answer: &str, at: i64) -> bool {
-        let mut known_chats: Vec<&SeenChat> = store
+        let mut known_chats: Vec<SeenChat> = store
             .chats
             .values()
             .filter(|known| known.chat.session != self.chat.link.session)
+            .cloned()
             .collect();
         known_chats.sort_by_key(|known| std::cmp::Reverse(known.changed_at));
         let looked_back = check(
@@ -392,6 +393,14 @@ fn test_both_pcs_get_the_same() {
     assert_eq!(laptop, desktop);
     assert!(!laptop.listed()[0].is_on);
     assert_eq!(laptop.times_skill_used(&skill), 3);
+
+    // Both changed something else at the same moment.
+    laptop.change_skill(&skill.id, minute(90), |skill| skill.is_on = true);
+    desktop.change_skill(&skill.id, minute(90), |skill| skill.is_deleted = true);
+    let from_desktop = desktop.clone();
+    desktop.merge(laptop.clone());
+    laptop.merge(from_desktop);
+    assert_eq!(laptop, desktop);
 }
 
 #[test]
