@@ -6276,11 +6276,8 @@ impl ToolCallEventStream {
         }
         let own_copy = self.own_copy();
         let is_own_file = |path: &Path| {
-            // Settings of these can run commands.
             let is_of_settings = path.components().any(|part| {
-                [".git", ".zed", ".claude"]
-                    .iter()
-                    .any(|folder| part.as_os_str().eq_ignore_ascii_case(folder))
+                agent_settings::is_settings_folder(&part.as_os_str().to_string_lossy())
             });
             let folder = project
                 .find_project_path(path, cx)

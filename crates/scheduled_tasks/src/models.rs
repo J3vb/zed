@@ -62,12 +62,16 @@ pub(crate) fn needs_laptop_that_is_off(id: &str, cx: &App) -> bool {
 /// Without trying to get the list of models.
 pub(crate) fn is_available_now(id: &str, cx: &App) -> bool {
     // Only starting Claude tells whether it works.
-    id == CLAUDE || find(id, cx).is_some()
+    id == CLAUDE || (!needs_laptop_that_is_off(id, cx) && find(id, cx).is_some())
 }
 
 pub(crate) fn is_available(id: &str, cx: &mut App) -> bool {
     if id == CLAUDE {
         return true;
+    }
+    // The list of models stays there when the laptop goes off.
+    if needs_laptop_that_is_off(id, cx) {
+        return false;
     }
     let Ok(selected) = id.parse::<SelectedModel>() else {
         return false;

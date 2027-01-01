@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use agent::LEARNED_SKILLS_SERVER;
 use anyhow::{Result, anyhow};
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task, WeakEntity};
 use parking_lot::RwLock;
@@ -71,6 +71,8 @@ impl Shelf {
             .strip_prefix("project=")
             .and_then(|index| self.projects.get(index.parse::<usize>().ok()?))
             .map(|(_, folders)| folders.as_slice());
+        // An agent asks for a skill by its name, so only the first one can be given.
+        let mut names = HashSet::default();
         self.skills
             .iter()
             .filter(|skill| match (&skill.project, folders) {
@@ -78,6 +80,7 @@ impl Shelf {
                 (Some(project), Some(folders)) => project.is_open_in(folders),
                 (Some(_), None) => false,
             })
+            .filter(|skill| names.insert(skill.name.as_str()))
             .collect()
     }
 }

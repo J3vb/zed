@@ -529,6 +529,9 @@ impl Skills {
     }
 
     fn look_at_files_again(&mut self, cx: &mut Context<Self>) {
+        // The list may be right already, and then reading it again gives nothing to
+        // the agents.
+        self.give_to_agents(cx);
         self.read_own_skills(cx);
         cx.defer(|cx| {
             if let Some(hook) = cx.try_global::<SkillsUpdatedHook>() {

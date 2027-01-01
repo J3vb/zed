@@ -349,3 +349,87 @@ fn test_the_agent_knows_what_it_may_do() {
     assert!(more.contains("You cannot use the internet"));
     assert!(more.contains("own copy"));
 }
+
+fn scheduled_tasks(cx: &mut gpui::TestAppContext) -> Entity<ScheduledTasks> {
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        gpui_tokio::init(cx);
+        pc_link::init(cx);
+        let link = PcLink::global(cx).expect("the link");
+        cx.new(|cx| ScheduledTasks::new(link, Rc::new(|_| december(22, 9, 0)), cx))
+    })
+}
+
+#[gpui::test]
+fn test_another_model_for_a_run_that_waits(cx: &mut gpui::TestAppContext) {
+    let tasks = scheduled_tasks(cx);
+    tasks.update(cx, |tasks, cx| {
+        let this_pc = tasks.this_pc(cx);
+        let task = Task {
+            runs_on: this_pc,
+            ..task(Repeat::EveryDay)
+        };
+        tasks.store.save_task(task, december(1, 12, 0));
+        // Another task is busy, so nothing starts.
+        let busy = Run {
+            task_id: "other".into(),
+            pc: this_pc,
+            ..run("busy", None, RunState::Working)
+        };
+        tasks.store.save_run(busy, december(22, 8, 59));
+        tasks.notice_due_runs(cx);
+        assert_eq!(tasks.wanted.len(), 1);
+        assert!(tasks.wanted[0].due.is_some());
+
+        tasks.want("task", None, Some("other/model".into()), cx);
+        assert_eq!(tasks.wanted.len(), 1);
+        assert_eq!(tasks.wanted[0].model.as_deref(), Some("other/model"));
+        assert!(tasks.wanted[0].due.is_some());
+    });
+}
+
+#[gpui::test]
+fn test_work_on_the_other_pc_keeps_nothing_waiting(cx: &mut gpui::TestAppContext) {
+    let tasks = scheduled_tasks(cx);
+    tasks.read_with(cx, |tasks, cx| {
+        let here = run("one", None, RunState::Working);
+        assert!(tasks.works_here(&here, cx));
+        let moved = Run {
+            work: Some(uuid::Uuid::new_v4()),
+            ..here
+        };
+        assert!(!tasks.works_here(&moved, cx));
+    });
+}
+
+#[gpui::test]
+fn test_deleting_on_the_other_pc_stops_the_run(cx: &mut gpui::TestAppContext) {
+    let tasks = scheduled_tasks(cx);
+    tasks.update(cx, |tasks, cx| {
+        let before = december(22, 8, 0);
+        tasks.store.save_task(task(Repeat::EveryDay), before);
+        let run = Run {
+            pc: tasks.this_pc(cx),
+            ..run("one", Some(before), RunState::Working)
+        };
+        tasks.store.save_run(run, before);
+        tasks.active.push(Active {
+            run_id: "one".into(),
+            chat: None,
+            _changes: None,
+            _starting: Job::ready(()),
+        });
+
+        let mut other = tasks.store.clone();
+        let mut deleted = other.tasks["task"].clone();
+        deleted.is_deleted = true;
+        other.save_task(deleted, december(22, 8, 30));
+        let shared = Shared {
+            store: other,
+            files_not_in_git: Default::default(),
+        };
+        tasks.take_over(shared, cx);
+        assert!(tasks.active.is_empty());
+        assert!(tasks.store.runs.is_empty());
+    });
+}
