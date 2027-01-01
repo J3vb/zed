@@ -4,12 +4,15 @@
 //! what changes. The other PC shows that as a normal chat, and sends back what
 //! the person writes, chooses and answers.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use acp_thread::{
-    AcpThread, AcpThreadEvent, AgentConnection, AgentModelIcon, AgentModelId, AgentModelInfo,
-    AgentModelList, AgentModelSelector, AgentSessionConfigOptions, AgentThreadEntry,
-    ReceiptSessionSubmissions, ReceiptSubmission, TokenUsage,
+    AcpThread, AcpThreadEvent, AgentConnection, AgentDescriptionFormat, AgentModelIcon,
+    AgentModelId, AgentModelInfo, AgentModelList, AgentModelSelector, AgentSessionConfigOptions,
+    AgentSessionModes, AgentThreadEntry, ReceiptSessionSubmissions, ReceiptSubmission, TokenUsage,
     mirror::{
         MirrorAnswer, MirrorItem, MirrorPlan, MirrorQuestion, MirroredQuestion,
         mirrored_user_message_id,
@@ -18,7 +21,9 @@ use acp_thread::{
 use action_log::ActionLog;
 use agent_ui::{Agent, CreateThreadOptions};
 use anyhow::anyhow;
+use language_model::DisabledReason;
 use project::AgentId;
+use settings::SettingsStore;
 use task_chats::{opened, panel_for};
 use ui::IconName;
 
@@ -27,6 +32,7 @@ use crate::{
     git_files,
     projects::ProjectFolder,
     this_pc::{chat_id, local_paths, metadata_of, read_chat},
+    zed_agent_options,
 };
 
 const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(120);
@@ -62,6 +68,17 @@ pub(super) enum Ask {
     SelectModel {
         chat: String,
         model: String,
+        /// It does not become the model for new chats.
+        is_for_this_chat: bool,
+    },
+    SetFavoriteModel {
+        chat: String,
+        model: String,
+        is_favorite: bool,
+    },
+    SetMode {
+        chat: String,
+        mode: acp::SessionConfigValueId,
     },
     SetOption {
         chat: String,
@@ -137,7 +154,23 @@ struct Rest {
 struct Choices {
     models: Option<Vec<Model>>,
     model: Option<Model>,
-    options: Option<Vec<acp::SessionConfigOption>>,
+    favorite_models: Vec<String>,
+    options: Option<Options>,
+    modes: Option<Modes>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Options {
+    options: Vec<acp::SessionConfigOption>,
+    has_markdown: bool,
+    is_read_only: bool,
+}
+
+/// For agents that do not have these in their options.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Modes {
+    modes: Vec<acp::SessionConfigSelectOption>,
+    current: acp::SessionConfigValueId,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +181,8 @@ struct Model {
     description: Option<String>,
     icon: Option<IconName>,
     is_latest: bool,
+    cost: Option<String>,
+    disabled: Option<String>,
 }
 
 impl Model {
@@ -162,6 +197,8 @@ impl Model {
                 _ => None,
             },
             is_latest: model.is_latest,
+            cost: model.cost.as_ref().map(ToString::to_string),
+            disabled: model.disabled.as_ref().map(|reason| reason.0.to_string()),
         }
     }
 
@@ -172,8 +209,8 @@ impl Model {
             description: self.description.clone().map(Into::into),
             icon: self.icon.map(AgentModelIcon::Named),
             is_latest: self.is_latest,
-            cost: None,
-            disabled: None,
+            cost: self.cost.clone().map(Into::into),
+            disabled: self.disabled.clone().map(DisabledReason::new),
         }
     }
 }
@@ -191,12 +228,45 @@ pub(super) struct ShownThere {
     changed: BTreeSet<usize>,
     known_entries: usize,
     error: Option<String>,
-    models: Option<Vec<Model>>,
-    model: Option<Model>,
+    models: Models,
+    /// The models have to be read again.
+    has_other_models: bool,
+    zed_agent: Option<ZedAgentChoices>,
     wake: mpsc::UnboundedSender<()>,
-    changes: Subscription,
+    changes: Changes,
     _reopened: Subscription,
     _telling: Task<()>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Models {
+    all: Option<Vec<Model>>,
+    selected: Option<Model>,
+    favorites: Vec<String>,
+}
+
+/// To notice that something else was chosen. The Zed Agent does not tell what
+/// changed.
+#[derive(PartialEq)]
+struct ZedAgentChoices {
+    options: Vec<acp::SessionConfigOption>,
+    model: Option<String>,
+}
+
+impl ZedAgentChoices {
+    fn of(thread: &agent::Thread, cx: &App) -> Self {
+        Self {
+            options: zed_agent_options::options(thread, cx),
+            model: thread
+                .model()
+                .map(|model| format!("{}/{}", model.provider_id().0, model.id().0)),
+        }
+    }
+}
+
+struct Changes {
+    _subscriptions: Vec<Subscription>,
+    _models: Task<()>,
 }
 
 impl ShownThere {
@@ -244,16 +314,47 @@ impl ShownThere {
                 questions: thread.mirror_questions(),
                 commands: thread.available_commands().to_vec(),
                 choices: Choices {
-                    models: self.models.clone(),
-                    model: self.model.clone(),
-                    options: thread
+                    models: self.models.all.clone(),
+                    model: self.models.selected.clone(),
+                    favorite_models: self.models.favorites.clone(),
+                    options: read_options(thread, cx),
+                    modes: thread
                         .connection()
-                        .session_config_options(thread.session_id(), cx)
-                        .map(|options| options.config_options()),
+                        .session_modes(thread.session_id(), cx)
+                        .map(|modes| Modes {
+                            modes: modes.all_modes(),
+                            current: modes.current_mode(),
+                        }),
                 },
             },
         })
     }
+}
+
+fn zed_agent_thread(thread: &AcpThread, cx: &App) -> Option<Entity<agent::Thread>> {
+    thread
+        .connection()
+        .clone()
+        .downcast::<agent::NativeAgentConnection>()?
+        .thread(thread.session_id(), cx)
+}
+
+fn read_options(thread: &AcpThread, cx: &App) -> Option<Options> {
+    if let Some(thread) = zed_agent_thread(thread, cx) {
+        return Some(Options {
+            options: zed_agent_options::options(thread.read(cx), cx),
+            has_markdown: false,
+            is_read_only: false,
+        });
+    }
+    let options = thread
+        .connection()
+        .session_config_options(thread.session_id(), cx)?;
+    Some(Options {
+        options: options.config_options(),
+        has_markdown: options.description_format() == AgentDescriptionFormat::Markdown,
+        is_read_only: options.is_read_only(),
+    })
 }
 
 /// Opens a chat in the agent panel of its project, without showing it.
@@ -285,7 +386,7 @@ async fn open_here(
 
 async fn show_there(sync: Entity<PcSync>, chat: String, cx: &mut AsyncApp) -> Result<News> {
     let (view, thread) = open_here(&sync, &chat, cx).await?;
-    let (models, model) = read_models(&thread, cx).await;
+    let models = read_models(&thread, cx).await;
     sync.update(cx, |sync, cx| {
         let reopened = cx.observe(&view, {
             let chat = chat.clone();
@@ -300,6 +401,7 @@ async fn show_there(sync: Entity<PcSync>, chat: String, cx: &mut AsyncApp) -> Re
                     shown.thread = thread.downgrade();
                     shown.changes = follow(&chat, &thread, cx);
                     shown.is_everything = true;
+                    shown.has_other_models = true;
                     shown.wake();
                 }
             }
@@ -318,7 +420,9 @@ async fn show_there(sync: Entity<PcSync>, chat: String, cx: &mut AsyncApp) -> Re
             known_entries: 0,
             error,
             models,
-            model,
+            has_other_models: false,
+            zed_agent: zed_agent_thread(thread.read(cx), cx)
+                .map(|thread| ZedAgentChoices::of(thread.read(cx), cx)),
             wake,
             changes: follow(&chat, &thread, cx),
             _reopened: reopened,
@@ -330,20 +434,68 @@ async fn show_there(sync: Entity<PcSync>, chat: String, cx: &mut AsyncApp) -> Re
     })
 }
 
-fn follow(chat: &str, thread: &Entity<AcpThread>, cx: &mut Context<PcSync>) -> Subscription {
+fn follow(chat: &str, thread: &Entity<AcpThread>, cx: &mut Context<PcSync>) -> Changes {
     let chat = chat.to_string();
-    cx.subscribe(thread, move |sync, _, event, _| {
-        if let Some(shown) = sync.shown_there.get_mut(&chat) {
-            match event {
-                AcpThreadEvent::EntryUpdated(index) => {
-                    shown.changed.insert(*index);
+    let mut subscriptions = vec![
+        cx.subscribe(thread, {
+            let chat = chat.clone();
+            move |sync, _, event, _| {
+                if let Some(shown) = sync.shown_there.get_mut(&chat) {
+                    match event {
+                        AcpThreadEvent::EntryUpdated(index) => {
+                            shown.changed.insert(*index);
+                        }
+                        AcpThreadEvent::EntriesRemoved(_) => shown.is_everything = true,
+                        _ => {}
+                    }
+                    shown.wake();
                 }
-                AcpThreadEvent::EntriesRemoved(_) => shown.is_everything = true,
-                _ => {}
             }
-            shown.wake();
-        }
-    })
+        }),
+        // The names of profiles and the favorite models.
+        cx.observe_global::<SettingsStore>({
+            let chat = chat.clone();
+            move |sync, _| sync.has_other_models(&chat)
+        }),
+    ];
+    if let Some(zed_agent) = zed_agent_thread(thread.read(cx), cx) {
+        let chat = chat.clone();
+        subscriptions.push(cx.observe(&zed_agent, move |sync, zed_agent, cx| {
+            if !sync.shown_there.contains_key(&chat) {
+                return;
+            }
+            let choices = Some(ZedAgentChoices::of(zed_agent.read(cx), cx));
+            if let Some(shown) = sync.shown_there.get_mut(&chat)
+                && shown.zed_agent != choices
+            {
+                shown.zed_agent = choices;
+                shown.has_other_models = true;
+                shown.wake();
+            }
+        }));
+    }
+    let session = thread.read(cx).session_id().clone();
+    let changes = thread
+        .read(cx)
+        .connection()
+        .model_selector(&session)
+        .and_then(|selector| selector.watch(cx));
+    Changes {
+        _subscriptions: subscriptions,
+        _models: cx.spawn(async move |this, cx| {
+            let Some(mut changes) = changes else {
+                return;
+            };
+            while changes.recv().await.is_ok() {
+                if this
+                    .update(cx, |sync, _| sync.has_other_models(&chat))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }),
+    }
 }
 
 /// Sends news about a chat until the other PC is gone.
@@ -394,6 +546,22 @@ fn tell(
             }
             cx.background_executor().timer(TIME_BETWEEN_NEWS).await;
             while woken.try_recv().is_ok() {}
+            let other_models = this
+                .update(cx, |this, _| {
+                    let shown = this.shown_there.get_mut(&chat)?;
+                    std::mem::take(&mut shown.has_other_models).then(|| shown.thread.upgrade())?
+                })
+                .ok()
+                .flatten();
+            if let Some(thread) = other_models {
+                let models = read_models(&thread, cx).await;
+                this.update(cx, |this, _| {
+                    if let Some(shown) = this.shown_there.get_mut(&chat) {
+                        shown.models = models;
+                    }
+                })
+                .ok();
+            }
             let Ok((link, news)) = this.update(cx, |this, cx| {
                 let shown = this.shown_there.get_mut(&chat);
                 let news = shown.and_then(|shown| shown.news(&chat, cx));
@@ -434,19 +602,26 @@ fn tell(
     })
 }
 
-async fn read_models(
-    thread: &Entity<AcpThread>,
-    cx: &mut AsyncApp,
-) -> (Option<Vec<Model>>, Option<Model>) {
+async fn read_models(thread: &Entity<AcpThread>, cx: &mut AsyncApp) -> Models {
     let reading = cx.update(|cx| {
         let session = thread.read(cx).session_id().clone();
         let selector = thread.read(cx).connection().model_selector(&session)?;
-        Some((selector.list_models(cx), selector.selected_model(cx)))
+        let mut favorites: Vec<String> = selector
+            .favorite_model_ids(cx)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        favorites.sort();
+        Some((
+            selector.list_models(cx),
+            selector.selected_model(cx),
+            favorites,
+        ))
     });
-    let Some((models, model)) = reading else {
-        return (None, None);
+    let Some((all, selected, favorites)) = reading else {
+        return Models::default();
     };
-    let models = match models.await.log_err() {
+    let all = match all.await.log_err() {
         Some(AgentModelList::Flat(models)) => {
             models.iter().map(|model| Model::new(None, model)).collect()
         }
@@ -458,8 +633,12 @@ async fn read_models(
             .collect(),
         None => Vec::new(),
     };
-    let model = model.await.log_err().map(|model| Model::new(None, &model));
-    (Some(models), model)
+    let selected = selected.await.log_err();
+    Models {
+        all: Some(all),
+        selected: selected.map(|model| Model::new(None, &model)),
+        favorites,
+    }
 }
 
 async fn send_here(
@@ -716,11 +895,16 @@ impl ShownThread {
             *self.choices.borrow_mut() = rest.choices.clone();
             // Nobody listens when the chat has no choices.
             self.changed.borrow_mut().send(()).ok();
-            if let Some(options) = rest.choices.options.clone() {
-                thread.update(cx, |_, cx| {
-                    cx.emit(AcpThreadEvent::ConfigOptionsUpdated(options));
-                });
-            }
+            thread.update(cx, |_, cx| {
+                if let Some(options) = &rest.choices.options {
+                    cx.emit(AcpThreadEvent::ConfigOptionsUpdated(
+                        options.options.clone(),
+                    ));
+                }
+                if let Some(modes) = &rest.choices.modes {
+                    cx.emit(AcpThreadEvent::ModeUpdated(modes.current.clone()));
+                }
+            });
         }
         Ok(())
     }
@@ -740,7 +924,7 @@ impl ChatElsewhere {
     fn ask<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         question: Ask,
-        cx: &mut App,
+        cx: &App,
     ) -> Task<Result<T>> {
         let link = match self.link(cx) {
             Ok(link) => link,
@@ -877,7 +1061,15 @@ impl AgentConnection for ChatElsewhere {
 
     fn model_selector(&self, _: &acp::SessionId) -> Option<Rc<dyn AgentModelSelector>> {
         self.choices.borrow().models.as_ref()?;
-        Some(Rc::new(ModelsElsewhere(self.copy())))
+        Some(Rc::new(ModelsElsewhere {
+            chat: self.copy(),
+            is_for_this_chat: Cell::new(false),
+        }))
+    }
+
+    fn session_modes(&self, _: &acp::SessionId, _: &App) -> Option<Rc<dyn AgentSessionModes>> {
+        self.choices.borrow().modes.as_ref()?;
+        Some(Rc::new(ModesElsewhere(self.copy())))
     }
 
     fn session_config_options(
@@ -960,11 +1152,15 @@ impl ReceiptSessionSubmissions for SendElsewhere {
     }
 }
 
-struct ModelsElsewhere(ChatElsewhere);
+struct ModelsElsewhere {
+    chat: ChatElsewhere,
+    /// For the next model that the person chooses.
+    is_for_this_chat: Cell<bool>,
+}
 
 impl AgentModelSelector for ModelsElsewhere {
     fn list_models(&self, _: &mut App) -> Task<Result<AgentModelList>> {
-        let choices = self.0.choices.borrow();
+        let choices = self.chat.choices.borrow();
         let models = choices.models.as_deref().unwrap_or_default();
         if models.iter().all(|model| model.group.is_none()) {
             return Task::ready(Ok(AgentModelList::Flat(
@@ -983,18 +1179,47 @@ impl AgentModelSelector for ModelsElsewhere {
     }
 
     fn select_model(&self, model: AgentModelId, cx: &mut App) -> Task<Result<()>> {
-        self.0.ask(
+        self.chat.ask(
             Ask::SelectModel {
-                chat: self.0.chat.clone(),
+                chat: self.chat.chat.clone(),
                 model: model.as_str().to_string(),
+                is_for_this_chat: self.is_for_this_chat.take(),
             },
             cx,
         )
     }
 
+    fn mark_thread_only(&self, _: &mut App) {
+        self.is_for_this_chat.set(true);
+    }
+
+    fn favorite_model_ids(&self, _: &mut App) -> HashSet<AgentModelId> {
+        self.chat
+            .choices
+            .borrow()
+            .favorite_models
+            .iter()
+            .cloned()
+            .map(AgentModelId::from)
+            .collect()
+    }
+
+    fn toggle_favorite_model(&self, model: AgentModelId, is_favorite: bool, cx: &App) {
+        self.chat
+            .ask::<()>(
+                Ask::SetFavoriteModel {
+                    chat: self.chat.chat.clone(),
+                    model: model.as_str().to_string(),
+                    is_favorite,
+                },
+                cx,
+            )
+            .detach_and_log_err(cx);
+    }
+
     fn selected_model(&self, _: &mut App) -> Task<Result<AgentModelInfo>> {
         Task::ready(
-            self.0
+            self.chat
                 .choices
                 .borrow()
                 .model
@@ -1005,7 +1230,7 @@ impl AgentModelSelector for ModelsElsewhere {
     }
 
     fn watch(&self, _: &mut App) -> Option<watch::Receiver<()>> {
-        Some(self.0.changes.borrow().clone())
+        Some(self.chat.changes.borrow().clone())
     }
 }
 
@@ -1013,7 +1238,24 @@ struct OptionsElsewhere(ChatElsewhere);
 
 impl AgentSessionConfigOptions for OptionsElsewhere {
     fn config_options(&self) -> Vec<acp::SessionConfigOption> {
-        self.0.choices.borrow().options.clone().unwrap_or_default()
+        let choices = self.0.choices.borrow();
+        let options = choices.options.as_ref();
+        options.map_or_else(Vec::new, |options| options.options.clone())
+    }
+
+    fn description_format(&self) -> AgentDescriptionFormat {
+        match &self.0.choices.borrow().options {
+            Some(options) if options.has_markdown => AgentDescriptionFormat::Markdown,
+            _ => AgentDescriptionFormat::PlainText,
+        }
+    }
+
+    fn is_read_only(&self) -> bool {
+        let choices = self.0.choices.borrow();
+        choices
+            .options
+            .as_ref()
+            .is_some_and(|options| options.is_read_only)
     }
 
     fn set_config_option(
@@ -1034,6 +1276,35 @@ impl AgentSessionConfigOptions for OptionsElsewhere {
 
     fn watch(&self, _: &mut App) -> Option<watch::Receiver<()>> {
         Some(self.0.changes.borrow().clone())
+    }
+}
+
+struct ModesElsewhere(ChatElsewhere);
+
+impl AgentSessionModes for ModesElsewhere {
+    fn current_mode(&self) -> acp::SessionConfigValueId {
+        let choices = self.0.choices.borrow();
+        let modes = choices.modes.as_ref();
+        modes.map_or_else(
+            || acp::SessionConfigValueId::new(""),
+            |modes| modes.current.clone(),
+        )
+    }
+
+    fn all_modes(&self) -> Vec<acp::SessionConfigSelectOption> {
+        let choices = self.0.choices.borrow();
+        let modes = choices.modes.as_ref();
+        modes.map_or_else(Vec::new, |modes| modes.modes.clone())
+    }
+
+    fn set_mode(&self, mode: acp::SessionConfigValueId, cx: &mut App) -> Task<Result<()>> {
+        self.0.ask(
+            Ask::SetMode {
+                chat: self.0.chat.clone(),
+                mode,
+            },
+            cx,
+        )
     }
 }
 
@@ -1162,22 +1433,52 @@ pub(super) fn answer(
                 });
                 pack(&())
             }
-            Ask::SelectModel { chat, model } => {
+            Ask::SelectModel {
+                chat,
+                model,
+                is_for_this_chat,
+            } => {
                 let thread = shown_thread(&sync, &chat, cx)?;
                 let selecting = cx.update(|cx| {
-                    let session = thread.read(cx).session_id().clone();
-                    let selector = thread
-                        .read(cx)
-                        .connection()
-                        .model_selector(&session)
-                        .context("this agent has no models to choose")?;
-                    anyhow::Ok(selector.select_model(AgentModelId::new(model), cx))
+                    let selector = model_selector(&thread, cx)?;
+                    if is_for_this_chat {
+                        selector.mark_thread_only(cx);
+                    }
+                    anyhow::Ok(selector.select_model(AgentModelId::from(model), cx))
                 })?;
                 selecting.await?;
-                let (_, model) = read_models(&thread, cx).await;
-                sync.update(cx, |sync, _| {
-                    if let Some(shown) = sync.shown_there.get_mut(&chat) {
-                        shown.model = model;
+                sync.update(cx, |sync, _| sync.has_other_models(&chat));
+                pack(&())
+            }
+            Ask::SetFavoriteModel {
+                chat,
+                model,
+                is_favorite,
+            } => {
+                let thread = shown_thread(&sync, &chat, cx)?;
+                cx.update(|cx| {
+                    model_selector(&thread, cx)?.toggle_favorite_model(
+                        AgentModelId::from(model),
+                        is_favorite,
+                        cx,
+                    );
+                    anyhow::Ok(())
+                })?;
+                pack(&())
+            }
+            Ask::SetMode { chat, mode } => {
+                let thread = shown_thread(&sync, &chat, cx)?;
+                let setting = cx.update(|cx| {
+                    let thread = thread.read(cx);
+                    let modes = thread
+                        .connection()
+                        .session_modes(thread.session_id(), cx)
+                        .context("this agent has no modes to choose")?;
+                    anyhow::Ok(modes.set_mode(mode, cx))
+                })?;
+                setting.await?;
+                sync.read_with(cx, |sync, _| {
+                    if let Some(shown) = sync.shown_there.get(&chat) {
                         shown.wake();
                     }
                 });
@@ -1186,6 +1487,13 @@ pub(super) fn answer(
             Ask::SetOption { chat, id, value } => {
                 let thread = shown_thread(&sync, &chat, cx)?;
                 let setting = cx.update(|cx| {
+                    if let Some(zed_agent) = zed_agent_thread(thread.read(cx), cx) {
+                        let options = zed_agent.update(cx, |zed_agent, cx| {
+                            zed_agent_options::set(zed_agent, &id, &value, cx)?;
+                            anyhow::Ok(zed_agent_options::options(zed_agent, cx))
+                        });
+                        return anyhow::Ok(Task::ready(options));
+                    }
                     let session = thread.read(cx).session_id().clone();
                     let options = thread
                         .read(cx)
@@ -1271,6 +1579,14 @@ async fn pull(
         .await
 }
 
+fn model_selector(thread: &Entity<AcpThread>, cx: &App) -> Result<Rc<dyn AgentModelSelector>> {
+    let thread = thread.read(cx);
+    thread
+        .connection()
+        .model_selector(thread.session_id())
+        .context("this agent has no models to choose")
+}
+
 fn shown_thread(sync: &Entity<PcSync>, chat: &str, cx: &mut AsyncApp) -> Result<Entity<AcpThread>> {
     sync.read_with(cx, |sync, _| sync.shown_there.get(chat)?.thread.upgrade())
         .context("this chat is not open on the other PC")
@@ -1292,6 +1608,13 @@ impl PcSync {
             },
             cx,
         );
+    }
+
+    fn has_other_models(&mut self, chat: &str) {
+        if let Some(shown) = self.shown_there.get_mut(chat) {
+            shown.has_other_models = true;
+            shown.wake();
+        }
     }
 
     /// Whether a chat is used through the other PC right now.
