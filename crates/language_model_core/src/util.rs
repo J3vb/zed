@@ -38,8 +38,12 @@ fn strip_trailing_incomplete_escape(json: &str) -> &str {
     }
 }
 
-/// Parses a "prompt is too long: N tokens ..." message and extracts the token count.
+/// Extracts the token count from Anthropic's "prompt is too long: N tokens ..." and
+/// llama.cpp's "request (N tokens) exceeds the available context size ..." messages.
 pub fn parse_prompt_too_long(message: &str) -> Option<u64> {
+    if let Some((request, _)) = message.split_once(" tokens) exceeds the available context size") {
+        return request.rsplit_once("request (")?.1.parse().ok();
+    }
     message
         .strip_prefix("prompt is too long: ")?
         .split_once(" tokens")?
@@ -50,14 +54,29 @@ pub fn parse_prompt_too_long(message: &str) -> Option<u64> {
 
 /// Recognizes OpenAI-style context window overflow errors, which arrive either
 /// with the `context_length_exceeded` error code or a "Your input exceeds the
-/// context window of this model" message.
+/// context window of this model" message, and llama.cpp's phrasing.
 pub fn is_context_window_exceeded_message(message: &str) -> bool {
-    message.contains("context_length_exceeded") || message.contains("exceeds the context window")
+    message.contains("context_length_exceeded")
+        || message.contains("exceeds the context window")
+        || message.contains("exceeds the available context size")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_prompt_too_long() {
+        assert_eq!(
+            parse_prompt_too_long("prompt is too long: 220000 tokens > 200000 maximum"),
+            Some(220_000)
+        );
+        let llama_cpp = "request (1163687 tokens) exceeds the available context size \
+            (1048576 tokens), try increasing it";
+        assert_eq!(parse_prompt_too_long(llama_cpp), Some(1_163_687));
+        assert!(is_context_window_exceeded_message(llama_cpp));
+        assert_eq!(parse_prompt_too_long("invalid request"), None);
+    }
 
     #[test]
     fn test_fix_streamed_json_strips_incomplete_escape() {
