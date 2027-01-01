@@ -560,6 +560,31 @@ impl ModelEvent {
     }
 }
 
+/// The server refused a request that doesn't fit in the model's context.
+#[derive(Debug)]
+pub struct ContextOverflowError {
+    pub status: http::StatusCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for ContextOverflowError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ContextOverflowError {}
+
+fn context_overflow_message(body: &str) -> Option<String> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    let error = body.get("error")?;
+    let message = error.get("message")?.as_str()?;
+    let is_overflow = error.get("type").and_then(Value::as_str)
+        == Some("exceed_context_size_error")
+        || language_model_core::is_context_window_exceeded_message(message);
+    is_overflow.then(|| message.to_string())
+}
+
 pub async fn stream_chat_completion(
     client: &dyn HttpClient,
     api_url: &str,
@@ -608,6 +633,13 @@ pub async fn stream_chat_completion(
             .boxed())
     } else {
         let body = read_bounded_string(response.body_mut(), MAX_LLAMA_ERROR_BYTES).await?;
+        if let Some(message) = context_overflow_message(&body) {
+            return Err(ContextOverflowError {
+                status: response.status(),
+                message,
+            }
+            .into());
+        }
         anyhow::bail!(
             "Failed to connect to llama.cpp API: {} {}",
             response.status(),
@@ -805,6 +837,21 @@ pub async fn stream_model_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_context_overflow() {
+        let body = r#"{"error":{"code":400,"message":"request (1163687 tokens) exceeds the available context size (1048576 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":1163687,"n_ctx":1048576}}"#;
+        assert!(context_overflow_message(body).is_some_and(|message| {
+            language_model_core::parse_prompt_too_long(&message) == Some(1_163_687)
+        }));
+        assert_eq!(
+            context_overflow_message(
+                r#"{"error":{"message":"bad","type":"invalid_request_error"}}"#
+            ),
+            None
+        );
+        assert_eq!(context_overflow_message("not json"), None);
+    }
 
     #[test]
     fn parse_single_model_listing() {
