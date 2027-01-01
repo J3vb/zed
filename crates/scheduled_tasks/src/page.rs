@@ -211,16 +211,6 @@ impl ScheduledTasksPage {
                 ),
                 Color::Accent,
             )
-        } else if tasks.is_wanted(&task.id) {
-            (
-                TaskGroup::Waiting,
-                if models::is_available_now(&task.model, cx) {
-                    "Runs after the task that is working now.".to_string()
-                } else {
-                    format!("Runs when {} is ready.", task.model_name)
-                },
-                Color::Muted,
-            )
         } else if let Some(missed) = missed {
             let moment = texts::moment(missed.at, now);
             if missed.is_waiting {
@@ -236,6 +226,16 @@ impl ScheduledTasksPage {
                     Color::Warning,
                 )
             }
+        } else if tasks.is_wanted(&task.id) {
+            (
+                TaskGroup::Waiting,
+                if models::is_available_now(&task.model, cx) {
+                    "Runs after the task that is working now.".to_string()
+                } else {
+                    format!("Runs when {} is ready.", task.model_name)
+                },
+                Color::Muted,
+            )
         } else {
             match last.map(|run| &run.state) {
                 None => (TaskGroup::Waiting, next, Color::Muted),

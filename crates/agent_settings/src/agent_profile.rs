@@ -36,6 +36,23 @@ pub struct May {
     pub use_internet: bool,
 }
 
+/// Whether this is a folder with settings of Git, Zed or Claude, which can run
+/// commands. Windows has more names for the same folder.
+pub fn is_settings_folder(name: &str) -> bool {
+    let name = name
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', ' '])
+        .to_lowercase();
+    let is_short_name = name.rsplit_once('~').is_some_and(|(name, number)| {
+        matches!(name, "git" | "zed" | "claude")
+            && !number.is_empty()
+            && number.chars().all(|digit| digit.is_ascii_digit())
+    });
+    is_short_name || matches!(name.as_str(), ".git" | ".zed" | ".claude")
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentProfile {
     id: AgentProfileId,
@@ -263,6 +280,22 @@ mod tests {
                 .iter()
                 .map(|(name, enabled)| (Arc::from(*name), *enabled))
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn settings_folders_under_every_name() {
+        for name in [
+            ".git",
+            ".Zed",
+            ".claude. .",
+            ".git::$INDEX_ALLOCATION",
+            "GIT~1",
+        ] {
+            assert!(is_settings_folder(name), "{name}");
+        }
+        for name in [".github", "git", "claude", "git~", "zed~old", ".gitignore"] {
+            assert!(!is_settings_folder(name), "{name}");
         }
     }
 

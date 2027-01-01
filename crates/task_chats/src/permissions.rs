@@ -7,7 +7,7 @@ use acp_thread::{
     SelectedPermissionOutcome, ToolCall,
 };
 use agent_client_protocol::v2::schema as acp;
-use agent_settings::May;
+use agent_settings::{May, is_settings_folder};
 use gpui::{App, Context, Entity};
 use serde_json::json;
 
@@ -85,10 +85,7 @@ pub fn is_own_file(path: &Path, worktree: &Path) -> bool {
         return false;
     };
     let is_normal = inside.components().all(|part| match part {
-        Component::Normal(name) => !matches!(
-            name.to_string_lossy().to_lowercase().as_str(),
-            ".git" | ".zed" | ".claude"
-        ),
+        Component::Normal(name) => !is_settings_folder(&name.to_string_lossy()),
         _ => false,
     });
     if !is_normal {
@@ -186,6 +183,7 @@ mod tests {
         assert!(!is_own("../other/file.rs"));
         assert!(!is_own(".git/config"));
         assert!(!is_own("src/.zed/settings.json"));
+        assert!(!is_own(".Git./config"));
         assert!(!is_own_file(folder.path(), &worktree));
         #[cfg(unix)]
         {

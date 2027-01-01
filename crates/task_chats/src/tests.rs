@@ -282,3 +282,48 @@ async fn test_the_folder_as_the_project_has_it(cx: &mut TestAppContext) {
         assert_eq!(folder_as_opened(place.path(), project, cx), place.path());
     });
 }
+
+#[gpui::test]
+async fn test_stop_before_the_agent_has_started(cx: &mut TestAppContext) {
+    setup(cx).await;
+    let folder = PathBuf::from("/project");
+    let limits = || Some(permissions::claude_options(May::default()));
+    let (panel, window) = cx
+        .spawn(async move |mut cx| {
+            panel_for(PathList::new(&[Path::new("/project")]), &mut cx).await
+        })
+        .await
+        .expect("the project is open");
+    let thread_id = window
+        .update(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.create_thread_with_options(
+                    CreateThreadOptions {
+                        agent: Some(Agent::from(AgentId::new("stub"))),
+                        ..Default::default()
+                    },
+                    AgentThreadSource::AgentPanel,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("a window");
+    cx.update(|cx| limit_sessions(&folder, limits(), cx));
+    let starting = Starting {
+        limits: Some((folder.clone(), None)),
+        chat: Some((panel.clone(), window, thread_id)),
+        cx: cx.to_async(),
+    };
+    // Zed is in the middle of an update when a person presses Stop.
+    cx.update(|_| drop(starting));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(limit_sessions(&folder, None, cx), None);
+        let is_open = panel
+            .read(cx)
+            .conversation_view_for_id(&thread_id, cx)
+            .is_some();
+        assert!(!is_open, "no empty chat stays behind");
+    });
+}
