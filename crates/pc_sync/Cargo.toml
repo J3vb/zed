@@ -18,6 +18,7 @@ action_log.workspace = true
 agent.workspace = true
 agent-client-protocol.workspace = true
 agent_servers.workspace = true
+agent_settings.workspace = true
 agent_ui.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
@@ -26,12 +27,14 @@ db.workspace = true
 futures.workspace = true
 gpui.workspace = true
 hex.workspace = true
+language_model.workspace = true
 log.workspace = true
 pc_link.workspace = true
 project.workspace = true
 second_brain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+settings.workspace = true
 sha2.workspace = true
 smol.workspace = true
 task_chats.workspace = true
@@ -44,6 +47,9 @@ workspace.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+agent_ui = { workspace = true, features = ["test-support"] }
 rand.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+language_model = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

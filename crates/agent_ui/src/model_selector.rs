@@ -100,6 +100,7 @@ impl ModelPickerDelegate {
 
                         this.update_in(cx, |this, window, cx| {
                             this.delegate.models = models.ok();
+                            this.delegate.favorites = this.delegate.selector.favorite_model_ids(cx);
                             this.delegate.selected_model = selected_model.ok();
                             this.refresh(window, cx)
                         })
