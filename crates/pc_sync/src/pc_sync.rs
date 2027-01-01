@@ -14,6 +14,7 @@ mod session_files;
 #[cfg(test)]
 mod tests;
 mod this_pc;
+mod zed_agent_options;
 
 pub use record::ChatLine;
 

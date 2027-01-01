@@ -5984,7 +5984,9 @@ impl ThreadView {
                                         None => this.children(self.profile_selector.clone()),
                                     })
                                     .map(|this| match self.config_options_view.clone() {
-                                        Some(config_view) => this.child(config_view),
+                                        Some(config_view) => this
+                                            .child(config_view)
+                                            .children(self.model_selector.clone()),
                                         None => this
                                             .children(self.mode_selector.clone())
                                             .children(self.model_selector.clone()),

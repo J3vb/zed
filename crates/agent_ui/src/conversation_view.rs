@@ -5,7 +5,7 @@ use acp_thread::{
     PermissionPattern, PermissionRequest, PermissionRequestId, ProtocolErrorInfo, RetryStatus,
     SelectedPermissionOutcome, ThreadStatus, ToolCall, ToolCallContent, ToolCallStatus,
 };
-use acp_thread::{AgentConnection, ExistingSession, Plan, PlanContent};
+use acp_thread::{AgentConnection, AgentModelSelector, ExistingSession, Plan, PlanContent};
 use action_log::{ActionLog, ActionLogTelemetry, DiffStats};
 use agent::{NativeAgentServer, NoModelConfiguredError, ThreadStore};
 use agent_client_protocol::{schema::ProtocolVersion, v2::schema as acp_v2};
@@ -2086,29 +2086,28 @@ impl ConversationView {
         let mode_selector;
         let model_selector;
         if let Some(config_options) = config_options_provider {
-            // Use config options - don't create mode_selector or model_selector
             let agent_server = self.agent.clone();
             let fs = self.project.read(cx).fs().clone();
+            // Only a Zed Agent thread of another Zed has its models apart.
+            let has_models = config_options
+                .config_options()
+                .iter()
+                .any(|option| option.category == Some(acp_v2::SessionConfigOptionCategory::Model));
             config_options_view =
                 Some(cx.new(|cx| {
                     ConfigOptionsView::new(config_options, agent_server, fs, window, cx)
                 }));
-            model_selector = None;
+            model_selector = connection
+                .model_selector(&session_id)
+                .filter(|_| !has_models)
+                .map(|selector| self.build_model_selector(selector, window, cx));
             mode_selector = None;
         } else {
             // Fall back to dedicated mode/model selectors
             config_options_view = None;
-            model_selector = connection.model_selector(&session_id).map(|selector| {
-                cx.new(|cx| {
-                    ModelSelectorPopover::new(
-                        selector,
-                        PopoverMenuHandle::default(),
-                        self.focus_handle(cx),
-                        window,
-                        cx,
-                    )
-                })
-            });
+            model_selector = connection
+                .model_selector(&session_id)
+                .map(|selector| self.build_model_selector(selector, window, cx));
 
             mode_selector = connection
                 .session_modes(&session_id, cx)
@@ -2189,6 +2188,23 @@ impl ConversationView {
                 self.thread_store.clone(),
                 initial_content,
                 subscriptions,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn build_model_selector(
+        &self,
+        selector: Rc<dyn AgentModelSelector>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ModelSelectorPopover> {
+        cx.new(|cx| {
+            ModelSelectorPopover::new(
+                selector,
+                PopoverMenuHandle::default(),
+                self.focus_handle(cx),
                 window,
                 cx,
             )

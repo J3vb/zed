@@ -57,7 +57,11 @@ PC shows it live: you can send messages, choose the model, answer questions and 
 - Zed refuses to push something that looks like a password or key. Commit and push yourself when it
   is not one.
 - The project list shows how many files are not in Git, and Zed asks about them before it closes.
-- On the PC that only shows the thread you can not edit earlier messages or choose Write or Ask.
+- On the PC that only shows the thread you choose the same as on the PC where it runs: the model, the
+  thinking effort, Write or Ask, fast mode, and the options of Claude and Codex. The lists come from
+  the PC where the thread runs. A choice also counts for new threads, as always: for the Zed Agent on
+  the PC where the thread runs, for Claude and Codex on the PC where you choose.
+- On the PC that only shows the thread you can not edit earlier messages.
 
 ## Keep the server reachable
 
