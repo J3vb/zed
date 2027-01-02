@@ -2451,7 +2451,7 @@ mod tests {
 
         #[allow(clippy::arc_with_non_send_sync)]
         let look = std::sync::Arc::new(crate::BackgroundCommandTool::new(commands));
-        let mut ask = |id: usize, action: crate::BackgroundAction| {
+        let ask = |id: usize, action: crate::BackgroundAction| {
             let (event_stream, _events) = crate::ToolCallEventStream::test();
             cx.update(|cx| {
                 look.clone().run(
