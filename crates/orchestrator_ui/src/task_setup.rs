@@ -170,17 +170,18 @@ impl TaskSetupPage {
                 let project = self
                     .workspace
                     .read_with(cx, |workspace, _| workspace.project().clone())?;
-                Ok((folder, project))
+                let limits = agent::command_limits(project.read(cx), None, None, cx)?;
+                Ok((folder, project, limits))
             });
         self.tried = None;
-        let (folder, project): (PathBuf, Entity<Project>) = match ready {
-            Ok(ready) => ready,
-            Err(error) => {
-                self.tried = Some(Err(format!("{error:#}").into()));
-                return cx.notify();
-            }
-        };
-        let limits = agent::command_limits(project.read(cx), None, cx);
+        let (folder, project, limits): (PathBuf, Entity<Project>, agent::CommandLimits) =
+            match ready {
+                Ok(ready) => ready,
+                Err(error) => {
+                    self.tried = Some(Err(format!("{error:#}").into()));
+                    return cx.notify();
+                }
+            };
         let check = self.setup.check.clone();
         self.trying = Some(cx.spawn(async move |this, cx| {
             let ran = command::run(project, folder, check, limits.shell, limits.sandbox, cx).await;

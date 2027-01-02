@@ -30,7 +30,7 @@ pub(crate) async fn run(
     folder: PathBuf,
     command: String,
     shell: String,
-    sandbox: Option<SandboxWrap>,
+    mut sandbox: Option<SandboxWrap>,
     cx: &mut AsyncApp,
 ) -> Result<Ran> {
     if let Some(sandbox) = sandbox.clone() {
@@ -52,6 +52,20 @@ pub(crate) async fn run(
     acp_thread::disable_pagers_through_env(&mut environment);
     // Test tools that keep watching the files in a terminal do not do that here.
     environment.insert("CI".into(), "true".into());
+
+    // The sandboxes of Linux and Windows have a temporary folder of their own.
+    let temporary_folder = match &mut sandbox {
+        Some(sandbox) if cfg!(target_os = "macos") => {
+            let temporary_folder = tempfile::tempdir()?;
+            let path = temporary_folder.path().canonicalize()?;
+            for name in ["TMPDIR", "TMP", "TEMP"] {
+                environment.insert(name.into(), path.to_string_lossy().into_owned());
+            }
+            sandbox.writable_paths.push(path);
+            Some(temporary_folder)
+        }
+        _ => None,
+    };
 
     let mut builder = ShellBuilder::new(&Shell::Program(shell), cfg!(windows));
     if sandbox.is_some() && cfg!(any(target_os = "linux", target_os = "windows")) {
@@ -90,7 +104,7 @@ pub(crate) async fn run(
         async move |cx| {
             dropped.await.ok();
             terminal.update(cx, |terminal, _| terminal.kill_active_task());
-            drop(sandbox);
+            drop((sandbox, temporary_folder));
         }
     })
     .detach();

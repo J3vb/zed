@@ -28,6 +28,7 @@
 use crate::Thread;
 use agent_settings::{AgentSettings, May, SandboxPermissions};
 use agent_skills::{AGENTS_DIR_NAME, SKILLS_DIR_NAME};
+use anyhow::{Result, ensure};
 use feature_flags::{FeatureFlagAppExt as _, SandboxingFeatureFlag};
 use gpui::App;
 use http_proxy::HostPattern;
@@ -294,13 +295,26 @@ pub struct CommandLimits {
 }
 
 /// The same limits as the commands of the agent, because the files that it wrote
-/// decide what the command does.
-pub fn command_limits(project: &Project, thread: Option<&Thread>, cx: &App) -> CommandLimits {
-    let grants = thread.map(Thread::sandbox_grants).unwrap_or_default();
+/// decide what the command does. `unattended` has the limits and the own copy of work
+/// that nobody watches: other agents than the one of Zed do not have a `thread`.
+pub fn command_limits(
+    project: &Project,
+    thread: Option<&Thread>,
+    unattended: Option<(May, PathBuf)>,
+    cx: &App,
+) -> Result<CommandLimits> {
+    let grants = match unattended {
+        Some((may, own_copy)) => ThreadSandboxGrants::limited(may, Some(own_copy)),
+        None => thread.map(Thread::sandbox_grants).unwrap_or_default(),
+    };
     let may = grants.may();
     let is_sandboxed = uses_sandbox(project, may, cx)
         && (may.is_some()
             || !(grants.unsandboxed_granted() || grants.fallback_granted_for_thread()));
+    ensure!(
+        is_sandboxed || may.is_none(),
+        "Work that nobody watches needs a sandbox, and there is none for this project"
+    );
     let sandbox = is_sandboxed.then(|| {
         let persistent = &AgentSettings::get_global(cx).sandbox_permissions;
         let effective = grants.effective_with_persistent(&SandboxRequest::default(), persistent);
@@ -315,10 +329,10 @@ pub fn command_limits(project: &Project, thread: Option<&Thread>, cx: &App) -> C
             allow_fs_write: effective.allow_fs_write_all,
         }
     });
-    CommandLimits {
+    Ok(CommandLimits {
         shell: terminal_shell(project, may, cx),
         sandbox,
-    }
+    })
 }
 
 /// The name of the shell [`terminal_shell`] picks, for the system prompt.
@@ -1528,5 +1542,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    async fn test_unattended_work_of_any_agent_keeps_its_sandbox(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+        cx.update(|cx| {
+            let mut settings = AgentSettings::get_global(cx).clone();
+            settings.sandbox_permissions.allow_unsandboxed = true;
+            AgentSettings::override_global(settings, cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/copy", serde_json::json!({})).await;
+        let project = Project::test(fs, ["/copy".as_ref()], cx).await;
+        cx.update(|cx| {
+            let project = project.read(cx);
+            assert!(
+                command_limits(project, None, None, cx)
+                    .unwrap()
+                    .sandbox
+                    .is_none()
+            );
+            let may = May {
+                change_files: true,
+                run_commands: true,
+                use_internet: false,
+            };
+            let own_copy = PathBuf::from("/copy");
+            let limits = command_limits(project, None, Some((may, own_copy.clone())), cx).unwrap();
+            let sandbox = limits.sandbox.expect("a sandbox");
+            assert_eq!(sandbox.writable_paths, [own_copy]);
+            assert!(!sandbox.allow_fs_write);
+        });
     }
 }

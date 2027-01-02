@@ -672,11 +672,11 @@ async fn look_at_work(
             async move { worktree::changed_files(&worktree).await }
         })
         .await?;
-    let (setup, tried, chat) = this.read_with(cx, |this, _| {
+    let (setup, tried, chat, may) = this.read_with(cx, |this, _| {
         let task = this.queue.task(id)?;
         let tried = task.check.as_ref().map_or(0, |check| check.tried);
         let chat = this.running.get(&id).map(|running| running.chat.clone());
-        anyhow::Ok((this.task_setup(&task.project), tried, chat))
+        anyhow::Ok((this.task_setup(&task.project), tried, chat, task.may))
     })??;
     let Some(chat) = chat.filter(|_| !files.is_empty() && !setup.check.is_empty()) else {
         return Ok((files, None));
@@ -692,18 +692,24 @@ async fn look_at_work(
         let project = chat.thread().read(cx).project().clone();
         let native = chat.view().read(cx).as_native_thread(cx);
         let native = native.as_ref().map(|native| native.read(cx));
-        let limits = agent::command_limits(project.read(cx), native, cx);
+        let unattended = may.map(|may| (may, PathBuf::from(&worktree.path)));
+        let limits = agent::command_limits(project.read(cx), native, unattended, cx);
         (project, limits)
     });
-    let ran = command::run(
-        project,
-        PathBuf::from(&worktree.path),
-        setup.check.clone(),
-        limits.shell,
-        limits.sandbox,
-        cx,
-    )
-    .await;
+    let ran = match limits {
+        Ok(limits) => {
+            command::run(
+                project,
+                PathBuf::from(&worktree.path),
+                setup.check.clone(),
+                limits.shell,
+                limits.sandbox,
+                cx,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let check = match ran {
         Ok(ran) => Check {
             command: setup.check,
