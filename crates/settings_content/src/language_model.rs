@@ -363,6 +363,16 @@ pub struct LlamaCppServerSettingsContent {
     ///
     /// Default: 15
     pub sleep_after_minutes: Option<u64>,
+    /// Whether llama.cpp keeps what a model has read on disk, so that a long chat
+    /// does not have to be read again after the model slept. Uses at most 20 GB.
+    ///
+    /// Default: true
+    pub remember_chats: Option<bool>,
+    /// Whether llama.cpp guesses text that it has seen before, which makes
+    /// rewriting existing code faster.
+    ///
+    /// Default: true
+    pub guess_repeated_text: Option<bool>,
     /// Options per model, keyed by the model id that the server reports.
     pub models: Option<HashMap<String, LlamaCppModelSettingsContent>>,
 }

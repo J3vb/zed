@@ -9893,7 +9893,7 @@ impl ThreadView {
                 if output_line_count + 10 > terminal::MAX_SCROLL_HISTORY_LINES {
                     format!(
                         "Output exceeded terminal max lines and was \
-                         truncated, the model received the first {}.",
+                         truncated, the model received {} of it.",
                         format_file_size(output.content.len() as u64, true)
                     )
                 } else {

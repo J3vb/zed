@@ -609,6 +609,34 @@ impl LocalServerSettings {
                 },
             ),
             cx,
+        ))
+        .child(row(
+            "Remember chats after sleep",
+            "Keeps what the model has read on disk, up to 20 GB, so long chats continue faster.",
+            Switch::new("remember-chats", ToggleState::from(server.remember_chats))
+                .color(SwitchColor::Accent)
+                .aria_label("Remember chats after sleep")
+                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                    let remember = state.selected();
+                    this.update_server(cx, move |server| server.remember_chats = Some(remember))
+                })),
+            cx,
+        ));
+
+        let speed = section("Speed", cx).child(row(
+            "Guess repeated text",
+            "Makes rewriting existing code faster. Turn it off if answers get slower.",
+            Switch::new(
+                "guess-repeated-text",
+                ToggleState::from(server.guess_repeated_text),
+            )
+            .color(SwitchColor::Accent)
+            .aria_label("Guess repeated text")
+            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                let guess = state.selected();
+                this.update_server(cx, move |server| server.guess_repeated_text = Some(guess))
+            })),
+            cx,
         ));
 
         v_flex()
@@ -617,6 +645,7 @@ impl LocalServerSettings {
             .child(starting)
             .child(access)
             .child(memory)
+            .child(speed)
     }
 
     fn render_other_computer(&self, cx: &mut Context<Self>) -> Div {

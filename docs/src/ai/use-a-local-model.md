@@ -72,12 +72,16 @@ The context size and thinking level are set per model, on the **Models** tab. Th
         "models_dir": "/path/to/models",
         "start_with_zed": true,
         "allow_network": false,
-        "sleep_after_minutes": 15
+        "sleep_after_minutes": 15,
+        "remember_chats": true,
+        "guess_repeated_text": true
       }
     }
   }
 }
 ```
+
+`remember_chats` lets llama.cpp keep what a model has read on disk, so a long chat does not have to be read again after the model slept. The files hold the text of your chats, stay on this computer, and use at most 20 GB. Turning it off removes them the next time the server starts. What a model read since it last slept is lost when the server stops. `guess_repeated_text` lets llama.cpp guess text that it has seen before, which helps when a model rewrites existing code. Zed only uses these options if your version of llama.cpp has them.
 
 ### llama.cpp Context Length {#llama-cpp-context}
 

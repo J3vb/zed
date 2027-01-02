@@ -981,11 +981,11 @@ fn process_content(
         let retained_bytes = trimmed.len();
         let limit = output_byte_limit.unwrap_or(retained_bytes as u64);
         let mut note = format!(
-            "Command output too long: showing only the first {retained_bytes} bytes, truncated at the {limit}-byte limit."
+            "Command output too long: showing only the start and the end ({retained_bytes} bytes), truncated at the {limit}-byte limit."
         );
         if !user_stopped {
             note.push_str(
-                "\n\nIf the part you need appears later in the output, re-run the command with tail_lines - only if it is safe to repeat.",
+                "\n\nIf the part you need was left out, re-run the command with head_lines or tail_lines - only if it is safe to repeat.",
             );
         }
         Some(note)
@@ -1384,7 +1384,7 @@ mod tests {
         );
 
         assert!(
-            result.contains("showing only the first 14 bytes"),
+            result.contains("showing only the start and the end (14 bytes)"),
             "Expected the retained byte count in the truncation notice, got: {}",
             result
         );
@@ -1435,7 +1435,7 @@ mod tests {
             result
         );
         assert!(
-            !result.contains("re-run the command with tail_lines"),
+            !result.contains("re-run the command"),
             "Expected no re-run hint for a user-stopped command, got: {}",
             result
         );
@@ -1463,7 +1463,7 @@ mod tests {
             result
         );
         assert!(
-            result.contains("showing only the first 0 bytes"),
+            result.contains("showing only the start and the end (0 bytes)"),
             "Expected truncation notice despite empty retained output, got: {}",
             result
         );
