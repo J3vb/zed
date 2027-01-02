@@ -1,13 +1,19 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
+
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity, Window,
-    prelude::*,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, Render, Subscription, WeakEntity,
+    Window, prelude::*,
 };
+use put_on_git::ProjectState;
 use recent_projects::{RemoteSettings, open_remote_project};
 use remote::RemoteConnectionOptions;
 use settings::Settings as _;
-use ui::{Chip, prelude::*};
+use ui::{Chip, TintColor, prelude::*};
 use util::{ResultExt as _, paths::PathExt as _};
 use workspace::{
     MultiWorkspace, OpenMode, OpenOptions, PathList, ProjectGroupKey, RecentWorkspace, Workspace,
@@ -17,6 +23,7 @@ use workspace::{
 use crate::{
     NewThreadPage,
     page::{PAGE_WIDTH, card, heading, page, search_field},
+    put_on_git_page::{GitRuns, PutOnGitPage, RunState, panel},
 };
 
 struct ProjectEntry {
@@ -28,12 +35,17 @@ struct ProjectEntry {
     is_open: bool,
     branch: Option<SharedString>,
     thread_count: usize,
+    /// The folder, if the project is one folder on this PC.
+    folder: Option<PathBuf>,
 }
 
 pub struct ProjectsPage {
     workspace: WeakEntity<Workspace>,
     search: Entity<Editor>,
     recent_projects: Vec<RecentWorkspace>,
+    git_states: HashMap<PathBuf, ProjectState>,
+    requested_git_states: HashSet<PathBuf>,
+    _run_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -59,9 +71,22 @@ impl ProjectsPage {
                 })
             })
             .detach_and_log_err(cx);
+            let run_subscriptions = GitRuns::all(cx)
+                .into_iter()
+                .map(|run| {
+                    cx.observe(&run, |this: &mut Self, run, cx| {
+                        let folder = run.read(cx).path().to_path_buf();
+                        this.requested_git_states.remove(&folder);
+                        cx.notify();
+                    })
+                })
+                .collect();
             Self {
                 workspace: weak_workspace,
+                _run_subscriptions: run_subscriptions,
                 recent_projects: Vec::new(),
+                git_states: HashMap::new(),
+                requested_git_states: HashSet::new(),
                 _subscriptions: vec![
                     cx.subscribe(&search, |_, _, event, cx| {
                         if matches!(event, EditorEvent::BufferEdited) {
@@ -107,7 +132,12 @@ impl ProjectsPage {
             .entries_for_main_worktree_path(key.path_list(), key.host())
             .filter(|thread| !thread.is_draft())
             .count();
+        let folder = match key.path_list().paths() {
+            [folder] if key.host().is_none() => Some(folder.clone()),
+            _ => None,
+        };
         ProjectEntry {
+            folder,
             name: key.display_name(&Default::default()),
             location: location.into(),
             is_open,
@@ -221,6 +251,153 @@ impl ProjectsPage {
             .detach_and_prompt_err("Failed to open project", window, cx, |_, _, _| None);
     }
 
+    fn load_git_states(&mut self, entries: &[ProjectEntry], cx: &mut Context<Self>) {
+        let folders = entries
+            .iter()
+            .filter_map(|entry| entry.folder.clone())
+            .filter(|folder| self.requested_git_states.insert(folder.clone()))
+            .collect::<Vec<_>>();
+        if folders.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for folder in folders {
+                let state = cx
+                    .background_spawn({
+                        let folder = folder.clone();
+                        async move {
+                            if !folder.is_dir() {
+                                return None;
+                            }
+                            put_on_git::project_state(folder).await.log_err()
+                        }
+                    })
+                    .await;
+                let Some(state) = state else {
+                    continue;
+                };
+                this.update(cx, |this, cx| {
+                    this.git_states.insert(folder, state);
+                    cx.notify();
+                })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn render_git_state(
+        &self,
+        index: usize,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let run = GitRuns::get(&folder, cx);
+        let run_label = run.as_ref().and_then(|run| match run.read(cx).state {
+            RunState::Working => Some("Being put on Git…"),
+            RunState::Stopped { .. } => Some("Stopped halfway"),
+            RunState::Done(_) => None,
+        });
+        let button = |label: &'static str| {
+            Button::new(("put-on-git", index), label).size(ButtonSize::Medium)
+        };
+        let (label, button, url) = if let Some(label) = run_label {
+            (
+                Some(label),
+                button("Show").style(ButtonStyle::Outlined),
+                None,
+            )
+        } else {
+            match self.git_states.get(&folder)? {
+                ProjectState::NoGit => (
+                    Some("No Git yet"),
+                    button("Put on Git").style(ButtonStyle::Tinted(TintColor::Accent)),
+                    None,
+                ),
+                ProjectState::OnlyLocal { has_commits, .. } => (
+                    Some("Git, only on this PC"),
+                    button(if *has_commits {
+                        "Put on GitHub"
+                    } else {
+                        "Put on Git"
+                    })
+                    .style(ButtonStyle::Outlined),
+                    None,
+                ),
+                ProjectState::OnGitHub { url, .. } => (
+                    None,
+                    button("Open on GitHub").style(ButtonStyle::Outlined),
+                    Some(url.clone()),
+                ),
+                ProjectState::InsideOther(_) | ProjectState::OtherRemote { .. } => return None,
+            }
+        };
+        let workspace = self.workspace.clone();
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_3()
+                .children(
+                    label.map(|label| Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+                )
+                .child(button.on_click(move |_, window, cx| {
+                    if let Some(url) = &url {
+                        cx.open_url(url);
+                        return;
+                    }
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            PutOnGitPage::open(workspace, folder.clone(), window, cx)
+                        })
+                        .log_err();
+                })),
+        )
+    }
+
+    fn render_done(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        GitRuns::all(cx)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, run)| {
+                let run = run.read(cx);
+                let RunState::Done(outcome) = &run.state else {
+                    return None;
+                };
+                let path = run.path().to_path_buf();
+                let (title, description) = match (&outcome.url, run.is_private()) {
+                    (Some(_), true) => (
+                        format!("{} is on GitHub", run.name),
+                        "Private. New work goes there when you commit and push in the Git panel.",
+                    ),
+                    (Some(_), false) => (
+                        format!("{} is on GitHub", run.name),
+                        "Public. New work goes there when you commit and push in the Git panel.",
+                    ),
+                    (None, _) => (
+                        format!("{} is a Git folder now", run.name),
+                        "Only on this PC. You can put it on GitHub later.",
+                    ),
+                };
+                Some(
+                    panel(
+                        Icon::new(IconName::Check).color(Color::Success),
+                        title,
+                        description,
+                        Button::new(("close-done", index), "Close")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Outlined)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                GitRuns::remove(&path, cx);
+                                cx.notify();
+                            })),
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     fn render_entry(
         &self,
         index: usize,
@@ -238,8 +415,16 @@ impl ProjectsPage {
             location,
             is_open,
             branch,
+            folder,
             ..
         } = entry;
+        let branch = branch.or_else(|| match self.git_states.get(folder.as_ref()?)? {
+            ProjectState::OnlyLocal { branch, .. }
+            | ProjectState::OnGitHub { branch, .. }
+            | ProjectState::OtherRemote { branch } => branch.clone().map(Into::into),
+            ProjectState::NoGit | ProjectState::InsideOther(_) => None,
+        });
+        let git_state = folder.and_then(|folder| self.render_git_state(index, folder, cx));
         card(
             ("project", index),
             false,
@@ -287,6 +472,7 @@ impl ProjectsPage {
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
+        .children(git_state)
     }
 }
 
@@ -311,6 +497,8 @@ impl Render for ProjectsPage {
             .flatten()
             .map(|multi_workspace| self.entries(multi_workspace.read(cx), cx))
             .unwrap_or_default();
+        self.load_git_states(&entries, cx);
+        let done = self.render_done(cx);
         let is_empty = entries.is_empty();
         let cards = entries
             .into_iter()
@@ -352,6 +540,7 @@ impl Render for ProjectsPage {
                             },
                         )),
                 )
+                .children(done)
                 .child(v_flex().gap_2().children(cards))
                 .when(is_empty, |this| {
                     this.child(Label::new("No projects found.").color(Color::Muted))

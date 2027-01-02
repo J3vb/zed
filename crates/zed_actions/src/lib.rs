@@ -1003,6 +1003,8 @@ pub mod git_panel {
         [
             /// Toggles focus on the git panel.
             ToggleFocus,
+            /// Puts the open project on Git, and on GitHub if you want.
+            PutOnGit,
         ]
     );
 }

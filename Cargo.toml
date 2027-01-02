@@ -175,6 +175,7 @@ members = [
     "crates/prompt_store",
     "crates/proto",
     "crates/proxy_handshake",
+    "crates/put_on_git",
     "crates/recent_projects",
     "crates/release_channel",
     "crates/remote",
@@ -455,6 +456,7 @@ project_bookmarks = { path = "crates/project_bookmarks" }
 prompt_store = { path = "crates/prompt_store" }
 proto = { path = "crates/proto" }
 proxy_handshake = { path = "crates/proxy_handshake" }
+put_on_git = { path = "crates/put_on_git" }
 recent_projects = { path = "crates/recent_projects" }
 release_channel = { path = "crates/release_channel" }
 remote = { path = "crates/remote" }
