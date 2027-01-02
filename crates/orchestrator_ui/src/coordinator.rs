@@ -6,7 +6,8 @@ use agent::{AgentTool as _, ThreadRole, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentProfileId, AgentSettings};
 use agent_ui::{
-    AgentPanel, AgentThreadSource, CreateThreadOptions, thread_metadata_store::ThreadMetadataStore,
+    AgentInitialContent, AgentPanel, AgentThreadSource, CreateThreadOptions,
+    thread_metadata_store::ThreadMetadataStore,
 };
 use anyhow::{Context as _, Result};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, WeakEntity, Window};
@@ -18,6 +19,7 @@ use util::path_list::PathList;
 use workspace::{Workspace, notifications::NotifyTaskExt as _};
 
 use crate::{
+    earlier,
     manager::{Orchestrator, Shown},
     models, open, tools, words,
 };
@@ -116,6 +118,10 @@ pub(crate) async fn make(
             .or_else(|| models::local(cx).0)
             .and_then(|model| model.model)
     });
+    let unsent = cx.update(|_, cx| {
+        let folders = workspace.read(cx).root_paths(cx);
+        earlier::take_unsent(&folders, cx)
+    })?;
     let (panel, thread_id, view) = workspace.update_in(cx, |workspace, window, cx| {
         let panel = workspace
             .panel::<AgentPanel>(cx)
@@ -126,6 +132,10 @@ pub(crate) async fn make(
                     title: Some(TITLE.into()),
                     agent: Some(agent_ui::Agent::NativeAgent),
                     model,
+                    initial_content: unsent.map(|blocks| AgentInitialContent::ContentBlock {
+                        blocks,
+                        auto_submit: false,
+                    }),
                     ..Default::default()
                 },
                 AgentThreadSource::AgentPanel,
@@ -145,7 +155,8 @@ pub(crate) async fn make(
             .as_native_thread(cx)
             .context("the chat did not open")?;
         native.update(cx, |native, cx| {
-            native.set_title(TITLE.into(), cx);
+            // Without a title in the chat itself, Zed does not save it before the first
+            // message. A saved chat without messages comes back as another coordinator.
             let profile = AgentProfileId(PROFILE.into());
             // The coordinator only reads: the tasks change files.
             if AgentSettings::get_global(cx)

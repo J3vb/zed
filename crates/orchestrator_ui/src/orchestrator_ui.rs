@@ -7,6 +7,7 @@ mod chat;
 mod check;
 mod command;
 mod coordinator;
+mod earlier;
 mod frame;
 mod fresh;
 mod manager;
@@ -21,6 +22,8 @@ mod settings_page;
 mod task_bar;
 mod task_list;
 mod task_setup;
+#[cfg(test)]
+mod tests;
 mod tools;
 mod usage_page;
 mod words;
@@ -131,11 +134,15 @@ pub fn is_in_task_list(chat: &ThreadMetadata, cx: &App) -> bool {
     let Some(orchestrator) = Orchestrator::global(cx) else {
         return false;
     };
+    let orchestrator = orchestrator.read(cx);
     let Some(session) = &chat.session_id else {
         // Zed knows no session for a chat without messages.
-        return chat.title_override.as_deref() == Some(coordinator::TITLE);
+        return chat.title().as_deref() == Some(coordinator::TITLE)
+            || orchestrator
+                .new_coordinators
+                .values()
+                .any(|(thread, _)| *thread == chat.thread_id);
     };
-    let orchestrator = orchestrator.read(cx);
     frame::page_of_chat(orchestrator, chat.agent_id.as_ref(), session.0.as_ref()).is_some()
 }
 

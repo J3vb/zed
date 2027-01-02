@@ -14,6 +14,8 @@ use crate::{
     worktree::ChangedFile,
 };
 
+/// How projects were called before, and how they are called now.
+const NAMES_NOTE: &str = "project_names";
 const GO_ON: &str = "Go on with this task.";
 const AFTER_CLOSE: &str =
     "Zed was closed while you worked on this task. Look at what is already done and go on.";
@@ -50,6 +52,7 @@ pub struct Queue {
     tasks: BTreeMap<TaskId, Task>,
     coordinators: BTreeMap<String, Chat>,
     projects: BTreeMap<String, String>,
+    names: BTreeMap<String, String>,
     local_model: Option<Model>,
     local_model_works: bool,
     used_elsewhere: u32,
@@ -67,6 +70,10 @@ impl Queue {
                 .collect(),
             coordinators: store.coordinators()?,
             projects: store.projects()?,
+            names: match store.note(NAMES_NOTE)? {
+                Some(names) => serde_json::from_str(&names).context("reading the project names")?,
+                None => BTreeMap::new(),
+            },
             store,
             local_model: None,
             local_model_works: false,
@@ -113,7 +120,8 @@ impl Queue {
     }
 
     /// A task that comes from the other PC.
-    pub fn take(&mut self, task: Task) -> Result<()> {
+    pub fn take(&mut self, mut task: Task) -> Result<()> {
+        task.project = self.name_of(&task.project).to_string();
         if !self.tasks.contains_key(&task.id) {
             self.store.save(&task)?;
             self.tasks.insert(task.id, task);
@@ -149,6 +157,7 @@ impl Queue {
 
     /// The oldest first.
     pub fn tasks(&self, project: Option<&str>) -> Vec<&Task> {
+        let project = project.map(|project| self.name_of(project));
         let mut tasks: Vec<&Task> = self
             .tasks
             .values()
@@ -178,7 +187,7 @@ impl Queue {
     }
 
     pub fn coordinator(&self, project: &str) -> Option<&Chat> {
-        self.coordinators.get(project)
+        self.coordinators.get(self.name_of(project))
     }
 
     pub fn coordinators(&self) -> impl Iterator<Item = (&String, &Chat)> {
@@ -186,20 +195,79 @@ impl Queue {
     }
 
     pub fn set_coordinator(&mut self, project: &str, chat: Chat) -> Result<()> {
-        self.store.save_coordinator(project, &chat)?;
-        self.coordinators.insert(project.to_string(), chat);
+        let project = self.name_of(project).to_string();
+        self.store.save_coordinator(&project, &chat)?;
+        self.coordinators.insert(project, chat);
         Ok(())
+    }
+
+    /// How a project is called now. It gets another name when it gets a Git address.
+    pub fn name_of<'a>(&'a self, project: &'a str) -> &'a str {
+        self.names.get(project).map_or(project, String::as_str)
+    }
+
+    /// Every old name with the name that replaced it.
+    pub fn names(&self) -> &BTreeMap<String, String> {
+        &self.names
+    }
+
+    /// Gives everything of a project to its new name, with `coordinator` as the
+    /// coordinator from now on. False when there is nothing to do.
+    pub fn rename_project(
+        &mut self,
+        old: &str,
+        new: &str,
+        coordinator: Option<Chat>,
+    ) -> Result<bool> {
+        let new = self.name_of(new).to_string();
+        // The first new name stays, or two PCs could keep changing it for each other.
+        if old == new || self.names.contains_key(old) {
+            return Ok(false);
+        }
+        let mut names = self.names.clone();
+        for name in names.values_mut().filter(|name| *name == old) {
+            *name = new.clone();
+        }
+        names.insert(old.to_string(), new.clone());
+        let tasks: Vec<Task> = self
+            .tasks
+            .values()
+            .filter(|task| task.project == old)
+            .map(|task| Task {
+                project: new.clone(),
+                ..task.clone()
+            })
+            .collect();
+        self.store.rename_project(
+            old,
+            &new,
+            &tasks,
+            coordinator.as_ref(),
+            (NAMES_NOTE, &serde_json::to_string(&names)?),
+        )?;
+        self.tasks
+            .extend(tasks.into_iter().map(|task| (task.id, task)));
+        self.coordinators.remove(old);
+        if let Some(coordinator) = coordinator {
+            self.coordinators.insert(new.clone(), coordinator);
+        }
+        if let Some(folder) = self.projects.remove(old) {
+            self.projects.entry(new).or_insert(folder);
+        }
+        self.names = names;
+        Ok(true)
     }
 
     /// The folder of a project on this PC.
     pub fn folder(&self, project: &str) -> Option<&str> {
-        self.projects.get(project).map(String::as_str)
+        self.projects.get(self.name_of(project)).map(String::as_str)
     }
 
     pub fn set_folder(&mut self, project: &str, folder: &str) -> Result<()> {
         if self.folder(project) != Some(folder) {
-            self.store.save_project(project, folder)?;
-            self.projects.insert(project.into(), folder.into());
+            let project = self.name_of(project).to_string();
+            self.store.save_project(&project, folder)?;
+            self.projects.insert(project, folder.into());
         }
         Ok(())
     }
@@ -264,10 +332,11 @@ impl Queue {
     }
 
     /// Adding the same task twice gives one task.
-    pub fn add_as(&mut self, id: TaskId, new: NewTask, now: i64) -> Result<TaskId> {
+    pub fn add_as(&mut self, id: TaskId, mut new: NewTask, now: i64) -> Result<TaskId> {
         if self.tasks.contains_key(&id) {
             return Ok(id);
         }
+        new.project = self.name_of(&new.project).to_string();
         if let Some(first) = new.start_after {
             ensure!(
                 self.task(first)?.project == new.project,

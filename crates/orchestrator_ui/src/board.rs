@@ -2,12 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use orchestrator::{Chat, Model, NewTask, Report, Slots, Task, TaskId, WaitingFor, Worktree};
+use orchestrator::{
+    Chat, Model, NewTask, Queue, Report, Slots, Task, TaskId, WaitingFor, Worktree,
+};
 use pc_link::PcKind;
 use pc_sync::ProjectFolder;
 use serde::{Deserialize, Serialize};
 
-use crate::{chat::Answer, chat::Question};
+use crate::{
+    chat::{Answer, Question},
+    manager::rename_keys,
+};
 
 /// Older ones stay on the PC where they ran.
 pub(crate) const MAX_DONE: usize = 50;
@@ -51,6 +56,9 @@ pub struct Board {
     pub rows: Vec<Row>,
     /// Done tasks that are too old for `rows`, for each project.
     pub older: BTreeMap<String, usize>,
+    /// How projects were called before they got a Git address, and how now.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
     pub coordinators: BTreeMap<String, Chat>,
     /// Chats that were the coordinator before the person started a fresh one.
     #[serde(default)]
@@ -63,6 +71,20 @@ pub struct Board {
     pub models: Vec<Model>,
     pub plans: Plans,
     pub plans_at: Option<i64>,
+}
+
+impl Board {
+    /// The other PC can still use old names.
+    pub(crate) fn use_new_names(&mut self, queue: &Queue) {
+        for row in &mut self.rows {
+            row.task.project = queue.name_of(&row.task.project).to_string();
+        }
+        rename_keys(&mut self.older, queue, |known, more| *known += more);
+        rename_keys(&mut self.coordinators, queue, |_, _| {});
+        rename_keys(&mut self.to_push, queue, |known, more| {
+            known.changes += more.changes;
+        });
+    }
 }
 
 /// Something that the person can do with a task.

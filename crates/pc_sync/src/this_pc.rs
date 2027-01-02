@@ -30,7 +30,35 @@ pub fn is_chat(id: &str) -> bool {
 
 fn project_id(folders: &[ProjectFolder]) -> String {
     let keys: Vec<&str> = folders.iter().map(|folder| folder.key.as_str()).collect();
+    id_of_keys(&keys)
+}
+
+fn id_of_keys(keys: &[&str]) -> String {
     format!("{PROJECT}{}", keys.join("|"))
+}
+
+/// The ids that a project had before its folders got a Git address.
+fn old_project_ids(folders: &[ProjectFolder]) -> Vec<String> {
+    let mut ids: Vec<Vec<&str>> = vec![Vec::new()];
+    for folder in folders {
+        ids = ids
+            .into_iter()
+            .flat_map(|id| {
+                std::iter::once(&folder.key)
+                    .chain(&folder.old_keys)
+                    .map(move |key| {
+                        let mut id = id.clone();
+                        id.push(key);
+                        id
+                    })
+            })
+            .collect();
+    }
+    let now = project_id(folders);
+    ids.into_iter()
+        .map(|keys| id_of_keys(&keys))
+        .filter(|id| *id != now)
+        .collect()
 }
 
 pub fn chat_name(id: &str, cx: &App) -> Option<SharedString> {
@@ -173,13 +201,21 @@ pub fn refresh(sync: Entity<PcSync>, cx: &mut App) -> Task<Result<()>> {
             sync.session_files = session_files;
             sync.project_ids.clear();
             let mut listed_ids = HashSet::default();
+            let mut old_ids = HashSet::default();
             for (paths, folders) in projects {
                 let id = project_id(&folders);
+                old_ids.extend(old_project_ids(&folders));
                 for (path, folder) in paths.ordered_paths().zip(folders) {
                     sync.folders.insert(folder.key, path.clone());
                 }
                 listed_ids.insert(id.clone());
                 sync.project_ids.insert(paths, id);
+            }
+            for id in old_ids.difference(&listed_ids) {
+                if let Some(row) = sync.rows.get_mut(id) {
+                    row.hash = None;
+                    row.is_deleted = true;
+                }
             }
             sync.refresh_rows(listed_ids, cx)
         });
@@ -881,5 +917,34 @@ impl Here for ThisPc {
             sync.left = left;
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_ids_from_before_a_git_address() {
+        let folder = |key: &str, old_keys: &[&str]| ProjectFolder {
+            key: key.into(),
+            old_keys: old_keys.iter().map(ToString::to_string).collect(),
+            name: "app".into(),
+            git_address: None,
+            inside: String::new(),
+        };
+        assert_eq!(
+            old_project_ids(&[folder("git:app", &["pc:app"])]),
+            ["project:pc:app"]
+        );
+        assert_eq!(
+            old_project_ids(&[folder("git:app", &["pc:app"]), folder("git:b", &["pc:b"])]),
+            [
+                "project:git:app|pc:b",
+                "project:pc:app|git:b",
+                "project:pc:app|pc:b"
+            ]
+        );
+        assert!(old_project_ids(&[folder("pc:app", &[])]).is_empty());
     }
 }
