@@ -14,6 +14,12 @@ llama.cpp runs all local models. You can let another engine run a model, and tes
 - Choose the engine in the **Settings** of a model on the **Models** tab. The server restarts to use it.
 - For Basalt, first download its file of the model in the same place.
 
+## Where the model files are
+
+- **Open Model Folder**, at the top of the **Models** tab, opens the folder with downloaded models.
+- The folder button on a model shows the file of that model. Models from your own model folder have it too.
+- A model downloads to the PC that runs the server. If that is your other PC, the page says so, and you open the folder in Zed on that PC.
+
 ## Good to know
 
 - Zed keeps one engine in memory. When a chat needs another engine, it waits until running answers are done, and then switches. That takes as long as loading the model.

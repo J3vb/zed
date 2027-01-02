@@ -5,7 +5,9 @@ use collections::HashMap;
 use credentials_provider::CredentialsProvider;
 use fs::Fs;
 use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, future};
-use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task, TaskExt as _,
+};
 use http_client::{AsyncBody, CustomHeaders, HttpClient};
 use language_model::{ApiKeyState, LanguageModel, LanguageModelRegistry};
 use language_models::provider::llama_cpp::{
@@ -18,7 +20,7 @@ use llama_cpp::{
 use local_engines::{
     Endpoint, OtherEngine, ask,
     gateway::Gateway,
-    model_files::model_file,
+    model_files::{download_folder, model_file},
     runner::{forget_ollama_models, forget_removed_ollama_models},
 };
 use project::DisableAiSettings;
@@ -424,6 +426,50 @@ impl LocalModelStore {
             .and_then(model_file)
     }
 
+    /// Selects the file of a model in the file manager.
+    pub fn show_model_file(&mut self, model: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.engine.entries().iter().find(|entry| entry.id == model) else {
+            return;
+        };
+        let entry = entry.clone();
+        cx.spawn(async move |this, cx| {
+            let file = cx
+                .background_spawn(async move { model_file(&entry).filter(|file| file.exists()) })
+                .await;
+            this.update(cx, |this, cx| match file {
+                // llama.cpp can mix slashes, which Explorer doesn't accept.
+                Some(file) => cx.reveal_path(&file.components().collect::<PathBuf>()),
+                None => this.set_error("Couldn't find the file of this model on this PC.", cx),
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Opens the folder with downloaded models, or the user's own model folder
+    /// when nothing was downloaded yet.
+    pub fn open_model_folder(&mut self, cx: &mut Context<Self>) {
+        let own_folder = LlamaCppLanguageModelProvider::settings(cx)
+            .server
+            .models_dir
+            .as_ref()
+            .map(PathBuf::from);
+        cx.spawn(async move |this, cx| {
+            let folder = cx
+                .background_spawn(async move {
+                    [download_folder(), own_folder]
+                        .into_iter()
+                        .flatten()
+                        .find(|folder| folder.is_dir())
+                })
+                .await;
+            this.update(cx, |this, cx| match folder {
+                Some(folder) => cx.open_with_system(&folder),
+                None => this.set_error("No model has been downloaded to this PC yet.", cx),
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     pub fn is_testing(&self) -> bool {
         self.pause.is_some()
     }
@@ -608,6 +654,14 @@ impl LocalModelStore {
 
     pub fn is_local(&self) -> bool {
         is_local_url(&self.api_url)
+    }
+
+    /// The address of the other computer that the server runs on.
+    pub fn other_computer(&self) -> Option<String> {
+        if self.is_local() {
+            return None;
+        }
+        Some(Url::parse(&self.api_url).ok()?.host_str()?.to_string())
     }
 
     pub fn detect_hardware(&mut self, cx: &mut Context<Self>) {
