@@ -5,7 +5,7 @@ use project::AgentRegistryStore;
 use ui::{Icon, IconName};
 use workspace::Workspace;
 
-use crate::Agent;
+use crate::{Agent, cloud_models::Subscription};
 
 const LOCAL_PROVIDERS: [&str; 3] = ["llama.cpp", "ollama", "lmstudio"];
 
@@ -103,6 +103,28 @@ impl ThreadTarget {
                 }),
             })
             .sorted_unstable_by_key(|target| target.name.to_lowercase())
+            .collect()
+    }
+
+    /// The chosen models of each subscription, with the name of the subscription.
+    pub fn cloud_models(cx: &App) -> Vec<(Subscription, Self)> {
+        Subscription::ALL
+            .into_iter()
+            .flat_map(|subscription| {
+                let icon = subscription.icon();
+                subscription
+                    .chosen_models(cx)
+                    .into_iter()
+                    .map(move |model| {
+                        let target = Self {
+                            agent: Agent::NativeAgent,
+                            model: Some(format!("{}/{}", model.provider_id.0, model.id.0)),
+                            name: model.name.0,
+                            icon: ThreadTargetIcon::Named(icon),
+                        };
+                        (subscription, target)
+                    })
+            })
             .collect()
     }
 }

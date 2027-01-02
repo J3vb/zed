@@ -38,6 +38,7 @@ use zed_actions::{
 use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
 use crate::agent_connection_store::AgentConnectionStore;
+use crate::cloud_models::Subscription as CloudSubscription;
 use crate::completion_provider::{AgentContextSelection, AgentContextSource};
 use crate::local_models::{LocalModelStore, ModelState, thinking_choice};
 use crate::system_notifications::NotificationTag;
@@ -2074,8 +2075,8 @@ impl AgentPanel {
         self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
     }
 
-    /// Opens a new Zed Agent thread that talks to a local model.
-    fn new_local_agent_thread(
+    /// Opens a new Zed Agent thread that talks to this model.
+    fn new_model_thread(
         &mut self,
         model: &LanguageModel,
         window: &mut Window,
@@ -6333,7 +6334,7 @@ impl AgentPanel {
                                                 workspace.read(cx).panel::<AgentPanel>(cx)
                                         {
                                             panel.update(cx, |panel, cx| {
-                                                panel.new_local_agent_thread(&model, window, cx)
+                                                panel.new_model_thread(&model, window, cx)
                                             });
                                         }
                                     },
@@ -6347,6 +6348,39 @@ impl AgentPanel {
                                 .icon_color(Color::Muted)
                                 .handler(|window, cx| {
                                     window.dispatch_action(Box::new(zed_actions::LocalAgents), cx)
+                                }),
+                        )
+                        .separator()
+                        .header("Cloud Models")
+                        .map(|mut menu| {
+                            for subscription in CloudSubscription::ALL {
+                                for model in subscription.chosen_models(cx) {
+                                    let workspace = workspace.clone();
+                                    menu = menu.item(
+                                        ContextMenuEntry::new(model.name.0.clone())
+                                            .icon(subscription.icon())
+                                            .icon_color(Color::Muted)
+                                            .handler(move |window, cx| {
+                                                if let Some(workspace) = workspace.upgrade()
+                                                    && let Some(panel) =
+                                                        workspace.read(cx).panel::<AgentPanel>(cx)
+                                                {
+                                                    panel.update(cx, |panel, cx| {
+                                                        panel.new_model_thread(&model, window, cx)
+                                                    });
+                                                }
+                                            }),
+                                    );
+                                }
+                            }
+                            menu
+                        })
+                        .item(
+                            ContextMenuEntry::new("Add Cloud Models")
+                                .icon(IconName::Plus)
+                                .icon_color(Color::Muted)
+                                .handler(|window, cx| {
+                                    window.dispatch_action(Box::new(zed_actions::CloudModels), cx)
                                 }),
                         )
                         .separator()
@@ -15523,7 +15557,7 @@ mod tests {
         ] {
             panel.update_in(cx, |panel, window, cx| {
                 panel.selected_agent = selected_agent;
-                panel.new_local_agent_thread(&model, window, cx);
+                panel.new_model_thread(&model, window, cx);
             });
             cx.run_until_parked();
             assert_eq!(
@@ -15558,7 +15592,7 @@ mod tests {
                 })
             });
             panel.update_in(cx, |panel, window, cx| {
-                panel.new_local_agent_thread(&model, window, cx)
+                panel.new_model_thread(&model, window, cx)
             });
             cx.run_until_parked();
             panel.read_with(cx, |panel, cx| {

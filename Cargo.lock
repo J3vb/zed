@@ -10232,6 +10232,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_ui",
  "anyhow",
  "editor",

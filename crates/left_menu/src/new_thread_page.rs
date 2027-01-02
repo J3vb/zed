@@ -144,7 +144,7 @@ impl NewThreadPage {
         &self,
         id: &'static str,
         label: &'static str,
-        targets: Vec<ThreadTarget>,
+        targets: Vec<(ThreadTarget, Option<&'static str>)>,
         selected: &ThreadTarget,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
@@ -154,7 +154,7 @@ impl NewThreadPage {
         let cards = targets
             .into_iter()
             .enumerate()
-            .map(|(index, target)| {
+            .map(|(index, (target, source))| {
                 let is_selected = target.is_same(selected);
                 let icon = target.icon().color(Color::Muted);
                 let name = target.name.clone();
@@ -171,6 +171,7 @@ impl NewThreadPage {
                 .min_w(rems(10.))
                 .child(icon)
                 .child(Label::new(name))
+                .children(source.map(section_label))
             })
             .collect::<Vec<_>>();
         Some(
@@ -180,6 +181,10 @@ impl NewThreadPage {
                 .child(h_flex().flex_wrap().gap_2().children(cards)),
         )
     }
+}
+
+fn without_source(targets: Vec<ThreadTarget>) -> Vec<(ThreadTarget, Option<&'static str>)> {
+    targets.into_iter().map(|target| (target, None)).collect()
 }
 
 impl Focusable for NewThreadPage {
@@ -201,6 +206,10 @@ impl Render for NewThreadPage {
         let agents = ThreadTarget::agents(workspace, cx);
         let selected = self.selected_target(workspace, &agents, cx);
         let local_models = ThreadTarget::local_models(cx);
+        let cloud_models = ThreadTarget::cloud_models(cx)
+            .into_iter()
+            .map(|(subscription, target)| (target, Some(subscription.name())))
+            .collect();
         let has_project = project_name.is_some();
         let title = match &project_name {
             Some(name) => format!("What do you want to do in {name}?"),
@@ -290,11 +299,24 @@ impl Render for NewThreadPage {
                         ),
                     )
                 })
-                .children(self.render_targets("agent", "Agents", agents, &selected, cx))
+                .children(self.render_targets(
+                    "agent",
+                    "Agents",
+                    without_source(agents),
+                    &selected,
+                    cx,
+                ))
                 .children(self.render_targets(
                     "local-agent",
                     "Local Agents",
-                    local_models,
+                    without_source(local_models),
+                    &selected,
+                    cx,
+                ))
+                .children(self.render_targets(
+                    "cloud-model",
+                    "Cloud Models",
+                    cloud_models,
                     &selected,
                     cx,
                 )),
