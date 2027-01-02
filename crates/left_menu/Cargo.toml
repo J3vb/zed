@@ -14,8 +14,10 @@ doctest = false
 
 [dependencies]
 agent-client-protocol.workspace = true
+agent_servers.workspace = true
 agent_ui = { workspace = true, features = ["audio"] }
 editor.workspace = true
+fs.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language_model.workspace = true
