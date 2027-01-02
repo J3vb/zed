@@ -71,6 +71,8 @@ pub struct LlamaCppServerSettings {
     pub start_with_zed: bool,
     pub allow_network: bool,
     pub sleep_after_minutes: u64,
+    pub remember_chats: bool,
+    pub guess_repeated_text: bool,
     pub models: HashMap<String, LlamaCppModelSettingsContent>,
 }
 
@@ -83,6 +85,8 @@ impl From<LlamaCppServerSettingsContent> for LlamaCppServerSettings {
             start_with_zed: content.start_with_zed.unwrap_or_default(),
             allow_network: content.allow_network.unwrap_or_default(),
             sleep_after_minutes: content.sleep_after_minutes.unwrap_or_default(),
+            remember_chats: content.remember_chats.unwrap_or_default(),
+            guess_repeated_text: content.guess_repeated_text.unwrap_or_default(),
             models: content.models.unwrap_or_default(),
         }
     }
@@ -1762,6 +1766,7 @@ mod tests {
             status: Some(llama_cpp::ModelStatus {
                 value: "unloaded".to_string(),
                 failed: false,
+                args: Vec::new(),
             }),
             can_remove: false,
         };

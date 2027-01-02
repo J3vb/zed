@@ -22,6 +22,7 @@ pub struct TerminalToolHeader {
     is_expanded: bool,
     elapsed: Option<Duration>,
     running: bool,
+    in_background: bool,
     truncated_tooltip: Option<SharedString>,
     failed: bool,
     exit_code: Option<i64>,
@@ -48,6 +49,7 @@ impl TerminalToolHeader {
             is_expanded,
             elapsed: None,
             running: false,
+            in_background: false,
             truncated_tooltip: None,
             failed: false,
             exit_code: None,
@@ -69,6 +71,12 @@ impl TerminalToolHeader {
 
     pub fn elapsed(mut self, elapsed: Duration) -> Self {
         self.elapsed = Some(elapsed);
+        self
+    }
+
+    /// The agent goes on while the command runs.
+    pub fn in_background(mut self, in_background: bool) -> Self {
+        self.in_background = in_background;
         self
     }
 
@@ -133,6 +141,7 @@ impl RenderOnce for TerminalToolHeader {
             is_expanded,
             elapsed,
             running,
+            in_background,
             truncated_tooltip,
             failed,
             exit_code,
@@ -178,7 +187,15 @@ impl RenderOnce for TerminalToolHeader {
                     .visible_on_hover(&hover_group)
                     .when_some(on_toggle_expand, |this, handler| this.on_click(handler)),
             )
-            .when(show_elapsed, |header| {
+            .when(in_background, |header| {
+                header.child(
+                    Label::new("Started in the background")
+                        .color(Color::Muted)
+                        .size(LabelSize::XSmall)
+                        .flex_none(),
+                )
+            })
+            .when(show_elapsed && !in_background, |header| {
                 let elapsed = elapsed.unwrap_or_default();
                 header.child(
                     Label::new(format!("({})", duration_alt_display(elapsed)))

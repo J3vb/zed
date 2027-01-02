@@ -1,10 +1,12 @@
 //! The fixed menu on the left, and the pages it opens over the whole area
 //! next to it.
 
+mod cloud_models_page;
 mod more_page;
 mod new_thread_page;
 mod page;
 mod projects_page;
+mod put_on_git_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
@@ -17,9 +19,11 @@ use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, MultiWorkspaceEvent, Workspace};
 
+pub use cloud_models_page::CloudModelsPage;
 pub use more_page::MorePage;
 pub use new_thread_page::NewThreadPage;
 pub use projects_page::ProjectsPage;
+pub use put_on_git_page::PutOnGitPage;
 
 actions!(
     left_menu,
@@ -53,9 +57,17 @@ pub fn init(cx: &mut App) {
             .register_action(|workspace, _: &OpenScheduledTasks, window, cx| {
                 ScheduledTasksPage::open(workspace, window, cx);
             })
+            .register_action(|workspace, _: &zed_actions::CloudModels, window, cx| {
+                CloudModelsPage::open(workspace, window, cx);
+            })
             .register_action(|workspace, _: &OpenMore, window, cx| {
                 MorePage::open(workspace, window, cx);
-            });
+            })
+            .register_action(
+                |workspace, _: &zed_actions::git_panel::PutOnGit, window, cx| {
+                    put_on_git_page::put_open_project_on_git(workspace, window, cx);
+                },
+            );
     })
     .detach();
 
@@ -134,6 +146,7 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
         projects_open,
         second_brain_open,
         local_agents_open,
+        cloud_models_open,
         scheduled_open,
         skills_open,
         usage_open,
@@ -144,6 +157,7 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             workspace.page::<ProjectsPage>().is_some(),
             workspace.page::<SecondBrainPage>().is_some(),
             workspace.page::<LocalAgentsPage>().is_some(),
+            workspace.page::<CloudModelsPage>().is_some(),
             workspace.page::<ScheduledTasksPage>().is_some(),
             workspace.page::<SkillsPage>().is_some(),
             workspace.page::<UsagePage>().is_some(),
@@ -184,6 +198,13 @@ pub fn render_top_items(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
             IconName::Server,
             local_agents_open,
             update_workspace(workspace, LocalAgentsPage::open_in_workspace),
+        ))
+        .child(menu_item(
+            "left-menu-cloud-models",
+            "Cloud Models",
+            IconName::Cloud,
+            cloud_models_open,
+            update_workspace(workspace, CloudModelsPage::open),
         ))
         .child(menu_item(
             "left-menu-scheduled-tasks",

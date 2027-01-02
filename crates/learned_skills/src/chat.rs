@@ -24,6 +24,7 @@ const MAX_ERROR: usize = 400;
 const OWN_TOOLS: &[&str] = &[
     // The Zed Agent, for the tools without a kind of their own.
     "ask_user",
+    "background_command",
     "skill",
     "create_thread",
     "list_agents_and_models",

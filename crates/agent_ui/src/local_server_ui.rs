@@ -9,6 +9,7 @@ use url::Url;
 
 use crate::local_engine::{ProgramSource, generate_api_key, is_program_path, port_of};
 use crate::local_engine_install::InstallProgress;
+use crate::local_engines_ui::EnginesSection;
 use crate::local_models::{EngineState, LocalModelStore, ModelState, update_llama_cpp_settings};
 
 const DEFAULT_PORT: u16 = 8080;
@@ -31,6 +32,7 @@ pub(crate) struct LocalServerSettings {
     other_key_editor: Entity<InputField>,
     shows_key: bool,
     edits_key: bool,
+    engines: Entity<EnginesSection>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -55,7 +57,9 @@ impl LocalServerSettings {
             }
             input
         });
+        let engines = cx.new(EnginesSection::new);
         let subscriptions = vec![
+            cx.observe(&engines, |_, _, cx| cx.notify()),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
         ];
@@ -72,6 +76,7 @@ impl LocalServerSettings {
             other_key_editor,
             shows_key: false,
             edits_key: false,
+            engines,
             _subscriptions: subscriptions,
         }
     }
@@ -262,6 +267,12 @@ impl LocalServerSettings {
         let is_missing = store.is_local() && store.program() == Some(ProgramSource::Missing);
         let (color, title, details) = if let Some((details, _)) = &install {
             (Color::Warning, "Installing llama.cpp", details.clone())
+        } else if store.is_testing() {
+            (
+                Color::Warning,
+                "Testing the speed",
+                "The server comes back after the test.".to_string(),
+            )
         } else if store.is_starting_engine() {
             (Color::Warning, "Starting…", "One moment.".to_string())
         } else if is_online && (owns_engine || !store.is_local()) {
@@ -296,7 +307,11 @@ impl LocalServerSettings {
             }
         };
         let needs_restart = store.needs_restart(cx);
-        let can_start = store.is_local() && !owns_engine && !is_online && install.is_none();
+        let can_start = store.is_local()
+            && !owns_engine
+            && !is_online
+            && install.is_none()
+            && !store.is_testing();
         let install_button = (can_start && is_missing).then(|| install_button(&self.store));
         let can_start = can_start && !is_missing;
         h_flex()
@@ -521,7 +536,7 @@ impl LocalServerSettings {
             ))
             .child(row(
                 "llama.cpp program",
-                "The engine that runs your models: llama-server.",
+                "The program is called llama-server.",
                 self.render_path(
                     "local-server-program",
                     server.path.as_ref(),
@@ -609,14 +624,44 @@ impl LocalServerSettings {
                 },
             ),
             cx,
+        ))
+        .child(row(
+            "Remember chats after sleep",
+            "Keeps what the model has read on disk, up to 20 GB, so long chats continue faster.",
+            Switch::new("remember-chats", ToggleState::from(server.remember_chats))
+                .color(SwitchColor::Accent)
+                .aria_label("Remember chats after sleep")
+                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                    let remember = state.selected();
+                    this.update_server(cx, move |server| server.remember_chats = Some(remember))
+                })),
+            cx,
+        ));
+
+        let speed = section("Speed", cx).child(row(
+            "Guess repeated text",
+            "Makes rewriting existing code faster. Turn it off if answers get slower.",
+            Switch::new(
+                "guess-repeated-text",
+                ToggleState::from(server.guess_repeated_text),
+            )
+            .color(SwitchColor::Accent)
+            .aria_label("Guess repeated text")
+            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                let guess = state.selected();
+                this.update_server(cx, move |server| server.guess_repeated_text = Some(guess))
+            })),
+            cx,
         ));
 
         v_flex()
             .gap_5()
             .child(self.render_status(cx))
+            .child(self.engines.clone())
             .child(starting)
             .child(access)
             .child(memory)
+            .child(speed)
     }
 
     fn render_other_computer(&self, cx: &mut Context<Self>) -> Div {
@@ -678,21 +723,20 @@ impl Render for LocalServerSettings {
                 cx.notify();
             },
         );
-        v_flex()
-            .w_full()
-            .max_w(rems(54.))
-            .py_4()
-            .gap_4()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(Label::new("Models run on"))
-                    .child(place),
-            )
-            .child(match self.place {
-                Place::ThisComputer => self.render_this_computer(cx),
-                Place::OtherComputer => self.render_other_computer(cx),
-            })
+        let page = v_flex().w_full().max_w(rems(54.)).py_4().gap_4();
+        if self.engines.read(cx).shows_basalt() {
+            return page.child(self.engines.clone());
+        }
+        page.child(
+            h_flex()
+                .gap_3()
+                .child(Label::new("Models run on"))
+                .child(place),
+        )
+        .child(match self.place {
+            Place::ThisComputer => self.render_this_computer(cx),
+            Place::OtherComputer => self.render_other_computer(cx),
+        })
     }
 }
 
@@ -783,7 +827,7 @@ pub(crate) fn hint(text: impl Into<SharedString>) -> Label {
     Label::new(text).size(LabelSize::Small).color(Color::Muted)
 }
 
-fn section(title: &'static str, _: &App) -> Div {
+pub(crate) fn section(title: &'static str, _: &App) -> Div {
     v_flex().child(
         div()
             .pb_1p5()

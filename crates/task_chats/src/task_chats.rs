@@ -593,7 +593,11 @@ impl TaskChat {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
-        self.thread.update(cx, |thread, cx| thread.cancel(cx))
+        self.thread.update(cx, |thread, cx| {
+            let stopping = thread.cancel(cx);
+            thread.stop_background_terminals(cx);
+            stopping
+        })
     }
 
     /// What the agent wrote last, without its thoughts.

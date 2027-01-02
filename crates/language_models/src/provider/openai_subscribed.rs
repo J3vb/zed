@@ -256,7 +256,7 @@ impl Render for ConfigurationView {
                                     .color(Color::Error)
                                     .size(IconSize::Small),
                             )
-                            .child(Label::new(error).color(Color::Muted)),
+                            .child(div().min_w_0().child(Label::new(error).color(Color::Muted))),
                     )
                 })
                 .into_any_element();
@@ -315,7 +315,7 @@ impl Render for ConfigurationView {
                                 .color(Color::Error)
                                 .size(IconSize::Small),
                         )
-                        .child(Label::new(error).color(Color::Muted)),
+                        .child(div().min_w_0().child(Label::new(error).color(Color::Muted))),
                 )
             })
             .into_any_element()

@@ -72,8 +72,17 @@ pub(crate) fn doing(thread: &AcpThread, cx: &App) -> (Option<String>, Option<Str
             ToolCallStatus::InProgress | ToolCallStatus::Pending
         )
     });
+    let step = thread
+        .plan()
+        .and_then(|plan| {
+            let stats = plan.stats();
+            stats.in_progress_entry?;
+            let total = stats.completed + stats.pending + stats.cancelled;
+            Some(format!("step {} of {total}, ", stats.completed + 1))
+        })
+        .unwrap_or_default();
     let Some(call) = running else {
-        return (Some("thinking".into()), None);
+        return (Some(format!("{step}thinking")), None);
     };
     let command = command_of(call, cx).filter(|_| call.status() == ToolCallStatus::InProgress);
     let doing = match call.kind() {
@@ -87,7 +96,7 @@ pub(crate) fn doing(thread: &AcpThread, cx: &App) -> (Option<String>, Option<Str
         acp::ToolKind::Fetch => "reading the web",
         _ => "working",
     };
-    (Some(doing.into()), command)
+    (Some(format!("{step}{doing}")), command)
 }
 
 /// A question that only the person can answer.

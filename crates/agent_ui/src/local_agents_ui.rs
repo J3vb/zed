@@ -6,11 +6,11 @@ use gpui::{ClickEvent, Entity, EventEmitter, Focusable, PromptLevel, ScrollHandl
 use language_model::{LanguageModel, LanguageModelRegistry};
 use language_models::provider::llama_cpp::{LlamaCppLanguageModelProvider, PROVIDER_ID};
 use llama_cpp::{ModelAction, ModelEntry};
+use local_engines::{OtherEngine, packs::pack_for};
 use settings::{LlamaCppModelSettingsContent, SettingsStore};
 use ui::{
-    Banner, ContextMenu, ContextMenuEntry, DropdownMenu, DropdownStyle, ProgressBar, TintColor,
-    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
-    WithScrollbar, prelude::*,
+    Banner, ProgressBar, TintColor, ToggleButtonGroup, ToggleButtonGroupSize,
+    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, WithScrollbar, prelude::*,
 };
 use workspace::{
     Workspace,
@@ -18,14 +18,18 @@ use workspace::{
 };
 
 use crate::local_engine::ProgramSource;
+use crate::local_engines_ui::render_job;
 use crate::local_models::{
     EngineState, Fit, Hardware, HubModel, LocalModelStore, ModelState, ModelVersion,
     default_version, fetch_versions, search_hub, update_llama_cpp_settings,
 };
+use crate::local_other_engines::{Job, OtherEngines};
 use crate::local_server_ui::{
     INSTALL_HINT, LocalServerSettings, choices, hint, install_button, install_controls,
     install_status, row as settings_row,
 };
+use crate::local_speed_test::{SpeedTests, engine_name};
+use crate::local_speed_test_ui::{SpeedTestTab, speed_of_engine, summary};
 use crate::ui::registry::{self, RegistryAction, RegistryPage};
 
 const TITLE: &str = "Local Agents";
@@ -49,6 +53,7 @@ const USUAL_MAX_CONTEXT: u64 = 262_144;
 enum Tab {
     Models,
     Server,
+    SpeedTest,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +88,10 @@ pub struct LocalAgentsPage {
     tab: Tab,
     server_settings: Entity<LocalServerSettings>,
     server_scroll_handle: ScrollHandle,
+    engines: Entity<OtherEngines>,
+    speed_tests: Entity<SpeedTests>,
+    speed_test_tab: Entity<SpeedTestTab>,
+    speed_test_scroll_handle: ScrollHandle,
     /// Models whose settings are shown.
     open_settings: HashSet<String>,
     query_editor: Entity<Editor>,
@@ -137,10 +146,13 @@ impl LocalAgentsPage {
             store.detect_program(cx);
             store.retry(cx);
         });
+        OtherEngines::global(cx).update(cx, |engines, cx| engines.detect(cx));
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = LocalModelStore::global(cx);
+        let engines = OtherEngines::global(cx);
+        let speed_tests = SpeedTests::global(cx);
         let query_editor = cx.new(|cx| {
             let mut input = Editor::single_line(window, cx);
             input.set_placeholder_text("Search models on Hugging Face…", window, cx);
@@ -154,6 +166,8 @@ impl LocalAgentsPage {
                 }
             }),
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&engines, |_, _, cx| cx.notify()),
+            cx.observe(&speed_tests, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
         ];
         let mut this = Self {
@@ -161,6 +175,10 @@ impl LocalAgentsPage {
             tab: Tab::Models,
             server_settings: cx.new(|cx| LocalServerSettings::new(window, cx)),
             server_scroll_handle: ScrollHandle::new(),
+            engines,
+            speed_tests,
+            speed_test_tab: cx.new(SpeedTestTab::new),
+            speed_test_scroll_handle: ScrollHandle::new(),
             open_settings: HashSet::default(),
             query_editor,
             filter: LocalFilter::All,
@@ -468,7 +486,11 @@ impl LocalAgentsPage {
                 h_flex()
                     .gap_2()
                     .justify_between()
-                    .child(Label::new(describe(row)).size(LabelSize::Small).truncate())
+                    .child(
+                        Label::new(self.describe(row, entry, cx))
+                            .size(LabelSize::Small)
+                            .truncate(),
+                    )
                     .child(links),
             )
             .when_some(
@@ -513,6 +535,113 @@ impl LocalAgentsPage {
             .into_any_element()
     }
 
+    fn describe(&self, row: &Row, entry: Option<&ModelEntry>, cx: &App) -> String {
+        entry
+            .and_then(|entry| {
+                let engine = self.store.read(cx).chosen_engine(&entry.id, cx);
+                let test = self.speed_tests.read(cx).last_test_of(&entry.id)?;
+                speed_of_engine(test, engine)
+            })
+            .unwrap_or_else(|| describe(row))
+    }
+
+    fn render_engine_choice(&self, model: &SharedString, cx: &mut Context<Self>) -> Div {
+        let engines = self.engines.read(cx);
+        let chosen = self.store.read(cx).chosen_engine(model, cx);
+        let pack = pack_for(model).filter(|_| engines.is_installed(OtherEngine::Basalt));
+        let usable = [OtherEngine::Ollama, OtherEngine::Basalt]
+            .into_iter()
+            .filter(|engine| {
+                chosen == Some(*engine)
+                    || engines.is_installed(*engine)
+                        && (*engine != OtherEngine::Basalt
+                            || pack.is_some_and(|pack| engines.has_pack(pack)))
+            })
+            .map(Some);
+        let options = std::iter::once(None)
+            .chain(usable)
+            .map(|engine| {
+                let value = (model.clone(), engine);
+                (engine_name(engine).into(), chosen == engine, value)
+            })
+            .collect::<Vec<_>>();
+        let description = if let Some(test) = self.speed_tests.read(cx).last_test_of(model) {
+            summary(test)
+        } else if options.len() > 1 {
+            "The program that runs this model. Test which one is fastest.".into()
+        } else {
+            "You can install other engines on the Server tab.".into()
+        };
+        let pack_row = pack.map(|pack| {
+            let job = Job::Pack(pack.file);
+            let control = if let Some(progress) = engines.progress(job) {
+                render_job(&self.engines, job, progress, cx)
+            } else if engines.has_pack(pack) {
+                div().child(
+                    Button::new("remove-basalt-file", "Remove")
+                        .style(ButtonStyle::Outlined)
+                        .disabled(chosen == Some(OtherEngine::Basalt))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.engines
+                                .update(cx, |engines, cx| engines.remove_pack(pack, cx))
+                        })),
+                )
+            } else {
+                div().child(
+                    Button::new(
+                        "download-basalt-file",
+                        format!("Download {} GB", pack.gigabytes),
+                    )
+                    .style(ButtonStyle::Outlined)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.engines
+                            .update(cx, |engines, cx| engines.download(pack, cx))
+                    })),
+                )
+            };
+            settings_row(
+                "Model file for Basalt",
+                format!(
+                    "{} {}, {} GB. Your own file stays for the other engines.",
+                    pack.model, pack.compression, pack.gigabytes
+                ),
+                control,
+                cx,
+            )
+        });
+        let model = model.clone();
+        v_flex()
+            .child(settings_row(
+                "Engine",
+                description,
+                h_flex()
+                    .gap_2()
+                    .child(choices(
+                        "engine",
+                        options,
+                        cx,
+                        |_: &mut Self, (model, engine), _, cx| {
+                            update_model_options(model, cx, move |options| {
+                                options.engine = engine.map(|engine| engine.id().to_string())
+                            })
+                        },
+                    ))
+                    .child(
+                        Button::new("speed-test-model", "Speed Test")
+                            .style(ButtonStyle::Outlined)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tab = Tab::SpeedTest;
+                                this.speed_test_tab.update(cx, |speed_test, cx| {
+                                    speed_test.choose_model(model.to_string(), cx)
+                                });
+                                cx.notify();
+                            })),
+                    ),
+                cx,
+            ))
+            .children(pack_row)
+    }
+
     fn render_model_settings(&self, row: &Row, entry: &ModelEntry, cx: &mut Context<Self>) -> Div {
         let store = self.store.read(cx);
         let runs_here = store.is_local();
@@ -526,6 +655,7 @@ impl LocalAgentsPage {
         let model = SharedString::from(entry.id.clone());
         let language_model = local_language_model(&entry.id, cx);
 
+        let engine = runs_here.then(|| self.render_engine_choice(&model, cx));
         let context_size = runs_here.then(|| {
             let largest = max_context(row, entry).unwrap_or(USUAL_MAX_CONTEXT);
             let chosen = options.context_size;
@@ -598,6 +728,7 @@ impl LocalAgentsPage {
         );
         let is_empty = context_size.is_none() && thinking.is_none();
         v_flex()
+            .children(engine)
             .children(context_size)
             .children(thinking)
             .when(is_empty, |this| {
@@ -609,7 +740,7 @@ impl LocalAgentsPage {
                         .pt_2()
                         .gap_3()
                         .justify_end()
-                        .child(hint("llama.cpp restarts to use this."))
+                        .child(hint("The server restarts to use this."))
                         .child(
                             Button::new("apply-model-settings", "Apply and Restart")
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
@@ -865,7 +996,7 @@ impl LocalAgentsPage {
         }
     }
 
-    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_filters(&self, cx: &mut Context<Self>) -> Div {
         let buttons = [
             (LocalFilter::All, "All"),
             (LocalFilter::Installed, "Installed"),
@@ -882,38 +1013,14 @@ impl LocalAgentsPage {
                 }),
             )
         });
-        let engine_menu = ContextMenu::build(window, cx, |menu, _, _| {
-            menu.item(
-                ContextMenuEntry::new("llama.cpp")
-                    .icon(IconName::AiLlamaCpp)
-                    .toggle(IconPosition::End, true),
-            )
-            .item(
-                ContextMenuEntry::new("Ollama (later)")
-                    .icon(IconName::AiOllama)
-                    .disabled(true),
-            )
-            .item(
-                ContextMenuEntry::new("LM Studio (later)")
-                    .icon(IconName::AiLmStudio)
-                    .disabled(true),
-            )
-        });
-        h_flex()
-            .gap_2()
-            .child(
-                ToggleButtonGroup::single_row("local-agents-filter-buttons", buttons)
-                    .style(ToggleButtonGroupStyle::Outlined)
-                    .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32)))
-                    .label_size(LabelSize::Default)
-                    .auto_width()
-                    .selected_index(self.filter as usize),
-            )
-            .child(
-                DropdownMenu::new("local-agents-engine", "Engine: llama.cpp", engine_menu)
-                    .style(DropdownStyle::Outlined)
-                    .trigger_size(ButtonSize::Medium),
-            )
+        h_flex().gap_2().child(
+            ToggleButtonGroup::single_row("local-agents-filter-buttons", buttons)
+                .style(ToggleButtonGroupStyle::Outlined)
+                .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32)))
+                .label_size(LabelSize::Default)
+                .auto_width()
+                .selected_index(self.filter as usize),
+        )
     }
 
     fn render_memory(&self, cx: &App) -> Option<Div> {
@@ -975,6 +1082,11 @@ impl LocalAgentsPage {
                     .child(Label::new(
                         "This llama.cpp server runs one fixed model. To download and switch models here, stop it and start llama.cpp on the Server tab.",
                     )),
+            ),
+            EngineState::Offline(_) if store.is_testing() => Some(
+                Banner::new().severity(Severity::Info).child(Label::new(
+                    "A speed test is running. The server comes back after it.",
+                )),
             ),
             EngineState::Offline(_) if store.is_starting_engine() => Some(
                 Banner::new()
@@ -1113,7 +1225,7 @@ fn max_context(row: &Row, entry: &ModelEntry) -> Option<u64> {
         .or_else(|| row.hub_model.as_ref()?.gguf.as_ref()?.context_length)
 }
 
-fn update_model_options(
+pub(crate) fn update_model_options(
     model: SharedString,
     cx: &App,
     update: impl FnOnce(&mut LlamaCppModelSettingsContent) + Send + 'static,
@@ -1179,7 +1291,7 @@ fn describe(row: &Row) -> String {
         return if row.installed.is_empty() {
             "No details available".into()
         } else {
-            "On this llama.cpp server".into()
+            "On this server".into()
         };
     }
     parts.join(" · ")
@@ -1200,7 +1312,7 @@ fn format_count(count: u64) -> String {
     }
 }
 
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     let gigabytes = bytes as f64 / BYTES_PER_GB;
     if gigabytes >= 10. {
         format!("{gigabytes:.0} GB")
@@ -1268,8 +1380,12 @@ impl Render for LocalAgentsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = choices(
             "local-agents-tab",
-            [(Tab::Models, "Models"), (Tab::Server, "Server")]
-                .map(|(tab, label)| (label.into(), self.tab == tab, tab)),
+            [
+                (Tab::Models, "Models"),
+                (Tab::Server, "Server"),
+                (Tab::SpeedTest, "Speed Test"),
+            ]
+            .map(|(tab, label)| (label.into(), self.tab == tab, tab)),
             cx,
             |this: &mut Self, tab, _, cx| {
                 this.tab = tab;
@@ -1277,6 +1393,31 @@ impl Render for LocalAgentsPage {
             },
         )
         .into_any_element();
+        if self.tab == Tab::SpeedTest {
+            let content = div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    v_flex()
+                        .id("local-speed-test")
+                        .size_full()
+                        .px_4()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.speed_test_scroll_handle)
+                        .children(self.render_error(cx).map(|error| div().pt_4().child(error)))
+                        .child(self.speed_test_tab.clone()),
+                )
+                .vertical_scrollbar_for(&self.speed_test_scroll_handle, window, cx)
+                .into_any_element();
+            return RegistryPage {
+                title: TITLE,
+                learn_more_url: |_| LLAMA_CPP_DOCS_URL.to_string(),
+                tabs: Some(tabs),
+                search: None,
+                content,
+            };
+        }
         if self.tab == Tab::Server {
             let content = div()
                 .flex_1()
@@ -1337,7 +1478,7 @@ impl Render for LocalAgentsPage {
             title: TITLE,
             learn_more_url: |_| LLAMA_CPP_DOCS_URL.to_string(),
             tabs: Some(tabs),
-            search: Some((self.query_editor.clone(), self.render_filters(window, cx))),
+            search: Some((self.query_editor.clone(), self.render_filters(cx))),
             content,
         }
     }
@@ -1374,11 +1515,14 @@ impl Item for LocalAgentsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_other_engines::EngineStatus;
+    use crate::local_speed_test::Plan;
     use credentials_provider::test_support::FakeCredentialsProvider;
     use fs::Fs as _;
     use gpui::{TestAppContext, VisualTestContext};
     use http_client::{AsyncBody, FakeHttpClient, Method, Response};
     use language_models::provider::llama_cpp::LlamaCppServerSettings;
+    use local_engines::speed_test::{EngineResult, Speed, SpeedTest, Test};
     use parking_lot::Mutex;
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -1394,6 +1538,7 @@ mod tests {
         refuse_actions: bool,
         single_model: bool,
         api_key: Option<&'static str>,
+        busy_slots: usize,
     }
 
     fn serve(server: &Mutex<FakeServer>, method: Method, uri: &str, body: &str) -> (u16, String) {
@@ -1416,6 +1561,12 @@ mod tests {
         }
         let path = uri.trim_start_matches("http://localhost:8080");
         if method == Method::GET {
+            if path.starts_with("/slots?model=") {
+                let slots = (0..4)
+                    .map(|slot| json!({ "id": slot, "is_processing": slot < server.busy_slots }))
+                    .collect::<Vec<_>>();
+                return json(json!(slots));
+            }
             if path != "/v1/models" {
                 return (404, String::new());
             }
@@ -1666,6 +1817,124 @@ mod tests {
                 page.store.read(cx).engine(),
                 EngineState::Router(_)
             ));
+        });
+    }
+
+    fn result(engine: &str, speed: f64) -> EngineResult {
+        EngineResult {
+            engine: engine.into(),
+            version: None,
+            model_file: "Q4_K_M, 600 MB".into(),
+            load_seconds: 3.,
+            memory: Default::default(),
+            speeds: [(
+                Test::ShortChat,
+                Speed {
+                    writing: speed,
+                    reading: 900.,
+                    first_word: 0.3,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            has_tools: true,
+            error: None,
+        }
+    }
+
+    #[gpui::test]
+    async fn the_engine_of_a_model_can_be_chosen_after_a_test(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            models: vec![(MODEL.into(), "unloaded")],
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        use_settings_file(cx).await;
+        page.update(cx, |page, cx| {
+            page.open_settings.insert(MODEL.into());
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("engine-llama.cpp"), "{shown}");
+        assert!(!shown.contains("engine-Ollama"), "{shown}");
+
+        page.update(cx, |page, cx| {
+            page.engines.update(cx, |engines, cx| {
+                engines.set_status(OtherEngine::Ollama, EngineStatus::Installed, cx)
+            });
+            page.speed_tests.update(cx, |tests, cx| {
+                let test = SpeedTest {
+                    model: MODEL.into(),
+                    finished: chrono::Utc::now().timestamp(),
+                    context: 65_536,
+                    graphics_card: None,
+                    results: vec![result("llama.cpp", 41.), result("Ollama", 48.)],
+                };
+                tests.set_history(vec![test], cx)
+            });
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("engine-Ollama"), "{shown}");
+
+        page.update(cx, |page, cx| {
+            page.tab = Tab::SpeedTest;
+            page.speed_test_tab
+                .update(cx, |tab, cx| tab.show_result(0, cx));
+            cx.notify();
+        });
+        let shown = tree(cx);
+        assert!(shown.contains("use-fastest-engine"), "{shown}");
+        page.update(cx, |page, cx| {
+            page.speed_test_tab.update(cx, |tab, cx| {
+                tab.use_engine(MODEL.into(), Some(OtherEngine::Ollama), cx)
+            })
+        });
+        let settings = user_server_settings(cx);
+        assert_eq!(settings.models[MODEL].engine.as_deref(), Some("ollama"));
+        let shown = tree(cx);
+        assert!(!shown.contains("use-fastest-engine"), "{shown}");
+    }
+
+    #[gpui::test]
+    async fn a_speed_test_asks_before_it_stops_chats(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            models: vec![(MODEL.into(), "loaded")],
+            busy_slots: 2,
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        let start = |page: &mut LocalAgentsPage, cx: &mut Context<LocalAgentsPage>| {
+            page.tab = Tab::SpeedTest;
+            page.speed_tests.update(cx, |tests, cx| {
+                tests.start(
+                    Plan {
+                        model: MODEL.into(),
+                        engines: vec![None],
+                        tests: vec![Test::ShortChat],
+                    },
+                    cx,
+                )
+            })
+        };
+        page.update(cx, start);
+        let shown = tree(cx);
+        assert!(shown.contains("speed-test-when-free"), "{shown}");
+        page.update(cx, |page, cx| {
+            page.speed_tests
+                .update(cx, |tests, cx| tests.start_when_free(cx))
+        });
+        let shown = tree(cx);
+        assert!(!shown.contains("speed-test-when-free"), "{shown}");
+        assert!(!shown.contains("start-speed-test"), "{shown}");
+
+        // This server was not started by Zed, so Zed may not stop it either.
+        server.lock().busy_slots = 0;
+        cx.executor().advance_clock(Duration::from_secs(3));
+        assert!(tree(cx).contains("start-speed-test"));
+        page.read_with(cx, |page, cx| {
+            let error = page.speed_tests.read(cx).error().expect("error").clone();
+            assert!(error.contains("Another program runs llama.cpp"), "{error}");
+            assert!(!page.store.read(cx).is_testing());
         });
     }
 

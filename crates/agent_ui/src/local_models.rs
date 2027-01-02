@@ -1,4 +1,4 @@
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use collections::HashMap;
@@ -14,6 +14,12 @@ use language_models::provider::llama_cpp::{
 use llama_cpp::{
     DownloadProgress, ModelAction, ModelEntry, ModelEvent, get_models, run_model_action,
     stream_model_events,
+};
+use local_engines::{
+    Endpoint, OtherEngine, ask,
+    gateway::Gateway,
+    model_files::model_file,
+    runner::{forget_ollama_models, forget_removed_ollama_models},
 };
 use project::DisableAiSettings;
 use serde::Deserialize;
@@ -85,6 +91,12 @@ impl ModelState {
     }
 }
 
+/// What has to come back after a speed test.
+struct Pause {
+    was_running: bool,
+    models: Vec<String>,
+}
+
 struct Connection {
     http_client: Arc<dyn HttpClient>,
     api_url: SharedString,
@@ -104,6 +116,10 @@ pub(crate) struct LocalModelStore {
     stop_task: Option<futures::future::Shared<Task<()>>>,
     /// What the running `engine_process` was started with.
     running_config: Option<EngineConfig>,
+    /// Passes requests on to the engine of their model, when llama.cpp is not the only one.
+    gateway: Option<(Arc<Gateway>, Task<()>)>,
+    /// A speed test needs all memory, so nothing may start until it is done.
+    pause: Option<Pause>,
     /// Starting or restarting, until the process exists.
     engine_task: Option<Task<()>>,
     program: Option<ProgramSource>,
@@ -222,7 +238,12 @@ impl LocalModelStore {
                 if let Some(mut process) = this.engine_process.take() {
                     process.kill().log_err();
                 }
-                future::ready(())
+                let gateway = this.gateway.take().map(|(gateway, _)| gateway);
+                async move {
+                    if let Some(gateway) = gateway {
+                        gateway.stop().await;
+                    }
+                }
             }),
         ];
         let mut this = Self {
@@ -233,6 +254,8 @@ impl LocalModelStore {
             engine_process: None,
             stop_task: None,
             running_config: None,
+            gateway: None,
+            pause: None,
             engine_task: None,
             program: None,
             program_task: None,
@@ -373,7 +396,155 @@ impl LocalModelStore {
                 .get(model)
                 .and_then(|options| options.context_size);
             config.context_size(model) != wanted
+                || config.engines().get(model) != self.chosen_engine(model, cx).as_ref()
         })
+    }
+
+    /// The engine that the user picked for this model, unless that is llama.cpp.
+    pub fn chosen_engine(&self, model: &str, cx: &App) -> Option<OtherEngine> {
+        let options = LlamaCppLanguageModelProvider::settings(cx)
+            .server
+            .models
+            .get(model)?;
+        OtherEngine::from_id(options.engine.as_deref()?)
+    }
+
+    /// Whether the running server uses this engine for one of its models.
+    pub fn uses_engine(&self, engine: OtherEngine) -> bool {
+        self.running_config
+            .as_ref()
+            .is_some_and(|config| config.engines().values().any(|used| *used == engine))
+    }
+
+    pub fn file_of(&self, model: &str) -> Option<PathBuf> {
+        self.engine
+            .entries()
+            .iter()
+            .find(|entry| entry.id == model)
+            .and_then(model_file)
+    }
+
+    pub fn is_testing(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    /// How many answers the models are writing now, also for other computers.
+    pub fn answers_in_progress(&self, cx: &App) -> Task<Result<usize>> {
+        let connection = self.connection(cx);
+        let endpoint = Endpoint {
+            api_url: connection.api_url.trim_end_matches('/').to_string(),
+            api_key: connection.api_key.clone(),
+            model: String::new(),
+        };
+        let other = self
+            .gateway
+            .as_ref()
+            .map_or(0, |(gateway, _)| gateway.answers_in_progress());
+        let in_memory = self
+            .engine
+            .entries()
+            .iter()
+            .filter(|entry| {
+                let runs_elsewhere = self
+                    .running_config
+                    .as_ref()
+                    .is_some_and(|config| config.engines().contains_key(&entry.id));
+                !runs_elsewhere
+                    && entry
+                        .status
+                        .as_ref()
+                        .is_some_and(|status| status.value == "loaded")
+            })
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        cx.background_spawn(async move {
+            let mut answers = other;
+            for model in in_memory {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("model", &model)
+                    .finish();
+                let slots = ask(
+                    connection.http_client.as_ref(),
+                    &endpoint,
+                    &format!("/slots?{query}"),
+                    None,
+                )
+                .await?;
+                answers += slots
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|slot| slot.get("is_processing") == Some(&true.into()))
+                    .count();
+            }
+            Ok(answers)
+        })
+    }
+
+    /// Stops the server and keeps it stopped until `resume_after_test`. The task ends
+    /// when its memory is free.
+    pub fn pause_for_test(&mut self, cx: &mut Context<Self>) -> Result<Task<()>> {
+        anyhow::ensure!(
+            self.is_local(),
+            "The models run on another PC. Start the test there."
+        );
+        anyhow::ensure!(
+            self.engine_task.is_none(),
+            "Wait until the server has started."
+        );
+        let was_running = self.engine_process.is_some();
+        anyhow::ensure!(
+            was_running
+                || self.engine.entries().is_empty()
+                    && !matches!(self.engine, EngineState::Router(_)),
+            "Another program runs llama.cpp now. Stop it first, because a test needs all memory."
+        );
+        self.pause = Some(Pause {
+            was_running,
+            models: self.loaded_models(),
+        });
+        self.start_when_offline = false;
+        self.models_to_load.clear();
+        let stopped = self.stop_running_process(cx);
+        cx.notify();
+        Ok(cx.background_spawn(async move {
+            if let Some(stopped) = stopped {
+                stopped.await;
+            }
+        }))
+    }
+
+    pub fn resume_after_test(&mut self, cx: &mut Context<Self>) {
+        let Some(pause) = self.pause.take() else {
+            return;
+        };
+        if pause.was_running {
+            self.models_to_load = pause.models;
+            self.launch_engine(cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops the server when it uses this engine.
+    pub fn stop_for(
+        &mut self,
+        engine: OtherEngine,
+        cx: &mut Context<Self>,
+    ) -> Option<futures::future::Shared<Task<()>>> {
+        if !self.uses_engine(engine) {
+            return None;
+        }
+        self.models_to_load = self.loaded_models();
+        self.stop_running_process(cx)
+    }
+
+    fn loaded_models(&self) -> Vec<String> {
+        self.engine
+            .entries()
+            .iter()
+            .filter(|entry| ModelState::of(entry) == ModelState::Loaded)
+            .map(|entry| entry.id.clone())
+            .collect()
     }
 
     pub fn api_url(&self) -> &SharedString {
@@ -595,6 +766,7 @@ impl LocalModelStore {
         };
         self.engine_process = None;
         self.running_config = None;
+        self.stop_gateway(cx);
         self.models_to_load.clear();
         self.set_error(format!("llama-server stopped ({status})."), cx);
         cx.spawn(async move |this, cx| {
@@ -620,6 +792,8 @@ impl LocalModelStore {
 
     fn needs_watching(&self) -> bool {
         self.is_starting_engine()
+            // Only the last answer tells that another engine has loaded its model.
+            || self.gateway.is_some() && !self.pending_actions.is_empty()
             || self.engine.entries().iter().any(|entry| {
                 matches!(
                     ModelState::of(entry),
@@ -749,6 +923,20 @@ impl LocalModelStore {
                             ModelAction::Remove => "remove",
                         };
                         this.error = Some(format!("Couldn't {verb} {model}: {error:#}").into());
+                    } else if action == ModelAction::Remove {
+                        // Ollama's link to the file would keep it on the disk.
+                        let uses_ollama = this.uses_engine(OtherEngine::Ollama);
+                        cx.background_spawn(async move {
+                            if cfg!(test) {
+                                return;
+                            }
+                            if uses_ollama {
+                                forget_removed_ollama_models().log_err();
+                            } else {
+                                forget_ollama_models().log_err();
+                            }
+                        })
+                        .detach();
                     }
                     this.refresh(cx);
                     this.pending_actions.remove(&model);
@@ -758,10 +946,13 @@ impl LocalModelStore {
             }
         });
         self.pending_actions.insert(model, task);
+        if self.needs_watching() && self.watch_task.is_none() {
+            self.watch(cx);
+        }
         cx.notify();
     }
 
-    fn engine_config(&self, cx: &App) -> Result<EngineConfig> {
+    pub fn engine_config(&self, cx: &App) -> Result<EngineConfig> {
         EngineConfig::new(
             &LlamaCppLanguageModelProvider::settings(cx).server,
             &self.api_url,
@@ -801,13 +992,7 @@ impl LocalModelStore {
 
     /// Restarts the server with the current settings and the same models in memory.
     pub fn restart_engine(&mut self, cx: &mut Context<Self>) {
-        let loaded = self
-            .engine
-            .entries()
-            .iter()
-            .filter(|entry| ModelState::of(entry) == ModelState::Loaded)
-            .map(|entry| entry.id.clone())
-            .collect::<Vec<_>>();
+        let loaded = self.loaded_models();
         if !loaded.is_empty() {
             self.models_to_load = loaded;
         }
@@ -820,6 +1005,7 @@ impl LocalModelStore {
         cx: &mut Context<Self>,
     ) -> Option<futures::future::Shared<Task<()>>> {
         self.running_config = None;
+        self.stop_gateway(cx);
         let mut process = self.engine_process.take()?;
         process.kill().log_err();
         self.engine = EngineState::Offline("The server is stopped.".into());
@@ -837,8 +1023,32 @@ impl LocalModelStore {
         Some(stop_task)
     }
 
+    /// Stops the engine behind the gateway too, and lets go of the port.
+    fn stop_gateway(&mut self, cx: &mut Context<Self>) {
+        let Some((gateway, serve)) = self.gateway.take() else {
+            return;
+        };
+        drop(serve);
+        let previous_stop = self.stop_task.take();
+        self.stop_task = Some(
+            cx.background_spawn(async move {
+                if let Some(previous_stop) = previous_stop {
+                    previous_stop.await;
+                }
+                gateway.stop().await;
+            })
+            .shared(),
+        );
+    }
+
     fn launch_engine(&mut self, cx: &mut Context<Self>) {
+        if let Some(pause) = &mut self.pause {
+            pause.was_running = true;
+            self.set_error("The server starts after the speed test.", cx);
+            return;
+        }
         self.error = None;
+        let http_client = cx.http_client();
         let stop_task = self.stop_task.clone();
         let load_key = self.api_key_state.load_cached(
             self.api_url.clone(),
@@ -898,16 +1108,25 @@ impl LocalModelStore {
             let result = async {
                 let config = this.read_with(cx, |this, cx| this.engine_config(cx))??;
                 cx.background_spawn(async move {
-                    anyhow::Ok((config.prepare(fs.as_ref()).await?, config))
+                    let prepared = config.prepare(fs.as_ref()).await?;
+                    let gateway = config.open_gateway(http_client).await?;
+                    anyhow::Ok((prepared, gateway, config))
                 })
                 .await
             }
             .await;
             this.update(cx, |this, cx| {
                 this.engine_task = None;
-                match result.and_then(|(prepared, config)| Ok((config.spawn(&prepared)?, config))) {
-                    Ok((process, config)) => {
+                let result = result.and_then(|(prepared, gateway, config)| {
+                    let port = gateway.as_ref().map(|gateway| gateway.llama_port);
+                    Ok((config.spawn(&prepared, port)?, gateway, config))
+                });
+                match result {
+                    Ok((process, gateway, config)) => {
                         this.engine_process = Some(process);
+                        this.gateway = gateway.map(|prepared| {
+                            (prepared.gateway, cx.background_spawn(prepared.serve))
+                        });
                         this.running_config = Some(config);
                         if this.watch_task.is_none() {
                             this.watch(cx);
@@ -1045,7 +1264,7 @@ impl Hardware {
     }
 }
 
-async fn detect_nvidia_gpu() -> Option<Gpu> {
+pub(crate) async fn detect_nvidia_gpu() -> Option<Gpu> {
     let output = new_command(nvidia_smi_program())
         .args([
             "--query-gpu=memory.total,memory.used,name",

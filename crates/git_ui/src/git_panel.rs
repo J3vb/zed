@@ -8723,20 +8723,15 @@ impl GitPanel {
             v_flex()
                 .gap_1()
                 .items_center()
-                .child(Label::new("No Git Repositories").color(Color::Muted))
+                .child(Label::new("This project has no Git yet").color(Color::Muted))
                 .when(has_directory_worktree, |this| {
                     this.child(
-                        Button::new("initialize_repository", "Initialize Repository")
+                        Button::new("put_on_git", "Put on Git")
                             .label_size(LabelSize::Small)
                             .style(ButtonStyle::Outlined)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "git init",
-                                &git::Init,
-                                &self.focus_handle,
-                            ))
                             .on_click(move |_, _, cx| {
                                 cx.defer(move |cx| {
-                                    cx.dispatch_action(&git::Init);
+                                    cx.dispatch_action(&zed_actions::git_panel::PutOnGit);
                                 })
                             }),
                     )

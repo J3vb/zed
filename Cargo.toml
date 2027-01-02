@@ -127,6 +127,7 @@ members = [
     "crates/livekit_client",
     "crates/llama_cpp",
     "crates/lmstudio",
+    "crates/local_engines",
     "crates/lsp",
     "crates/lsp_command_selector",
     "crates/lsp_locations",
@@ -174,6 +175,7 @@ members = [
     "crates/prompt_store",
     "crates/proto",
     "crates/proxy_handshake",
+    "crates/put_on_git",
     "crates/recent_projects",
     "crates/release_channel",
     "crates/remote",
@@ -406,6 +408,7 @@ livekit_api = { path = "crates/livekit_api" }
 livekit_client = { path = "crates/livekit_client" }
 llama_cpp = { path = "crates/llama_cpp" }
 lmstudio = { path = "crates/lmstudio" }
+local_engines = { path = "crates/local_engines" }
 lsp = { path = "crates/lsp" }
 lsp_command_selector = { path = "crates/lsp_command_selector" }
 lsp_locations = { path = "crates/lsp_locations" }
@@ -453,6 +456,7 @@ project_bookmarks = { path = "crates/project_bookmarks" }
 prompt_store = { path = "crates/prompt_store" }
 proto = { path = "crates/proto" }
 proxy_handshake = { path = "crates/proxy_handshake" }
+put_on_git = { path = "crates/put_on_git" }
 recent_projects = { path = "crates/recent_projects" }
 release_channel = { path = "crates/release_channel" }
 remote = { path = "crates/remote" }

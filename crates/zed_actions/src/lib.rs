@@ -124,6 +124,12 @@ pub struct AcpRegistry;
 #[serde(deny_unknown_fields)]
 pub struct LocalAgents;
 
+/// Opens the page for signing in to cloud models and choosing them.
+#[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = zed)]
+#[serde(deny_unknown_fields)]
+pub struct CloudModels;
+
 /// Show call diagnostics and connection quality statistics.
 #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
 #[action(namespace = collab)]
@@ -997,6 +1003,8 @@ pub mod git_panel {
         [
             /// Toggles focus on the git panel.
             ToggleFocus,
+            /// Puts the open project on Git, and on GitHub if you want.
+            PutOnGit,
         ]
     );
 }

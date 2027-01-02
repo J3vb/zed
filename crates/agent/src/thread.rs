@@ -1,11 +1,12 @@
 use crate::{
-    ApplyCodeActionTool, AskUserTool, CodeActionStore, ContextServerRegistry, CopyPathTool,
-    CreateDirectoryTool, CreateThreadTool, DbLanguageModel, DbThread, DeletePathTool,
-    DiagnosticsTool, EditFileTool, FetchTool, FindPathTool, FindReferencesTool, GetCodeActionsTool,
-    GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool, ListDirectoryTool, MovePathTool,
-    ProjectSnapshot, ReadFileTool, RenameTool, SandboxedTerminalTool, SpawnAgentTool,
-    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WebSearchTool,
-    WriteFileTool, decide_permission_from_settings, decide_permission_unattended,
+    ApplyCodeActionTool, AskUserTool, BackgroundCommandTool, BackgroundCommands, CodeActionStore,
+    ContextServerRegistry, CopyPathTool, CreateDirectoryTool, CreateThreadTool, DbLanguageModel,
+    DbThread, DeletePathTool, DiagnosticsTool, EditFileTool, FetchTool, FindPathTool,
+    FindReferencesTool, GetCodeActionsTool, GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool,
+    ListDirectoryTool, MovePathTool, ProjectSnapshot, ReadFileTool, RenameTool,
+    SandboxedTerminalTool, SpawnAgentTool, SystemPromptTemplate, Template, Templates, TerminalTool,
+    ToolPermissionDecision, UpdatePlanTool, WebSearchTool, WriteFileTool,
+    decide_permission_from_settings, decide_permission_unattended,
 };
 use acp_thread::{AgentModelId, ClientUserMessageId, MentionUri, ProcessOutput};
 use action_log::ActionLog;
@@ -16,7 +17,7 @@ use crate::sandboxing::{
     sandbox_worktree_writable_paths, sandboxing_available_for_project,
     sandboxing_enabled_for_project, uses_sandbox,
 };
-use agent_client_protocol::v2::schema as acp_v2;
+use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::{
     AgentProfileId, AgentProfileSettings, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT,
     May, SUMMARIZE_THREAD_DETAILED_PROMPT, SUMMARIZE_THREAD_PROMPT, builtin_profiles,
@@ -788,6 +789,10 @@ pub trait TerminalHandle {
     fn wait_for_exit(&self, cx: &AsyncApp) -> Result<Shared<Task<acp_v2::TerminalExitStatus>>>;
     fn kill(&self, cx: &AsyncApp) -> Result<()>;
     fn was_stopped_by_user(&self, cx: &AsyncApp) -> Result<bool>;
+    /// The chat shows it from now on as something that runs beside the agent.
+    fn run_in_background(&self, _cx: &AsyncApp) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub trait SubagentHandle {
@@ -804,6 +809,8 @@ pub trait SubagentHandle {
 pub struct ThreadRole {
     /// Comes at the end of the system prompt.
     pub instructions: SharedString,
+    /// The only tools of Zed itself that the thread has, whatever its profile says.
+    pub built_in_tools: &'static [&'static str],
     pub tools: Vec<Arc<dyn AnyAgentTool>>,
 }
 
@@ -943,6 +950,7 @@ pub enum ThreadEvent {
     Retry(acp_thread::RetryStatus),
     ContextCompaction(acp_thread::ContextCompaction),
     ContextCompactionUpdate(acp_thread::ContextCompactionUpdate),
+    Plan(acp_v1::Plan),
     Stop(acp_v2::StopReason),
 }
 
@@ -1412,6 +1420,7 @@ pub struct Thread {
     /// already-granted permissions skip the approval prompt.
     /// Never persisted — lives and dies with this thread.
     sandbox_grants: Rc<RefCell<ThreadSandboxGrants>>,
+    background_commands: BackgroundCommands,
 }
 
 impl Thread {
@@ -1553,6 +1562,7 @@ impl Thread {
             inherits_parent_model_settings: true,
             sandboxed_terminal_temp_dir: None,
             sandbox_grants: Rc::new(RefCell::new(ThreadSandboxGrants::default())),
+            background_commands: BackgroundCommands::default(),
         }
     }
 
@@ -1934,6 +1944,7 @@ impl Thread {
             running_subagents: Vec::new(),
             inherits_parent_model_settings: true,
             sandboxed_terminal_temp_dir: db_thread.sandboxed_terminal_temp_dir,
+            background_commands: BackgroundCommands::default(),
             sandbox_grants: Rc::new(RefCell::new(ThreadSandboxGrants::from_db(
                 &db_thread.sandbox_grants,
             ))),
@@ -2384,11 +2395,23 @@ impl Thread {
         ));
         // Register terminal tool variants; `enabled_tools` exposes the one
         // matching the current sandbox state to the model as `terminal`.
-        self.add_tool(TerminalTool::new(self.project.clone(), environment.clone()));
-        self.add_tool(SandboxedTerminalTool::new(
-            self.project.clone(),
-            environment.clone(),
-        ));
+        // Nobody would see or stop what a subagent leaves running.
+        let background = self
+            .parent_thread_id()
+            .is_none()
+            .then(|| self.background_commands.clone());
+        self.add_tool(
+            TerminalTool::new(self.project.clone(), environment.clone())
+                .with_background(background.clone()),
+        );
+        self.add_tool(
+            SandboxedTerminalTool::new(self.project.clone(), environment.clone())
+                .with_background(background.clone()),
+        );
+        if let Some(background) = background {
+            self.add_tool(BackgroundCommandTool::new(background));
+            self.add_tool(UpdatePlanTool);
+        }
         self.add_tool(WebSearchTool);
 
         self.add_tool(AskUserTool);
@@ -2430,10 +2453,16 @@ impl Thread {
         self.tools.insert(T::NAME.into(), tool.erase());
     }
 
-    /// Gives this thread a job of its own. The tools of a role work in every
-    /// profile, because no profile knows them.
+    /// Gives this thread a job of its own. From then on the role decides which tools
+    /// there are, and not the profile.
     pub fn set_role(&mut self, role: ThreadRole, cx: &mut Context<Self>) {
         self.role = Some(role);
+        cx.notify();
+    }
+
+    /// The thread goes on as one without special tools.
+    pub fn remove_role(&mut self, cx: &mut Context<Self>) {
+        self.role = None;
         cx.notify();
     }
 
@@ -2521,6 +2550,10 @@ impl Thread {
 
     pub fn may(&self) -> Option<May> {
         self.sandbox_grants.borrow().may()
+    }
+
+    pub(crate) fn sandbox_grants(&self) -> ThreadSandboxGrants {
+        self.sandbox_grants.borrow().clone()
     }
 
     fn model_to_reset_to(&self, cx: &App) -> Option<LanguageModel> {
@@ -4683,11 +4716,12 @@ impl Thread {
                     tool_name.as_ref()
                 };
 
-                let is_enabled = match may {
+                let is_enabled = match (may, &self.role) {
                     // Without a sandbox nothing would hold a command back.
-                    Some(_) if terminal_variant && !use_sandboxed_terminal => false,
-                    Some(may) => crate::tools::is_allowed_unattended(profile_tool_name, may),
-                    None => profile.is_tool_enabled(profile_tool_name),
+                    (Some(_), _) if terminal_variant && !use_sandboxed_terminal => false,
+                    (Some(may), _) => crate::tools::is_allowed_unattended(profile_tool_name, may),
+                    (None, Some(role)) => role.built_in_tools.contains(&profile_tool_name),
+                    (None, None) => profile.is_tool_enabled(profile_tool_name),
                 };
                 if tool.supports_provider(&model.provider_id()) && is_enabled {
                     match (tool_name.as_ref(), use_sandboxed_terminal) {
@@ -4716,6 +4750,8 @@ impl Thread {
                 let name = provider_compatible_tool_name(tool.name().as_ref());
                 tools.insert(name.into(), tool.clone());
             }
+            // An MCP server could be a way around the limits of the role.
+            return tools;
         }
 
         let mut context_server_tools = Vec::new();
@@ -6677,6 +6713,13 @@ impl ToolCallEventStream {
     ) {
         self.stream
             .update_tool_call_fields(&self.tool_call_id, update);
+    }
+
+    pub(crate) fn update_plan(&self, plan: acp_v1::Plan) {
+        self.stream
+            .sender
+            .unbounded_send(Ok(ThreadEvent::Plan(plan)))
+            .ok();
     }
 
     pub fn resolve_authorization(&self, outcome: acp_thread::SelectedPermissionOutcome) {
@@ -11001,6 +11044,33 @@ mod tests {
                     "Subagent thinking should be disabled after parent disables it"
                 );
             }
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_role_decides_the_tools_in_every_profile(cx: &mut TestAppContext) {
+        let (thread, _event_stream, fake) = setup_thread_for_test(cx).await;
+        let model = fake.update_model("fake", supports_tools_and_tool_choice);
+        cx.update(|cx| {
+            thread.update(cx, |thread, cx| {
+                thread.set_model(model, cx);
+                let project = thread.project().clone();
+                thread.add_tool(crate::GrepTool::new(project.clone()));
+                thread.add_tool(crate::ListDirectoryTool::new(project));
+                for profile in ["write", "ask", "minimal"] {
+                    thread.set_profile(AgentProfileId(profile.into()), cx);
+                    thread.set_role(
+                        ThreadRole {
+                            instructions: "You only search.".into(),
+                            built_in_tools: &["grep"],
+                            tools: Vec::new(),
+                        },
+                        cx,
+                    );
+                    let tools: Vec<_> = thread.enabled_tools(cx).into_keys().collect();
+                    assert_eq!(tools, ["grep"], "in the profile {profile}");
+                }
+            });
         });
     }
 

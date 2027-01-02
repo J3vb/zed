@@ -1,11 +1,15 @@
 //! What the screens say about a task.
 
 use chrono::{DateTime, Datelike as _, Local};
+use gpui::App;
 use orchestrator::{Ending, Group, Problem, State, WaitingFor};
+
+use ui::prelude::*;
 
 use crate::manager::Shown;
 
 const MINUTE: i64 = 60 * 1000;
+pub(crate) const RUNNING_CHECK: &str = "running the check";
 
 fn local_time(time: i64) -> Option<DateTime<Local>> {
     Some(DateTime::from_timestamp_millis(time)?.with_timezone(&Local))
@@ -29,6 +33,24 @@ pub(crate) fn how_long(since: i64, now: i64) -> String {
         minutes @ 1..60 => format!("{minutes}m"),
         minutes => format!("{}h {}m", minutes / 60, minutes % 60),
     }
+}
+
+pub(crate) fn seconds(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        seconds => format!("{}m {}s", seconds / 60, seconds % 60),
+    }
+}
+
+pub(crate) fn output_lines(output: &str, cx: &App) -> Vec<Label> {
+    output
+        .lines()
+        .map(|line| {
+            Label::new(line.replace(' ', "\u{a0}"))
+                .size(LabelSize::Small)
+                .buffer_font(cx)
+        })
+        .collect()
 }
 
 pub(crate) fn files(count: usize) -> String {
@@ -66,6 +88,15 @@ pub(crate) fn line(shown: &Shown, local_model: Option<&str>, now: i64) -> String
             _ => format!("{pc} off since {}", clock(since, now)),
         };
     }
+    if let (State::Working { doing, .. }, Some(check)) = (&task.state, &task.check)
+        && !check.passed
+        && doing.as_deref() != Some(RUNNING_CHECK)
+    {
+        return format!(
+            "{pc}, fixing the check, try {} of {}",
+            check.tried, check.tries
+        );
+    }
     let text = match &task.state {
         State::Waiting => match &shown.row.waiting_for {
             Some(WaitingFor::Task(title)) => format!("starts after {title}"),
@@ -96,6 +127,7 @@ pub(crate) fn line(shown: &Shown, local_model: Option<&str>, now: i64) -> String
             }
             Problem::Interrupted { .. } => "run the command again?".into(),
             Problem::Failed(_) => "failed".into(),
+            Problem::CheckFailed => "check still fails".into(),
         },
         State::Review { conflicts } if !conflicts.is_empty() => {
             format!("does not fit on {}", target(shown))
@@ -138,6 +170,7 @@ pub(crate) fn status(shown: &Shown, now: i64) -> Option<String> {
         State::Waiting => Some("Waiting".into()),
         State::NeedsInput(Problem::Stopped { .. }) => Some("Stopped".into()),
         State::NeedsInput(Problem::Failed(_)) => Some("Failed".into()),
+        State::NeedsInput(Problem::CheckFailed) => Some("Check failed".into()),
         State::Done(Ending::Approved) => Some("Approved".into()),
         State::Done(Ending::Discarded) => Some("Discarded".into()),
         State::Done(Ending::NoChanges) => Some("Done".into()),

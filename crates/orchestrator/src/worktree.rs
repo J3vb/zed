@@ -2,7 +2,7 @@
 //! branch of the person. Only pushing, sending and receiving talk to
 //! the internet.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,32 @@ async fn git(folder: &Path, arguments: &[&str]) -> Result<String> {
     bail!("{}", output.reason())
 }
 
+async fn has_commit(project: &Path) -> Result<bool> {
+    let output = run(
+        project,
+        None,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .await?;
+    Ok(output.success)
+}
+
+async fn is_in_git(project: &Path) -> Result<bool> {
+    let output = run(project, None, &["rev-parse", "--is-inside-work-tree"]).await?;
+    // Git can also refuse a project that it does know.
+    ensure!(
+        output.success || output.error.contains("not a git repository"),
+        "{}",
+        output.reason()
+    );
+    Ok(output.success)
+}
+
+/// Whether tasks can start from this project: they need a commit to copy.
+pub async fn can_copy(project: &Path) -> Result<bool> {
+    Ok(is_in_git(project).await? && has_commit(project).await?)
+}
+
 /// Makes a new branch and folder from what is committed in `project` now.
 /// `folder` is where all worktrees are.
 pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktree> {
@@ -97,13 +123,7 @@ pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktre
         "Choose a branch in the Git panel first, so Zed knows where the changes go"
     );
     ensure!(
-        run(
-            project,
-            None,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
-        )
-        .await?
-        .success,
+        has_commit(project).await?,
         "Make a first commit in this project, so that a task can start from it"
     );
     let short = id.simple().to_string()[..8].to_string();
@@ -127,7 +147,114 @@ pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktre
         path: path_text.to_string(),
         branch,
         into,
+        copied: Vec::new(),
     })
+}
+
+/// Whether the branch already has work of an agent, which came from the other PC.
+pub async fn has_commits(worktree: &Worktree) -> Result<bool> {
+    let commits = format!("refs/heads/{}..HEAD", worktree.into);
+    let count = git(
+        Path::new(&worktree.path),
+        &["rev-list", "--count", &commits],
+    )
+    .await?;
+    Ok(count.trim() != "0")
+}
+
+/// Whether Git leaves out this path of `folder`, because of its ignore rules.
+pub async fn is_ignored(folder: &Path, path: &str) -> Result<bool> {
+    let output = run(folder, None, &["check-ignore", "--quiet", "--", path]).await?;
+    Ok(output.success)
+}
+
+/// Puts files that are not in Git in the copy of a task. Git also has to leave them
+/// out there, so that they never end up in a commit.
+pub async fn copy_files(project: &Path, worktree: &Worktree, files: &[String]) -> Result<()> {
+    let folder = Path::new(&worktree.path);
+    for file in files {
+        copy_file(project, folder, file)
+            .await
+            .with_context(|| format!("Zed could not copy {file}. Look at Task setup"))?;
+    }
+    Ok(())
+}
+
+async fn copy_file(project: &Path, folder: &Path, file: &str) -> Result<()> {
+    let path = Path::new(file);
+    ensure!(
+        !file.is_empty()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+        "it is not a path inside the project"
+    );
+    let from = project.join(path);
+    ensure!(from.is_file(), "it is not in the project any more");
+    ensure!(
+        is_ignored(folder, file).await?,
+        "Git does not ignore it in the last commit, so it could end up on GitHub"
+    );
+    let to = folder.join(path);
+    let parent = to.parent().context("it has no folder")?;
+    // A link in the project could lead to another place on this PC.
+    let existing = parent
+        .ancestors()
+        .find(|parent| parent.exists())
+        .context("it has no folder")?;
+    ensure!(
+        existing.canonicalize()?.starts_with(folder.canonicalize()?) && !to.is_symlink(),
+        "its folder is a link to another place"
+    );
+    std::fs::create_dir_all(parent)?;
+    std::fs::copy(from, to)?;
+    Ok(())
+}
+
+/// The agent can change the ignore rules, and then Git would take the copied files.
+async fn add_all(worktree: &Worktree) -> Result<Vec<String>> {
+    let mut arguments = ["add", "--all", "--", "."].map(str::to_string).to_vec();
+    for file in &worktree.copied {
+        // Git refuses a path that it ignores already, also as an exception.
+        if !is_ignored(Path::new(&worktree.path), file).await? {
+            arguments.push(format!(":(exclude,literal){file}"));
+        }
+    }
+    Ok(arguments)
+}
+
+fn as_str(arguments: &[String]) -> Vec<&str> {
+    arguments.iter().map(String::as_str).collect()
+}
+
+/// Agents other than the one of Zed can make commits themselves.
+async fn ensure_not_in_git(worktree: &Worktree) -> Result<()> {
+    if worktree.copied.is_empty() {
+        return Ok(());
+    }
+    let folder = Path::new(&worktree.path);
+    let start = start_of(worktree).await?;
+    let commits = format!("{start}..HEAD");
+    let mut arguments = vec!["log", "--format=", "--name-only", "-z", &commits, "--"];
+    let files: Vec<String> = worktree
+        .copied
+        .iter()
+        .map(|file| format!(":(literal){file}"))
+        .collect();
+    arguments.extend(files.iter().map(String::as_str));
+    let in_commits = git(folder, &arguments).await?;
+    let mut arguments = vec!["ls-files", "-z", "--"];
+    arguments.extend(files.iter().map(String::as_str));
+    let in_index = git(folder, &arguments).await?;
+    let found = in_commits
+        .split('\0')
+        .chain(in_index.split('\0'))
+        .map(str::trim)
+        .find(|file| !file.is_empty());
+    if let Some(file) = found {
+        bail!("The agent put {file} in Git, and that file has to stay on this PC");
+    }
+    Ok(())
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -157,7 +284,12 @@ async fn index_of(worktree: &Worktree) -> Result<own_index::Index> {
     let folder = Path::new(&worktree.path);
     let own = git(folder, &["rev-parse", "--absolute-git-dir"]).await?;
     let index = own_index::Index::copy(Path::new(own.trim()))?;
-    let output = run(folder, Some(index.path()), &["add", "--all"]).await?;
+    let output = run(
+        folder,
+        Some(index.path()),
+        &as_str(&add_all(worktree).await?),
+    )
+    .await?;
     ensure!(output.success, "{}", output.reason());
     Ok(index)
 }
@@ -276,7 +408,8 @@ async fn commit_all(worktree: &Worktree, title: &str) -> Result<()> {
         "There are still conflicts in {}",
         unsolved.join(", ")
     );
-    git(folder, &["add", "--all"]).await?;
+    git(folder, &as_str(&add_all(worktree).await?)).await?;
+    ensure_not_in_git(worktree).await?;
     let is_clean = run(folder, None, &["diff", "--cached", "--quiet"])
         .await?
         .success;
@@ -513,6 +646,7 @@ pub async fn receive(
         path: path.to_string(),
         branch: sent.branch.clone(),
         into: sent.into.clone(),
+        copied: Vec::new(),
     })
 }
 

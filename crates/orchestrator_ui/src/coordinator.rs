@@ -79,7 +79,7 @@ pub(crate) fn open(
         .detach_and_notify_err(workspace, window, cx);
 }
 
-fn show(
+pub(crate) fn show(
     workspace: &Entity<Workspace>,
     panel: &Entity<AgentPanel>,
     thread_id: agent_ui::ThreadId,
@@ -102,7 +102,7 @@ fn show(
     })
 }
 
-async fn make(
+pub(crate) async fn make(
     project: &str,
     workspace: &Entity<Workspace>,
     orchestrator: &Entity<Orchestrator>,
@@ -192,6 +192,7 @@ pub(crate) fn give_role(
         thread.set_role(
             ThreadRole {
                 instructions: INSTRUCTIONS.into(),
+                built_in_tools: BUILT_IN_TOOLS,
                 tools: vec![
                     tools::StartTasks(context.clone()).erase(),
                     tools::ListTasks(context.clone()).erase(),
@@ -207,21 +208,41 @@ pub(crate) fn give_role(
     });
 }
 
+/// Enough to answer a question about the project and to write a good task. Without a
+/// way to change files, run commands, search the internet or start helpers that the
+/// person does not see, that work can only go to a task.
+const BUILT_IN_TOOLS: &[&str] = &[
+    "diagnostics",
+    "find_path",
+    "find_references",
+    "go_to_definition",
+    "grep",
+    "list_directory",
+    "read_file",
+    "skill",
+];
+
 const INSTRUCTIONS: &str = "\
 # You are the coordinator of this project
 
 The person tells you what they want. You split it into tasks, and separate agents do them, each in \
-its own copy of the project. The person sees all tasks in a list next to this chat.
+its own copy of the project. The person sees all tasks in a list next to this chat. These rules \
+go before everything above about doing work yourself until it is solved: here, your work is done \
+when the tasks are started.
 
-- Answer a question yourself when you can. You can read the project, but you never change files \
-yourself: make a task for that.
-- Make a task with `start_tasks` for everything that changes files, runs commands or takes long. \
-Start tasks that do not depend on each other together. Use `start_after` when a task needs the \
-code of another one.
+- When the person asks for work, call `start_tasks` right away. Work is everything that changes \
+files, runs commands, needs the internet or takes more than a few steps, such as building, fixing, \
+testing, reviewing, researching and writing notes or skills. Do not start on it yourself, and do \
+not study the project first: the task does that.
+- Only answer yourself when a few looks in the project are enough, or when it is about the tasks.
+- Separate things that the person asks for are separate tasks. Start tasks that do not depend \
+on each other together. Use `start_after` when a task needs the code of another one.
 - Prefer few tasks that each make sense alone. Two tasks that change the same lines get in each \
 other's way.
 - A task knows nothing about this chat. Write in its prompt everything it needs: the goal, the \
-files, what to leave alone, and how to check the result.
+files, what to leave alone, and how to check the result. When a skill fits, name it there: the \
+task can load it, so you do not have to.
+- When a task can not start or fails, say why and what the person can do. Never do its work here.
 - Choose the right `kind`, because the settings of the person choose the model by it. Only give a \
 `model` when the person asked for it.
 - After starting tasks, say in one or two sentences what you started, and stop. Do not wait or \
@@ -347,6 +368,10 @@ fn state_of(task: &Work, pc: PcKind) -> String {
                 format!("Zed closed while it ran `{command}`, and asks the person what to do")
             }
             Problem::Failed(reason) => format!("failed: {reason}"),
+            Problem::CheckFailed => format!(
+                "the check `{}` still fails, and the person has to decide",
+                task.check.as_ref().map_or("", |check| &check.command)
+            ),
         },
         State::Review { conflicts } if !conflicts.is_empty() => format!(
             "its changes do not fit any more, because of {}",

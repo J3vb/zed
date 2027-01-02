@@ -1,6 +1,6 @@
 //! What one PC tells the other about its tasks, and what it can ask for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use orchestrator::{Chat, Model, NewTask, Report, Slots, Task, TaskId, WaitingFor, Worktree};
 use pc_link::PcKind;
@@ -52,6 +52,9 @@ pub struct Board {
     /// Done tasks that are too old for `rows`, for each project.
     pub older: BTreeMap<String, usize>,
     pub coordinators: BTreeMap<String, Chat>,
+    /// Chats that were the coordinator before the person started a fresh one.
+    #[serde(default)]
+    pub old_coordinators: BTreeSet<String>,
     pub slots: Slots,
     /// Slots that the tasks of this PC use.
     pub used_slots: u32,
@@ -77,6 +80,8 @@ pub enum Act {
     Approve,
     FixConflicts,
     Discard,
+    /// The check fails, but the person wants to see the changes.
+    ReviewAnyway,
 }
 
 #[derive(Serialize, Deserialize)]

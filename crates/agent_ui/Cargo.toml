@@ -70,6 +70,7 @@ language_model.workspace = true
 language_model_selector.workspace = true
 language_models.workspace = true
 llama_cpp.workspace = true
+local_engines.workspace = true
 log.workspace = true
 lru.workspace = true
 lsp.workspace = true

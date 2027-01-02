@@ -118,6 +118,46 @@ async fn test_stop_and_go_on(cx: &mut TestAppContext) {
     assert_eq!(state(&chat, cx), ChatState::Finished);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn test_stop_also_stops_background_commands(cx: &mut TestAppContext) {
+    setup(cx).await;
+    cx.executor().allow_parking();
+    let chat = started(cx).await;
+    let thread = chat.read_with(cx, |chat, _| chat.thread().clone());
+    let terminal = thread
+        .update(cx, |thread, cx| {
+            thread.create_terminal(
+                "sleep 60".into(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                "/bin/sh".into(),
+                cx,
+            )
+        })
+        .await
+        .expect("the command starts");
+    let exited = thread
+        .update(cx, |thread, cx| {
+            let id = terminal.read(cx).id().clone();
+            thread.run_in_background(id, cx)?;
+            terminal.read(cx).wait_for_exit()
+        })
+        .expect("it runs in the background");
+
+    chat.update(cx, |chat, cx| chat.stop(cx))
+        .await
+        .expect("it stops");
+    exited.await;
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, cx| {
+        assert_eq!(thread.background_terminals(cx).count(), 0);
+    });
+}
+
 #[gpui::test]
 async fn test_a_failure_says_why(cx: &mut TestAppContext) {
     let connection = setup(cx).await;

@@ -10,7 +10,27 @@ Every project has a **Coordinator** in the project list. It is a chat that split
 4. **Approve** merges the changes into the branch where the task started. **Ask for changes** lets the task go on. **Discard** throws the changes away.
 5. Nothing goes to GitHub until you click **Push**, or say so in the Coordinator.
 
-A task starts from the last commit of your branch. Files that you did not commit are not in it.
+The Coordinator can only read the project and start tasks. It can not change files, run commands or use the internet, so that work always goes to a task. That is why it has no Write or Ask button.
+
+Tasks need a project in Git with at least one commit. When yours has none, the Coordinator says so and starts nothing.
+
+A task starts from the last commit of your branch. Files that you did not commit are not in it, unless you choose them in Task setup.
+
+## Task setup and the check
+
+Click **Task setup** in the header of the Coordinator. Every project has its own:
+
+- **Files to copy**: files that Git ignores, such as `.env`, that every copy needs. They stay on this PC and never get into a commit.
+- **First command**: runs once in every new copy, for example `npm ci`.
+- **Check**: a command that has to pass, for example `npm test`. Zed runs it when an agent says it is done. If it fails, the agent gets the output and tries again, as often as you choose. If it still fails, the task asks you what to do. **Review anyway** skips the check.
+
+Agents can change the files that the check uses. That is why the check runs with the same limits as the commands of the agent itself. The first command has no such limits, because it runs before an agent changed anything.
+
+An agent can copy what is in a copied file into its own code. Only copy files that an agent may read.
+
+## Start fresh
+
+A long chat makes a model slow and forgetful. **Start fresh** in the header of the Coordinator opens a new chat. It can begin with a short summary of the old one. Your tasks stay, and the old chat stays in the chat list.
 
 ## Models
 
@@ -18,6 +38,7 @@ A task starts from the last commit of your branch. Files that you did not commit
 - "Local slots" is how many tasks use the local model at once. The rest waits.
 - A model that is not local always asks first, once per task, unless you allow it in the settings.
 - The coordinator itself needs a model of the Zed Agent, because it has to start tasks. Tasks can also use Claude or ChatGPT.
+- Models of ChatGPT and GitHub Copilot show up once you sign in, see [Cloud models](cloud-models.md).
 
 ## Two PCs
 

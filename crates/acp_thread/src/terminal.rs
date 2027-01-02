@@ -349,7 +349,7 @@ pub enum SandboxNotAppliedReason {
 
 /// The live sandbox kept alive for its per-command resources (the network proxy
 /// and, on macOS, the Seatbelt policy file) until the terminal exits.
-type SandboxConfigHandle = sandbox::Sandbox;
+pub type SandboxConfigHandle = sandbox::Sandbox;
 
 /// Wrap `(program, args)` for sandboxed execution, returning the wrapped
 /// invocation (program, argv, env) plus the live [`sandbox::Sandbox`] that must
@@ -359,7 +359,7 @@ type SandboxConfigHandle = sandbox::Sandbox;
 /// The sandbox owns the network proxy (for restricted-network policies) and any
 /// per-command policy file; the env it returns already routes through that
 /// proxy when applicable.
-pub(crate) async fn prepare_sandbox_wrap(
+pub async fn prepare_sandbox_wrap(
     program: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
@@ -410,6 +410,7 @@ pub struct Terminal {
     /// sandboxed or after it finishes. Dropping it tears down the proxy on a
     /// background thread (see `sandbox::Sandbox`'s `Drop`).
     _sandbox: Option<SandboxConfigHandle>,
+    in_background: bool,
 }
 
 enum TerminalExecution {
@@ -495,6 +496,31 @@ pub struct TerminalOutput {
     pub content_line_count: usize,
 }
 
+const MIDDLE_LEFT_OUT: &str = "\n[... the middle of the output is left out ...]\n";
+
+/// Shortens `content` to at most `limit` bytes. Keeps more of the end than of
+/// the start, because that is where builds and tests print what went wrong.
+fn leave_out_middle(content: &str, limit: usize) -> String {
+    if content.len() <= limit {
+        return content.to_string();
+    }
+    let Some(available) = limit.checked_sub(MIDDLE_LEFT_OUT.len()) else {
+        return content[content.ceil_char_boundary(content.len() - limit)..].to_string();
+    };
+    let head_len = available / 4;
+    let tail_len = available - head_len;
+
+    let head = &content[..content.floor_char_boundary(head_len)];
+    let head = head.rfind('\n').map_or(head, |end| &head[..end]);
+    let tail = &content[content.ceil_char_boundary(content.len() - tail_len)..];
+    // A partial line is dropped, unless it is most of what is left.
+    let tail = tail
+        .find('\n')
+        .filter(|start| *start < tail.len() / 2)
+        .map_or(tail, |start| &tail[start + 1..]);
+    format!("{head}{MIDDLE_LEFT_OUT}{tail}")
+}
+
 impl Terminal {
     pub fn new(
         id: acp_v2::TerminalId,
@@ -523,6 +549,7 @@ impl Terminal {
         Self {
             id,
             _sandbox: sandbox,
+            in_background: false,
             command: cx.new(|cx| {
                 Markdown::new(
                     format!("```\n{}\n```", command_label).into(),
@@ -601,6 +628,7 @@ impl Terminal {
             }),
             user_stopped: Arc::new(AtomicBool::new(false)),
             _sandbox: None,
+            in_background: false,
         }
     }
 
@@ -644,6 +672,16 @@ impl Terminal {
     /// Returns whether this terminal was stopped by explicit user action.
     pub fn was_stopped_by_user(&self) -> bool {
         self.user_stopped.load(Ordering::SeqCst)
+    }
+
+    /// The agent does not wait for this command.
+    pub fn is_in_background(&self) -> bool {
+        self.in_background
+    }
+
+    pub(crate) fn run_in_background(&mut self, cx: &mut Context<Self>) {
+        self.in_background = true;
+        cx.notify();
     }
 
     pub fn current_output(&self, cx: &App) -> ProcessOutput {
@@ -849,18 +887,15 @@ impl Terminal {
         let terminal = self.terminal.read(cx);
         let mut content = terminal.get_content();
 
-        let original_content_len = content.len();
+        let mut original_content_len = content.len();
 
         if let Some(limit) = self.output_byte_limit
             && content.len() > limit
         {
-            let mut end_ix = limit.min(content.len());
-            while !content.is_char_boundary(end_ix) {
-                end_ix -= 1;
-            }
-            // Don't truncate mid-line, clear the remainder of the last line
-            end_ix = content[..end_ix].rfind('\n').unwrap_or(end_ix);
-            content.truncate(end_ix);
+            // The empty rows below the output would take the place of its end.
+            content.truncate(content.trim_end().len());
+            original_content_len = content.len();
+            content = leave_out_middle(&content, limit);
         }
 
         (content, original_content_len)
@@ -990,7 +1025,7 @@ pub async fn create_terminal_entity(
 }
 
 // Disable pagers so agent/terminal commands don't hang behind interactive UIs
-pub(crate) fn disable_pagers_through_env(env: &mut collections::HashMap<String, String>) {
+pub fn disable_pagers_through_env(env: &mut collections::HashMap<String, String>) {
     env.insert("PAGER".into(), "".into());
     // Override user core.pager (e.g. delta) which Git prefers over PAGER
     env.insert("GIT_PAGER".into(), "cat".into());
@@ -1134,5 +1169,43 @@ mod macos_tests {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn test_long_output_keeps_the_start_and_more_of_the_end() {
+        let output = (0..1000).fold(String::new(), |mut output, line| {
+            output.push_str(&format!("line {line}\n"));
+            output
+        }) + "error: it broke";
+
+        let short = leave_out_middle(&output, 1000);
+        assert!(short.len() <= 1000, "{}", short.len());
+        assert!(short.starts_with("line 0\nline 1\n"), "{short}");
+        assert!(short.ends_with("line 999\nerror: it broke"), "{short}");
+        let (head, tail) = short.split_once(MIDDLE_LEFT_OUT).unwrap();
+        assert!(head.len() * 2 < tail.len());
+        for line in head.lines().chain(tail.lines()) {
+            assert!(output.lines().any(|original| original == line), "{line}");
+        }
+
+        assert_eq!(leave_out_middle(&output, output.len()), output);
+    }
+
+    #[test]
+    fn test_long_output_without_lines_or_with_wide_characters() {
+        let wide = "é".repeat(1000);
+        for limit in [0, 1, 7, 49, 50, 51, 99, 500] {
+            let short = leave_out_middle(&wide, limit);
+            assert!(short.len() <= limit, "{limit}: {}", short.len());
+        }
+        assert!(leave_out_middle(&wide, 500).len() > 490);
+
+        let long_last_line = format!("start\n{}", "x".repeat(1000));
+        assert!(leave_out_middle(&long_last_line, 500).ends_with(&"x".repeat(300)));
     }
 }

@@ -35,7 +35,7 @@ pub fn init(cx: &mut App) {
     let fs = <dyn fs::Fs>::global(cx);
     let skills = cx.new(|cx| Skills::new(PcLink::global(cx), fs, cx));
     cx.set_global(GlobalSkills(skills.clone()));
-    agent_ui::set_chat_end_note(chat_note::end_note, cx);
+    agent_ui::add_chat_end_note(chat_note::end_note, cx);
     cx.set_global(LearnedSkills(Rc::new({
         let skills = skills.downgrade();
         move |paths, cx| {
