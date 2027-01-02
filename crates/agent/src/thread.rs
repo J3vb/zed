@@ -1,11 +1,12 @@
 use crate::{
-    ApplyCodeActionTool, AskUserTool, CodeActionStore, ContextServerRegistry, CopyPathTool,
-    CreateDirectoryTool, CreateThreadTool, DbLanguageModel, DbThread, DeletePathTool,
-    DiagnosticsTool, EditFileTool, FetchTool, FindPathTool, FindReferencesTool, GetCodeActionsTool,
-    GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool, ListDirectoryTool, MovePathTool,
-    ProjectSnapshot, ReadFileTool, RenameTool, SandboxedTerminalTool, SpawnAgentTool,
-    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WebSearchTool,
-    WriteFileTool, decide_permission_from_settings, decide_permission_unattended,
+    ApplyCodeActionTool, AskUserTool, BackgroundCommandTool, BackgroundCommands, CodeActionStore,
+    ContextServerRegistry, CopyPathTool, CreateDirectoryTool, CreateThreadTool, DbLanguageModel,
+    DbThread, DeletePathTool, DiagnosticsTool, EditFileTool, FetchTool, FindPathTool,
+    FindReferencesTool, GetCodeActionsTool, GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool,
+    ListDirectoryTool, MovePathTool, ProjectSnapshot, ReadFileTool, RenameTool,
+    SandboxedTerminalTool, SpawnAgentTool, SystemPromptTemplate, Template, Templates, TerminalTool,
+    ToolPermissionDecision, UpdatePlanTool, WebSearchTool, WriteFileTool,
+    decide_permission_from_settings, decide_permission_unattended,
 };
 use acp_thread::{AgentModelId, ClientUserMessageId, MentionUri, ProcessOutput};
 use action_log::ActionLog;
@@ -16,7 +17,7 @@ use crate::sandboxing::{
     sandbox_worktree_writable_paths, sandboxing_available_for_project,
     sandboxing_enabled_for_project, uses_sandbox,
 };
-use agent_client_protocol::v2::schema as acp_v2;
+use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_settings::{
     AgentProfileId, AgentProfileSettings, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT,
     May, SUMMARIZE_THREAD_DETAILED_PROMPT, SUMMARIZE_THREAD_PROMPT, builtin_profiles,
@@ -788,6 +789,10 @@ pub trait TerminalHandle {
     fn wait_for_exit(&self, cx: &AsyncApp) -> Result<Shared<Task<acp_v2::TerminalExitStatus>>>;
     fn kill(&self, cx: &AsyncApp) -> Result<()>;
     fn was_stopped_by_user(&self, cx: &AsyncApp) -> Result<bool>;
+    /// The chat shows it from now on as something that runs beside the agent.
+    fn run_in_background(&self, _cx: &AsyncApp) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub trait SubagentHandle {
@@ -943,6 +948,7 @@ pub enum ThreadEvent {
     Retry(acp_thread::RetryStatus),
     ContextCompaction(acp_thread::ContextCompaction),
     ContextCompactionUpdate(acp_thread::ContextCompactionUpdate),
+    Plan(acp_v1::Plan),
     Stop(acp_v2::StopReason),
 }
 
@@ -1412,6 +1418,7 @@ pub struct Thread {
     /// already-granted permissions skip the approval prompt.
     /// Never persisted — lives and dies with this thread.
     sandbox_grants: Rc<RefCell<ThreadSandboxGrants>>,
+    background_commands: BackgroundCommands,
 }
 
 impl Thread {
@@ -1553,6 +1560,7 @@ impl Thread {
             inherits_parent_model_settings: true,
             sandboxed_terminal_temp_dir: None,
             sandbox_grants: Rc::new(RefCell::new(ThreadSandboxGrants::default())),
+            background_commands: BackgroundCommands::default(),
         }
     }
 
@@ -1934,6 +1942,7 @@ impl Thread {
             running_subagents: Vec::new(),
             inherits_parent_model_settings: true,
             sandboxed_terminal_temp_dir: db_thread.sandboxed_terminal_temp_dir,
+            background_commands: BackgroundCommands::default(),
             sandbox_grants: Rc::new(RefCell::new(ThreadSandboxGrants::from_db(
                 &db_thread.sandbox_grants,
             ))),
@@ -2384,11 +2393,23 @@ impl Thread {
         ));
         // Register terminal tool variants; `enabled_tools` exposes the one
         // matching the current sandbox state to the model as `terminal`.
-        self.add_tool(TerminalTool::new(self.project.clone(), environment.clone()));
-        self.add_tool(SandboxedTerminalTool::new(
-            self.project.clone(),
-            environment.clone(),
-        ));
+        // Nobody would see or stop what a subagent leaves running.
+        let background = self
+            .parent_thread_id()
+            .is_none()
+            .then(|| self.background_commands.clone());
+        self.add_tool(
+            TerminalTool::new(self.project.clone(), environment.clone())
+                .with_background(background.clone()),
+        );
+        self.add_tool(
+            SandboxedTerminalTool::new(self.project.clone(), environment.clone())
+                .with_background(background.clone()),
+        );
+        if let Some(background) = background {
+            self.add_tool(BackgroundCommandTool::new(background));
+            self.add_tool(UpdatePlanTool);
+        }
         self.add_tool(WebSearchTool);
 
         self.add_tool(AskUserTool);
@@ -2434,6 +2455,12 @@ impl Thread {
     /// profile, because no profile knows them.
     pub fn set_role(&mut self, role: ThreadRole, cx: &mut Context<Self>) {
         self.role = Some(role);
+        cx.notify();
+    }
+
+    /// The thread goes on as one without special tools.
+    pub fn remove_role(&mut self, cx: &mut Context<Self>) {
+        self.role = None;
         cx.notify();
     }
 
@@ -2521,6 +2548,10 @@ impl Thread {
 
     pub fn may(&self) -> Option<May> {
         self.sandbox_grants.borrow().may()
+    }
+
+    pub(crate) fn sandbox_grants(&self) -> ThreadSandboxGrants {
+        self.sandbox_grants.borrow().clone()
     }
 
     fn model_to_reset_to(&self, cx: &App) -> Option<LanguageModel> {
@@ -6677,6 +6708,13 @@ impl ToolCallEventStream {
     ) {
         self.stream
             .update_tool_call_fields(&self.tool_call_id, update);
+    }
+
+    pub(crate) fn update_plan(&self, plan: acp_v1::Plan) {
+        self.stream
+            .sender
+            .unbounded_send(Ok(ThreadEvent::Plan(plan)))
+            .ok();
     }
 
     pub fn resolve_authorization(&self, outcome: acp_thread::SelectedPermissionOutcome) {

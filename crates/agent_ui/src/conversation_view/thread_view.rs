@@ -31,6 +31,7 @@ use crate::ui::{
     TerminalToolHeader, fast_mode_button, thinking_effort_trigger,
 };
 use crate::unicode_confusables;
+use crate::{BackgroundCommand, background_strip};
 
 use db::kvp::KeyValueStore;
 use gpui::List;
@@ -72,6 +73,15 @@ pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
         .and_then(|association| association.title.clone())
         .or_else(|| thread.title())
         .unwrap_or_else(|| "Subagent".into())
+}
+
+/// The label's markdown source is a fenced code block (```\n...\n```); strips the fences.
+fn command_text<'a>(command: &Entity<Markdown>, cx: &'a App) -> &'a str {
+    let source = command.read(cx).source();
+    source
+        .strip_prefix("```\n")
+        .and_then(|source| source.strip_suffix("\n```"))
+        .unwrap_or(source)
 }
 
 /// Most agents echo an accepted prompt almost immediately, so the in-flight status row
@@ -7870,14 +7880,18 @@ impl ThreadView {
                     let note = (index == 0)
                         .then(|| cx.try_global::<super::ChatStartNote>()?.0(&this.thread, cx))
                         .flatten();
-                    let end_note = (index + 1 == entries.len())
-                        .then(|| cx.try_global::<super::ChatEndNote>()?.0(&this.thread, cx))
-                        .flatten();
-                    centered_container(if note.is_some() || end_note.is_some() {
+                    let end_notes: Vec<AnyElement> = cx
+                        .try_global::<super::ChatEndNotes>()
+                        .filter(|_| index + 1 == entries.len())
+                        .into_iter()
+                        .flat_map(|notes| &notes.0)
+                        .filter_map(|note| note(&this.thread, cx))
+                        .collect();
+                    centered_container(if note.is_some() || !end_notes.is_empty() {
                         v_flex()
                             .child(rendered)
                             .children(note)
-                            .children(end_note)
+                            .children(end_notes)
                             .into_any_element()
                     } else {
                         rendered
@@ -9755,14 +9769,7 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        // The label's markdown source is a fenced code block (```\n...\n```);
-        // strip the fences so the copy button yields just the command text.
-        let command_source = command.read(cx).source();
-        let command_text = command_source
-            .strip_prefix("```\n")
-            .and_then(|s| s.strip_suffix("\n```"))
-            .unwrap_or(&command_source)
-            .to_string();
+        let command_text = command_text(&command, cx).to_string();
 
         let mut style =
             MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_agent_buffer_font(cx);
@@ -9810,6 +9817,70 @@ impl ThreadView {
             .when(is_preview, |this| this.pt_1().children(run_command_label))
             .child(markdown_element)
             .child(div().absolute().top_1().right_1().child(copy_button))
+    }
+
+    fn render_background_commands(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let commands: Vec<BackgroundCommand> = self
+            .thread
+            .read(cx)
+            .background_terminals(cx)
+            .map(|terminal| {
+                let data = terminal.read(cx);
+                let (this, log, stopped) =
+                    (cx.weak_entity(), terminal.clone(), terminal.downgrade());
+                BackgroundCommand {
+                    command: command_text(data.command(), cx).to_string().into(),
+                    time: match data.started_at().elapsed().as_secs() / 60 {
+                        0 => "now".into(),
+                        minutes @ 1..60 => format!("{minutes}m").into(),
+                        minutes => format!("{}h {}m", minutes / 60, minutes % 60).into(),
+                    },
+                    view_log: Rc::new(move |window, cx| {
+                        this.update(cx, |this, cx| this.show_terminal(&log, window, cx))
+                            .ok();
+                    }),
+                    stop: Rc::new(move |_, cx| {
+                        stopped
+                            .update(cx, |terminal, cx| terminal.stop_by_user(cx))
+                            .ok();
+                    }),
+                }
+            })
+            .collect();
+        (!commands.is_empty()).then(|| background_strip(commands, cx))
+    }
+
+    /// Opens the tool call in which this command runs.
+    fn show_terminal(
+        &mut self,
+        terminal: &Entity<acp_thread::Terminal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self
+            .thread
+            .read(cx)
+            .entries()
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                let AgentThreadEntry::ToolCall(call) = entry else {
+                    return None;
+                };
+                call.terminals()
+                    .any(|known| known == terminal)
+                    .then(|| (index, call.id.clone()))
+            });
+        let Some((index, id)) = found else {
+            return;
+        };
+        self.entry_view_state.update(cx, |state, _| {
+            if !state.is_tool_call_expanded(&id) {
+                state.toggle_tool_call_expansion(&id);
+            }
+        });
+        self.materialize_tool_call_views(index, window, cx);
+        self.scroll_to_entry(index, cx);
     }
 
     fn render_terminal_tool_call(
@@ -9927,6 +9998,7 @@ impl ThreadView {
         .rounded_corners(is_standalone, is_standalone && !has_content_below)
         .elapsed(time_elapsed)
         .running(!command_finished && !needs_confirmation)
+        .in_background(terminal_data.is_in_background() && !command_finished)
         .on_toggle_expand(cx.listener({
             let id = tool_call.id.clone();
             move |this, _event, window, cx| {
@@ -14865,6 +14937,7 @@ impl Render for ThreadView {
                     .collect::<Vec<_>>(),
             )
             .children(self.render_request_elicitations(cx))
+            .children(self.render_background_commands(cx))
             .children(voice_strip)
             .child(self.render_message_editor(window, cx))
     }

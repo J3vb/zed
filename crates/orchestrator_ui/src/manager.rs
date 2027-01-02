@@ -17,7 +17,7 @@ use gpui::{
 };
 use orchestrator::{
     Chat, Claim, Ending, Group, Model, NewTask, Permission, Problem, Protected, Queue, Settings,
-    Slots, State, TaskId, UsageReport,
+    Slots, State, TaskId, TaskSetup, UsageReport,
     worktree::{self, Merged},
 };
 use pc_link::{PcKind, PcLink, PcLinkEvent};
@@ -39,6 +39,8 @@ const ASKED_THERE_NOTE: &str = "asked_there";
 const OFF_NOTE: &str = "off_since";
 const TO_PUSH_NOTE: &str = "to_push";
 const RUNS_ON_NOTE: &str = "runs_on";
+const OLD_COORDINATORS_NOTE: &str = "old_coordinators";
+const SETUP_NOTE: &str = "setup:";
 const TIME_BETWEEN_NEWS: Duration = Duration::from_millis(250);
 /// For the minutes behind a task, and a model that went on or off.
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
@@ -104,6 +106,8 @@ pub struct Orchestrator {
     /// Coordinators that were opened since Zed started.
     pub(crate) new_coordinators:
         HashMap<String, (agent_ui::ThreadId, WeakEntity<agent_ui::AgentPanel>)>,
+    /// Chats that are not a coordinator any more.
+    old_coordinators: BTreeSet<String>,
     wake: mpsc::UnboundedSender<()>,
     _loop: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -163,6 +167,7 @@ impl Orchestrator {
             is_closing: false,
             to_push: note(&queue, TO_PUSH_NOTE),
             runs_on: note(&queue, RUNS_ON_NOTE),
+            old_coordinators: note(&queue, OLD_COORDINATORS_NOTE),
             queue,
             folder,
             wait_for_laptop: HashSet::default(),
@@ -365,6 +370,7 @@ impl Orchestrator {
                 .coordinators()
                 .map(|(project, chat)| (project.clone(), chat.clone()))
                 .collect(),
+            old_coordinators: self.old_coordinators.clone(),
             slots: self.queue.slots(),
             used_slots: self.queue.used_here(),
             to_push: self.to_push.clone(),
@@ -568,6 +574,15 @@ impl Orchestrator {
         Ok(())
     }
 
+    pub fn task_setup(&self, project: &str) -> TaskSetup {
+        note(&self.queue, &format!("{SETUP_NOTE}{project}"))
+    }
+
+    pub fn set_task_setup(&self, project: &str, setup: &TaskSetup) -> Result<()> {
+        self.queue
+            .set_note(&format!("{SETUP_NOTE}{project}"), setup)
+    }
+
     pub fn runs_on(&self) -> Option<PcKind> {
         self.runs_on
     }
@@ -744,14 +759,15 @@ impl Orchestrator {
             Act::AskForChanges(message) => self.queue.ask_for_changes(id, message, now()),
             Act::Message(message) => match self.queue.task(id).map(|task| &task.state) {
                 Ok(State::Review { .. }) => self.queue.ask_for_changes(id, message, now()),
-                Ok(State::NeedsInput(Problem::Stopped { .. } | Problem::Failed(_))) => {
-                    self.queue.go_on(id, Some(message), now())
-                }
+                Ok(State::NeedsInput(
+                    Problem::Stopped { .. } | Problem::Failed(_) | Problem::CheckFailed,
+                )) => self.queue.go_on(id, Some(message), now()),
                 Ok(_) => Err(anyhow!(
                     "Only a task that is ready for review, stopped or failed can get a message"
                 )),
                 Err(error) => Err(error),
             },
+            Act::ReviewAnyway => self.queue.review_anyway(id, now()),
             Act::FixConflicts => self.queue.fix_conflicts(id, now()),
             Act::Answer(answer, question) => {
                 let thread = self
@@ -1055,7 +1071,13 @@ impl Orchestrator {
             .tasks(None)
             .into_iter()
             .filter(|task| task.model.as_ref().is_some_and(Model::is_local))
-            .filter(|task| !self.busy.contains(&task.id) && self.running.contains_key(&task.id))
+            .filter(|task| !self.busy.contains(&task.id))
+            .filter(|task| {
+                // The check goes on without a model.
+                self.running
+                    .get(&task.id)
+                    .is_some_and(|running| running.finishing.is_none())
+            })
             .filter_map(|task| match &task.state {
                 State::Working { command: None, .. } => Some((task.id, true)),
                 State::NeedsInput(Problem::Failed(_)) if task.changed > just_before => {
@@ -1212,9 +1234,18 @@ impl Orchestrator {
     }
 
     fn got_board(&mut self, board: Board, cx: &mut Context<Self>) {
+        if !board.old_coordinators.is_subset(&self.old_coordinators) {
+            self.old_coordinators
+                .extend(board.old_coordinators.iter().cloned());
+            self.save_old_coordinators();
+        }
         for (project, chat) in &board.coordinators {
+            if self.old_coordinators.contains(&chat.session) {
+                continue;
+            }
             let is_new = match self.queue.coordinator(project) {
                 None => true,
+                Some(known) if self.old_coordinators.contains(&known.session) => true,
                 // Both PCs made one while they were apart. They have to agree on one.
                 Some(known) => {
                     known != chat
@@ -1263,6 +1294,26 @@ impl Orchestrator {
         self.queue.set_coordinator(project, chat)?;
         self.changed(cx);
         Ok(())
+    }
+
+    /// The old coordinator stays a chat, and the other PC also stops using it.
+    pub(crate) fn replace_coordinator(
+        &mut self,
+        project: &str,
+        chat: Chat,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if let Some(old) = self.queue.coordinator(project) {
+            self.old_coordinators.insert(old.session.clone());
+            self.save_old_coordinators();
+        }
+        self.set_coordinator(project, chat, cx)
+    }
+
+    fn save_old_coordinators(&self) {
+        self.queue
+            .set_note(OLD_COORDINATORS_NOTE, &self.old_coordinators)
+            .log_err();
     }
 }
 

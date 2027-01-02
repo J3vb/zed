@@ -1,7 +1,10 @@
 //! Runs a task: its own copy of the project, and a chat that is followed until
 //! the task needs the person or is done.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use agent::ZED_AGENT_ID;
 use agent_client_protocol::v2::schema as acp;
@@ -9,8 +12,12 @@ use agent_settings::{AgentProfileId, AgentSettings};
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use anyhow::{Context as _, Result, ensure};
 use collections::HashSet;
+use futures::{FutureExt as _, select_biased};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
-use orchestrator::{Chat, Claim, Problem, TaskId, Tokens, worktree};
+use orchestrator::{
+    Chat, Check, Claim, Problem, TaskId, Tokens, Worktree,
+    worktree::{self, ChangedFile},
+};
 use project::{
     AgentId,
     trusted_worktrees::{PathTrust, TrustedWorktrees},
@@ -21,11 +28,13 @@ use util::{ResultExt as _, path_list::PathList};
 use workspace::{MultiWorkspace, RemovalIntent};
 
 use crate::{
-    chat,
+    chat, command,
     manager::{Orchestrator, now},
+    words::RUNNING_CHECK,
 };
 
 const PROFILE: &str = "write";
+const LOOK_AT_STOP: Duration = Duration::from_millis(300);
 
 pub(crate) struct RunningTask {
     pub chat: Entity<TaskChat>,
@@ -33,8 +42,8 @@ pub(crate) struct RunningTask {
     folder: PathBuf,
     /// What was already written down as usage.
     counted: Tokens,
-    /// Zed looks at the files of a task that is ready.
-    finishing: Option<Task<()>>,
+    /// Zed looks at the files of a task that is ready, and runs the check.
+    pub finishing: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -104,6 +113,14 @@ pub(crate) async fn start(
     let path = PathBuf::from(&worktree.path);
     trust(&project, &path, cx).await?;
     ensure_wanted(this, id, run, cx)?;
+    // Another step of `start` can not know that the first command did not run yet.
+    let needs_setup =
+        this.read_with(cx, |this, _| anyhow::Ok(this.queue.task(id)?.needs_setup))??;
+    let message = if needs_setup {
+        set_up(this, id, run, &project, &worktree, message.clone(), cx).await?
+    } else {
+        message
+    };
     if task.may.is_some() {
         let agent = AgentId::new(model.agent.clone());
         cx.update(|cx| task_chats::limit_agent(&agent, &path, task.may, cx));
@@ -131,7 +148,7 @@ pub(crate) async fn start(
         None => {
             let context = task.context.clone().map(task_chats::context_block);
             // Another agent does not know what was said before.
-            let message = match (&task.chat, message == task.prompt) {
+            let message = match (&task.chat, message.starts_with(&task.prompt)) {
                 (Some(_), false) => format!(
                     "{}\n\nAnother agent already worked on this, and its files are here. \
                      Look at them first.\n\n{message}",
@@ -195,6 +212,78 @@ pub(crate) async fn start(
         chat.update(cx, |chat, cx| chat.stop(cx)).await?;
     }
     Ok(())
+}
+
+/// Copies the files and runs the first command of the project. Returns what the agent
+/// gets as its message.
+async fn set_up(
+    this: &WeakEntity<Orchestrator>,
+    id: TaskId,
+    run: u32,
+    project: &Path,
+    worktree: &Worktree,
+    message: String,
+    cx: &mut AsyncApp,
+) -> Result<String> {
+    let setup = this.read_with(cx, |this, _| {
+        anyhow::Ok(this.task_setup(&this.queue.task(id)?.project))
+    })??;
+    let has_work = cx
+        .background_spawn({
+            let (project, worktree) = (project.to_path_buf(), worktree.clone());
+            let copy = setup.copy.clone();
+            async move {
+                worktree::copy_files(&project, &worktree, &copy).await?;
+                worktree::has_commits(&worktree).await
+            }
+        })
+        .await?;
+    let command = setup.run_first;
+    let message = if command.is_empty() {
+        message
+    } else if has_work {
+        // An agent can have changed what the command does, so an agent runs it, with
+        // the limits that agents have.
+        format!(
+            "{message}\n\nThis copy of the project is new on this PC. Run this first to \
+             prepare it: {command}"
+        )
+    } else {
+        this.update(cx, |this, cx| {
+            this.queue
+                .is_doing(id, run, Some(format!("running {command}")), None, now())?;
+            this.changed(cx);
+            anyhow::Ok(())
+        })??;
+        let path = PathBuf::from(&worktree.path);
+        let (panel, _) = task_chats::panel_for(PathList::new(&[&path]), cx).await?;
+        let project = panel.read_with(cx, |panel, _| panel.project().clone());
+        let shell = util::get_default_system_shell_preferring_bash();
+        let mut own_cx = cx.clone();
+        let running = command::run(project, path, command.clone(), shell, None, &mut own_cx);
+        let mut running = Box::pin(running.fuse());
+        let ran = loop {
+            let mut timer = cx.background_executor().timer(LOOK_AT_STOP).fuse();
+            select_biased! {
+                ran = running => break ran?,
+                _ = timer => ensure_wanted(this, id, run, cx)?,
+            }
+        };
+        ensure!(
+            ran.passed,
+            "the first command of this project failed: {command}\n{}",
+            ran.output
+        );
+        message
+    };
+    this.update(cx, |this, cx| {
+        this.queue.set_up(id, setup.copy, now())?;
+        if this.is_wanted(id, run) {
+            this.queue.is_doing(id, run, None, None, now())?;
+        }
+        this.changed(cx);
+        anyhow::Ok(message)
+    })?
 }
 
 fn ensure_wanted(
@@ -341,8 +430,17 @@ impl Orchestrator {
                 }
             }
         }
+        if state == ChatState::Working
+            && let Some(running) = self.running.get_mut(&id)
+            && running.finishing.take().is_some()
+        {
+            // The person already wrote the next message.
+            self.queue.forget_check(id, now()).log_err();
+        }
         if !state.is_active() {
             self.count(id, cx);
+            // Nothing of a task runs on after it, or while its check runs.
+            thread.update(cx, |thread, cx| thread.stop_background_terminals(cx));
         }
         let result = match state {
             ChatState::Working => {
@@ -439,25 +537,53 @@ impl Orchestrator {
         let summary = chat::summary(thread.read(cx), cx);
         let tests = chat::test_run(thread.read(cx), cx);
         running.finishing = Some(cx.spawn(async move |this, cx| {
-            let files = cx
-                .background_spawn(async move { worktree::changed_files(&worktree).await })
-                .await;
+            let result = look_at_work(&this, id, run, &worktree, cx).await;
             this.update(cx, |this, cx| {
-                let result = match files {
-                    Ok(files) => this.queue.finished(id, run, files, summary, tests, now()),
+                let running = this.running.get_mut(&id);
+                let chat = running.map(|running| {
+                    running.finishing = None;
+                    running.chat.clone()
+                });
+                let result = match result {
+                    Ok((files, Some(check))) if !check.passed && check.tried < check.tries => {
+                        let check = Check {
+                            tried: check.tried + 1,
+                            ..check
+                        };
+                        this.let_agent_fix(id, run, files, check, chat, cx)
+                    }
+                    Ok((files, check)) => {
+                        this.queue
+                            .finished(id, run, files, summary, tests, check, now())
+                    }
                     Err(error) => {
                         let problem = Problem::Failed(format!("{error:#}"));
                         this.queue.needs(id, run, problem, now())
                     }
                 };
                 result.log_err();
-                if let Some(running) = this.running.get_mut(&id) {
-                    running.finishing = None;
-                }
                 this.changed(cx);
             })
             .ok();
         }));
+    }
+
+    fn let_agent_fix(
+        &mut self,
+        id: TaskId,
+        run: u32,
+        files: Vec<ChangedFile>,
+        check: Check,
+        chat: Option<Entity<TaskChat>>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let chat = chat.context("the chat of this task is closed")?;
+        let message = check.message();
+        self.queue.set_files(id, files)?;
+        self.queue.fixes_check(id, run, check, now())?;
+        self.queue.is_doing(id, run, None, None, now())?;
+        chat.update(cx, |chat, cx| chat.send(vec![message.into()], cx));
+        self.queue.message_sent(id, run, now())
     }
 
     fn read_files(&mut self, id: TaskId, cx: &mut Context<Self>) {
@@ -528,6 +654,85 @@ fn tokens(chat: &Entity<TaskChat>, cx: &App) -> Tokens {
             ..Tokens::default()
         },
     }
+}
+
+/// What a task changed, and whether that passes the check of the project.
+async fn look_at_work(
+    this: &WeakEntity<Orchestrator>,
+    id: TaskId,
+    run: u32,
+    worktree: &Worktree,
+    cx: &mut AsyncApp,
+) -> Result<(Vec<ChangedFile>, Option<Check>)> {
+    let files = cx
+        .background_spawn({
+            let worktree = worktree.clone();
+            async move { worktree::changed_files(&worktree).await }
+        })
+        .await?;
+    let (setup, tried, chat) = this.read_with(cx, |this, _| {
+        let task = this.queue.task(id)?;
+        let tried = task.check.as_ref().map_or(0, |check| check.tried);
+        let chat = this.running.get(&id).map(|running| running.chat.clone());
+        anyhow::Ok((this.task_setup(&task.project), tried, chat))
+    })??;
+    let Some(chat) = chat.filter(|_| !files.is_empty() && !setup.check.is_empty()) else {
+        return Ok((files, None));
+    };
+    this.update(cx, |this, cx| {
+        this.queue
+            .is_doing(id, run, Some(RUNNING_CHECK.into()), None, now())?;
+        this.changed(cx);
+        anyhow::Ok(())
+    })??;
+    let (project, limits) = cx.update(|cx| {
+        let chat = chat.read(cx);
+        let project = chat.thread().read(cx).project().clone();
+        let native = chat.view().read(cx).as_native_thread(cx);
+        let native = native.as_ref().map(|native| native.read(cx));
+        let limits = agent::command_limits(project.read(cx), native, cx);
+        (project, limits)
+    });
+    let ran = command::run(
+        project,
+        PathBuf::from(&worktree.path),
+        setup.check.clone(),
+        limits.shell,
+        limits.sandbox,
+        cx,
+    )
+    .await;
+    let check = match ran {
+        Ok(ran) => Check {
+            command: setup.check,
+            passed: ran.passed,
+            seconds: ran.seconds,
+            tried,
+            tries: setup.tries,
+            output: if ran.passed {
+                String::new()
+            } else {
+                ran.output
+            },
+        },
+        // No agent can fix that the check does not start.
+        Err(error) => Check {
+            command: setup.check,
+            passed: false,
+            seconds: 0,
+            tried: 0,
+            tries: 0,
+            output: format!("Zed could not run this check. {error:#}"),
+        },
+    };
+    // The check can make files too.
+    let files = cx
+        .background_spawn({
+            let worktree = worktree.clone();
+            async move { worktree::changed_files(&worktree).await }
+        })
+        .await?;
+    Ok((files, Some(check)))
 }
 
 /// Moves the chat of a task to the project itself, and closes the copy.

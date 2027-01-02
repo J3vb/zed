@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{test_run::TestRun, worktree::ChangedFile};
+use crate::{check::Check, test_run::TestRun, worktree::ChangedFile};
 
 pub type TaskId = Uuid;
 
@@ -84,6 +84,9 @@ pub struct Worktree {
     pub branch: String,
     /// The branch that gets the changes after Approve.
     pub into: String,
+    /// Files that Zed copied here and that never go into Git.
+    #[serde(default)]
+    pub copied: Vec<String>,
 }
 
 /// Why a task can not go on without the person.
@@ -106,6 +109,8 @@ pub enum Problem {
         command: String,
     },
     Failed(String),
+    /// The agent did not get the check of the project to pass.
+    CheckFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,9 +210,14 @@ pub struct Task {
     pub update_first: bool,
     pub chat: Option<Chat>,
     pub worktree: Option<Worktree>,
+    /// The first command of the project did not run in the worktree yet.
+    #[serde(default)]
+    pub needs_setup: bool,
     pub files: Vec<ChangedFile>,
     pub summary: Option<String>,
     pub tests: Option<TestRun>,
+    #[serde(default)]
+    pub check: Option<Check>,
     /// The coordinator knows how this ended.
     pub reported: bool,
 }
@@ -242,9 +252,11 @@ impl Task {
             update_first: false,
             chat: None,
             worktree: None,
+            needs_setup: false,
             files: Vec::new(),
             summary: None,
             tests: None,
+            check: None,
             reported: false,
         })
     }

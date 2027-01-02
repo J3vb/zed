@@ -3,6 +3,7 @@ pub mod agent_connection_store;
 mod agent_diff;
 mod agent_panel;
 mod agent_registry_ui;
+mod background_commands;
 mod completion_provider;
 mod config_options;
 mod context_server_configuration;
@@ -84,9 +85,10 @@ pub use crate::local_agents_ui::LocalAgentsPage;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
+pub use background_commands::{BackgroundCommand, background_strip};
 pub use conversation_view::open_markdown_in_workspace;
 pub use conversation_view::{
-    ConversationView, StateChange, add_chat_banner, add_message_box_button, set_chat_end_note,
+    ConversationView, StateChange, add_chat_banner, add_chat_end_note, add_message_box_button,
     set_chat_start_note, set_connections_elsewhere, set_profile_note,
 };
 pub use external_source_prompt::ExternalSourcePrompt;

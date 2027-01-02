@@ -79,7 +79,7 @@ pub(crate) fn open(
         .detach_and_notify_err(workspace, window, cx);
 }
 
-fn show(
+pub(crate) fn show(
     workspace: &Entity<Workspace>,
     panel: &Entity<AgentPanel>,
     thread_id: agent_ui::ThreadId,
@@ -102,7 +102,7 @@ fn show(
     })
 }
 
-async fn make(
+pub(crate) async fn make(
     project: &str,
     workspace: &Entity<Workspace>,
     orchestrator: &Entity<Orchestrator>,
@@ -347,6 +347,10 @@ fn state_of(task: &Work, pc: PcKind) -> String {
                 format!("Zed closed while it ran `{command}`, and asks the person what to do")
             }
             Problem::Failed(reason) => format!("failed: {reason}"),
+            Problem::CheckFailed => format!(
+                "the check `{}` still fails, and the person has to decide",
+                task.check.as_ref().map_or("", |check| &check.command)
+            ),
         },
         State::Review { conflicts } if !conflicts.is_empty() => format!(
             "its changes do not fit any more, because of {}",

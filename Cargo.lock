@@ -13191,6 +13191,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "task",
  "task_chats",
  "tempfile",
  "ui",

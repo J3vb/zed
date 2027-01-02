@@ -20,7 +20,11 @@ use crate::sandboxing::{
     NetworkRequest, SANDBOX_WRITE_EXCEPTIONS, sandbox_protected_paths,
     sandbox_worktree_writable_paths, uses_sandbox,
 };
-use crate::{AgentTool, ThreadEnvironment, ToolCallEventStream, ToolInput};
+use crate::{AgentTool, BackgroundCommands, ThreadEnvironment, ToolCallEventStream, ToolInput};
+
+/// Long enough for a command that fails at once, or a server that tells its address.
+const FIRST_OUTPUT: Duration = Duration::from_secs(4);
+const FIRST_OUTPUT_LINES: usize = 50;
 
 /// Executes a shell one-liner and returns the combined output.
 ///
@@ -34,7 +38,7 @@ use crate::{AgentTool, ThreadEnvironment, ToolCallEventStream, ToolInput};
 ///
 /// Do not pipe output to `head`, `tail`, or similar output-filtering commands just to reduce what you receive. Instead, use `head_lines` and/or `tail_lines`; this keeps the terminal output visible to the user in real time while limiting only the final output sent back to you. When both are specified, the first `head_lines` lines are returned, then a blank line, then the last `tail_lines` lines. Avoid requesting too many lines, or the response may waste tokens or exceed the context window.
 ///
-/// Do not use this tool for commands that run indefinitely, such as servers (like `npm run start`, `npm run dev`, `python -m http.server`, etc) or file watchers that don't terminate on their own.
+/// Set `background` to true for commands that run indefinitely, such as servers (like `npm run start`, `npm run dev`, `python -m http.server`, etc) or file watchers that don't terminate on their own. Without it, they block you until they are stopped.
 ///
 /// For potentially long-running commands, prefer specifying `timeout_ms` to bound runtime and prevent indefinite hangs.
 ///
@@ -62,6 +66,9 @@ pub struct TerminalToolInput {
     /// Return only the last N lines of terminal output to the model after the command finishes. Do not pipe output to `tail`; use this parameter instead so the user can still see live output. Avoid requesting too many lines, or the response may waste tokens or exceed the context window.
     #[serde(default)]
     pub tail_lines: Option<usize>,
+    /// Set to `true` for a command that keeps running while you go on, such as a development server. You get its first output and a number, with which the `background_command` tool reads more output or stops it. Do not use `&`, `nohup` or similar instead.
+    #[serde(default)]
+    pub background: Option<bool>,
 }
 
 /// Executes a shell one-liner and returns the combined output.
@@ -76,7 +83,7 @@ pub struct TerminalToolInput {
 ///
 /// Do not pipe output to `head`, `tail`, or similar output-filtering commands just to reduce what you receive. Instead, use `head_lines` and/or `tail_lines`; this keeps the terminal output visible to the user in real time while limiting only the final output sent back to you. When both are specified, the first `head_lines` lines are returned, then a blank line, then the last `tail_lines` lines. Avoid requesting too many lines, or the response may waste tokens or exceed the context window.
 ///
-/// Do not use this tool for commands that run indefinitely, such as servers (like `npm run start`, `npm run dev`, `python -m http.server`, etc) or file watchers that don't terminate on their own.
+/// Set `background` to true for commands that run indefinitely, such as servers (like `npm run start`, `npm run dev`, `python -m http.server`, etc) or file watchers that don't terminate on their own. Without it, they block you until they are stopped.
 ///
 /// For potentially long-running commands, prefer specifying `timeout_ms` to bound runtime and prevent indefinite hangs.
 ///
@@ -104,6 +111,9 @@ pub struct SandboxedTerminalToolInput {
     /// Return only the last N lines of terminal output to the model after the command finishes. Do not pipe output to `tail`; use this parameter instead so the user can still see live output. Avoid requesting too many lines, or the response may waste tokens or exceed the context window.
     #[serde(default)]
     pub tail_lines: Option<usize>,
+    /// Set to `true` for a command that keeps running while you go on, such as a development server. You get its first output and a number, with which the `background_command` tool reads more output or stops it. Do not use `&`, `nohup` or similar instead.
+    #[serde(default)]
+    pub background: Option<bool>,
     /// Hosts the command needs outbound network access to.
     ///
     /// Sandboxed commands cannot reach the network by default. List the hosts
@@ -207,6 +217,7 @@ struct TerminalToolRequest {
     cd: String,
     timeout_ms: Option<u64>,
     selection: TerminalOutputSelection,
+    background: bool,
     sandbox: Option<TerminalSandboxInput>,
 }
 
@@ -220,6 +231,7 @@ impl From<TerminalToolInput> for TerminalToolRequest {
                 head_lines: input.head_lines,
                 tail_lines: input.tail_lines,
             },
+            background: input.background == Some(true),
             sandbox: None,
         }
     }
@@ -235,6 +247,7 @@ impl From<SandboxedTerminalToolInput> for TerminalToolRequest {
                 head_lines: input.head_lines,
                 tail_lines: input.tail_lines,
             },
+            background: input.background == Some(true),
             sandbox: Some(TerminalSandboxInput {
                 allow_hosts: input.allow_hosts,
                 allow_all_hosts: input.allow_all_hosts,
@@ -250,6 +263,7 @@ impl From<SandboxedTerminalToolInput> for TerminalToolRequest {
 pub struct TerminalTool {
     project: Entity<Project>,
     environment: Rc<dyn ThreadEnvironment>,
+    background: Option<BackgroundCommands>,
 }
 
 impl TerminalTool {
@@ -257,13 +271,20 @@ impl TerminalTool {
         Self {
             project,
             environment,
+            background: None,
         }
+    }
+
+    pub fn with_background(mut self, commands: Option<BackgroundCommands>) -> Self {
+        self.background = commands;
+        self
     }
 }
 
 pub struct SandboxedTerminalTool {
     project: Entity<Project>,
     environment: Rc<dyn ThreadEnvironment>,
+    background: Option<BackgroundCommands>,
 }
 
 impl SandboxedTerminalTool {
@@ -271,7 +292,13 @@ impl SandboxedTerminalTool {
         Self {
             project,
             environment,
+            background: None,
         }
+    }
+
+    pub fn with_background(mut self, commands: Option<BackgroundCommands>) -> Self {
+        self.background = commands;
+        self
     }
 }
 
@@ -308,6 +335,7 @@ impl AgentTool for TerminalTool {
             run_terminal_tool(
                 self.project.clone(),
                 self.environment.clone(),
+                self.background.clone(),
                 input.into(),
                 event_stream,
                 cx,
@@ -350,6 +378,7 @@ impl AgentTool for SandboxedTerminalTool {
             run_terminal_tool(
                 self.project.clone(),
                 self.environment.clone(),
+                self.background.clone(),
                 input.into(),
                 event_stream,
                 cx,
@@ -370,10 +399,18 @@ fn terminal_initial_title(input: Result<String, serde_json::Value>) -> SharedStr
 async fn run_terminal_tool(
     project: Entity<Project>,
     environment: Rc<dyn ThreadEnvironment>,
+    background: Option<BackgroundCommands>,
     input: TerminalToolRequest,
     event_stream: ToolCallEventStream,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
+    let background = match background {
+        Some(background) if input.background => Some(background),
+        None if input.background => {
+            return Err("Only the main agent can run a command in the background.".to_string());
+        }
+        _ => None,
+    };
     let selection = input.selection;
     let sandbox_input = input.sandbox.clone().unwrap_or_default();
 
@@ -721,7 +758,7 @@ async fn run_terminal_tool(
         None
     };
 
-    let output_byte_limit = if selection.is_enabled() {
+    let output_byte_limit = if selection.is_enabled() && background.is_none() {
         None
     } else {
         Some(output_limit)
@@ -767,6 +804,36 @@ async fn run_terminal_tool(
             None => update,
         }
     });
+
+    if let Some(background) = background {
+        let mut ended = terminal
+            .wait_for_exit(cx)
+            .map_err(|error| error.to_string())?
+            .fuse();
+        let mut started = cx.background_executor().timer(FIRST_OUTPUT).fuse();
+        let is_running = futures::select! {
+            _ = ended => false,
+            _ = started => true,
+            _ = event_stream.cancelled_by_user().fuse() => false,
+        };
+        if is_running {
+            let output = terminal
+                .current_output(cx)
+                .map_err(|error| error.to_string())?;
+            let id = background
+                .add(input.command.clone(), terminal, cx)
+                .map_err(|error| format!("{error:#}"))?;
+            let result = format!(
+                "The command runs in the background as number {id}. Its output so far:\n\n\
+                 ```\n{}\n```",
+                crate::tools::last_lines(&output.output, FIRST_OUTPUT_LINES),
+            );
+            return Ok(match sandbox_note {
+                Some(note) => format!("{note}\n\n{result}"),
+                None => result,
+            });
+        }
+    }
 
     let timeout = input.timeout_ms.map(Duration::from_millis);
 
@@ -874,7 +941,7 @@ fn join_write_paths(raw_paths: &[String], base: Option<&Path>) -> Vec<PathBuf> {
 
 /// Convert a (validated) network request into the access mode enforced by the
 /// terminal sandbox.
-fn network_request_to_sandbox_network_access(
+pub(crate) fn network_request_to_sandbox_network_access(
     network: &NetworkRequest,
 ) -> acp_thread::SandboxNetworkAccess {
     match network {
@@ -2322,6 +2389,7 @@ mod tests {
                     timeout_ms: None,
                     head_lines: Some(1),
                     tail_lines: Some(1),
+                    ..Default::default()
                 }),
                 event_stream,
                 cx,
@@ -2341,6 +2409,82 @@ mod tests {
         let result = task.await.expect("terminal command should succeed");
         assert_eq!(result, "```\none\n\nfive\n```");
         assert_eq!(environment.terminal_output_limits(), vec![None]);
+    }
+
+    #[gpui::test]
+    async fn test_a_command_goes_on_in_the_background(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({})).await;
+        let project = project::Project::test(fs, ["/root".as_ref()], cx).await;
+        let environment = std::rc::Rc::new(cx.update(|cx| {
+            crate::tests::FakeThreadEnvironment::default()
+                .with_terminal(crate::tests::FakeTerminalHandle::new_never_exits(cx))
+        }));
+        cx.update(|cx| {
+            let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
+            settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
+            settings.tool_permissions.tools.remove(TerminalTool::NAME);
+            agent_settings::AgentSettings::override_global(settings, cx);
+        });
+        let input = TerminalToolInput {
+            command: "npm run dev".to_string(),
+            cd: "root".to_string(),
+            background: Some(true),
+            ..Default::default()
+        };
+
+        let commands = BackgroundCommands::default();
+        #[allow(clippy::arc_with_non_send_sync)]
+        let tool = std::sync::Arc::new(
+            TerminalTool::new(project.clone(), environment.clone())
+                .with_background(Some(commands.clone())),
+        );
+        let (event_stream, _events) = crate::ToolCallEventStream::test();
+        let started = cx
+            .update(|cx| tool.run(crate::ToolInput::resolved(input.clone()), event_stream, cx))
+            .await
+            .expect("the command should go on");
+        assert!(started.contains("as number 1"), "{started}");
+        assert!(started.contains("partial output"), "{started}");
+
+        #[allow(clippy::arc_with_non_send_sync)]
+        let look = std::sync::Arc::new(crate::BackgroundCommandTool::new(commands));
+        let mut ask = |id: usize, action: crate::BackgroundAction| {
+            let (event_stream, _events) = crate::ToolCallEventStream::test();
+            cx.update(|cx| {
+                look.clone().run(
+                    crate::ToolInput::resolved(crate::BackgroundCommandToolInput {
+                        id,
+                        action,
+                        tail_lines: None,
+                    }),
+                    event_stream,
+                    cx,
+                )
+            })
+        };
+        let read = ask(1, crate::BackgroundAction::Read).await.unwrap();
+        assert_eq!(
+            read,
+            "`npm run dev` still runs.\n\n```\npartial output\n```"
+        );
+        for unknown in [0, 2] {
+            assert!(ask(unknown, crate::BackgroundAction::Read).await.is_err());
+        }
+        let stopped = ask(1, crate::BackgroundAction::Stop).await.unwrap();
+        assert!(stopped.contains("is stopped"), "{stopped}");
+
+        // A subagent ends before anyone could look at the command.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let tool = std::sync::Arc::new(TerminalTool::new(project, environment.clone()));
+        let (event_stream, _events) = crate::ToolCallEventStream::test();
+        let refused = cx
+            .update(|cx| tool.run(crate::ToolInput::resolved(input), event_stream, cx))
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(environment.terminal_creation_count(), 1);
     }
 
     #[gpui::test]
