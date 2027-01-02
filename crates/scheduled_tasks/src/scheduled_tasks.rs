@@ -407,6 +407,7 @@ impl ScheduledTasks {
 
     fn take_over(&mut self, shared: Shared, cx: &mut Context<Self>) {
         let is_changed = self.store.merge(shared.store);
+        self.stop_runs_of_deleted_tasks(cx);
         let are_files_changed = self.files_there != shared.files_not_in_git;
         self.files_there = shared.files_not_in_git;
         self.is_up_to_date = true;
@@ -415,6 +416,37 @@ impl ScheduledTasks {
         }
         if is_changed {
             self.look_at_files(cx);
+        }
+    }
+
+    /// Without a connection, the other PC could not ask to stop them.
+    fn stop_runs_of_deleted_tasks(&mut self, cx: &mut Context<Self>) {
+        let this_pc = self.this_pc(cx);
+        for run in self.store.runs.values() {
+            let is_deleted = self
+                .store
+                .tasks
+                .get(&run.task_id)
+                .is_none_or(|task| task.is_deleted);
+            if run.pc != this_pc || !run.state.is_active() || !is_deleted {
+                continue;
+            }
+            if let Some(index) = self
+                .active
+                .iter()
+                .position(|active| active.run_id == run.id)
+                && let Some(chat) = self.active.remove(index).chat
+            {
+                chat.update(cx, |chat, cx| chat.stop(cx))
+                    .detach_and_log_err(cx);
+            }
+            if let Some(work) = run.work
+                && let Some(orchestrator) = Orchestrator::global(cx)
+            {
+                orchestrator
+                    .update(cx, |orchestrator, cx| orchestrator.stop_task(work, cx))
+                    .detach_and_log_err(cx);
+            }
         }
     }
 
@@ -505,8 +537,12 @@ impl ScheduledTasks {
             .into_iter()
             .filter_map(|task| {
                 let due = due(task, &self.store.runs, now, &Local)?;
+                // One that only waits for its model did not run either.
+                let is_going_to_run = self.wanted.iter().any(|wanted| {
+                    wanted.task_id == task.id && (wanted.due.is_none() || wanted.model.is_some())
+                });
                 if now - due.at < BEFORE_MISSED
-                    || self.is_wanted(&task.id)
+                    || is_going_to_run
                     || self.waits_for_person(&task.id)
                 {
                     return None;
@@ -564,12 +600,21 @@ impl ScheduledTasks {
         model: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_wanted(task_id) {
-            self.wanted.push(Wanted {
+        match self
+            .wanted
+            .iter_mut()
+            .find(|wanted| wanted.task_id == task_id)
+        {
+            Some(waiting) => {
+                if model.is_some() {
+                    waiting.model = model;
+                }
+            }
+            None => self.wanted.push(Wanted {
                 task_id: task_id.to_string(),
                 due,
                 model,
-            });
+            }),
         }
         self.start_next(cx);
         cx.notify();
@@ -634,15 +679,23 @@ impl ScheduledTasks {
         })
     }
 
+    /// The Coordinator can move its tasks to the other PC.
+    fn works_here(&self, run: &Run, cx: &App) -> bool {
+        let Some(work) = run.work else {
+            return true;
+        };
+        Orchestrator::global(cx)
+            .and_then(|orchestrator| orchestrator.read(cx).task(work, cx))
+            .is_some_and(|task| task.pc == self.this_pc(cx))
+    }
+
     /// One at a time, so that a small PC does not get everything at once after it
     /// was off.
     fn start_next(&mut self, cx: &mut Context<Self>) {
         let this_pc = self.this_pc(cx);
-        let is_busy = self
-            .store
-            .runs
-            .values()
-            .any(|run| run.pc == this_pc && run.state == RunState::Working);
+        let is_busy = self.store.runs.values().any(|run| {
+            run.pc == this_pc && run.state == RunState::Working && self.works_here(run, cx)
+        });
         if is_busy {
             return;
         }

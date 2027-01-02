@@ -46,5 +46,7 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+gpui_tokio.workspace = true
 tempfile.workspace = true

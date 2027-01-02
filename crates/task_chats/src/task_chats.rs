@@ -20,18 +20,19 @@ use agent_client_protocol::v2::schema as acp;
 use agent_servers::{CLAUDE_AGENT_ID, limit_sessions};
 use agent_settings::{AgentProfileId, AgentSettings, May};
 use agent_ui::{
-    Agent, AgentThreadSource, ConversationView, CreateThreadOptions,
+    Agent, AgentPanel, AgentThreadSource, ConversationView, CreateThreadOptions, ThreadId,
     thread_metadata_store::ThreadMetadataStore,
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global,
+    Subscription, Task,
 };
 use language_model::{LanguageModel, LanguageModelRegistry, SelectedModel};
 use project::{AgentId, Project, trusted_worktrees::TrustedWorktrees};
 use settings::Settings as _;
 use ui::{ActiveTheme as _, Color, SharedString};
-use util::path_list::PathList;
+use util::{ResultExt as _, path_list::PathList};
 
 pub use open::{opened, panel_for};
 
@@ -194,10 +195,16 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     }
 
     let (panel, window) = panel_for(new.folders, cx).await?;
+    let mut starting = Starting {
+        limits: None,
+        chat: None,
+        cx: cx.clone(),
+    };
     // Another chat that opens in this folder in the meantime gets the limits too.
-    let limits_before = limits.as_ref().map(|limits| {
-        cx.update(|cx| limit_agent(&new.agent, &limits.folder, Some(limits.may), cx))
-    });
+    if let Some(limits) = &limits {
+        let before = cx.update(|cx| limit_agent(&new.agent, &limits.folder, Some(limits.may), cx));
+        starting.limits = Some((limits.folder.clone(), before));
+    }
     let (thread_id, view) = window.update(cx, |_, window, cx| {
         panel.update(cx, |panel, cx| {
             let thread_id = panel.create_thread_with_options(
@@ -213,12 +220,13 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
             (thread_id, view)
         })
     })?;
+    starting.chat = Some((panel.clone(), window, thread_id));
     let view = view.context("the chat did not open")?;
 
     let started = async {
         let thread = opened(&view, cx).await;
-        if let (Some(limits), Some(before)) = (&limits, limits_before) {
-            cx.update(|cx| limit_sessions(&limits.folder, before, cx));
+        if let Some((folder, before)) = starting.limits.take() {
+            cx.update(|cx| limit_sessions(&folder, before, cx));
         }
         let thread = thread?;
         if let Some(limits) = &mut limits {
@@ -269,12 +277,8 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
     let thread = match started {
         Ok(thread) => thread,
         Err(error) => {
-            // An empty chat that nobody asked for should not stay in the list.
-            window.update(cx, |_, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.remove_thread_without_activating_draft(thread_id, window, cx);
-                })
-            })?;
+            starting.chat = None;
+            remove_empty_chat(&panel, window, thread_id, cx)?;
             return Err(error);
         }
     };
@@ -293,7 +297,51 @@ pub async fn start(new: NewTaskChat, cx: &mut AsyncApp) -> Result<Entity<TaskCha
         chat.limits = limits;
         chat.send(new.prompt, cx);
     });
+    starting.chat = None;
     Ok(chat)
+}
+
+/// Cleans up when nobody waits for the chat anymore, such as when the person
+/// presses Stop before the agent has started.
+struct Starting {
+    /// The folder, and its limits from before.
+    limits: Option<(PathBuf, Option<acp::Meta>)>,
+    chat: Option<(Entity<AgentPanel>, AnyWindowHandle, ThreadId)>,
+    cx: AsyncApp,
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let (limits, chat) = (self.limits.take(), self.chat.take());
+        if limits.is_none() && chat.is_none() {
+            return;
+        }
+        // Zed can be in the middle of an update here.
+        self.cx
+            .spawn(async move |cx| {
+                if let Some((folder, before)) = limits {
+                    cx.update(|cx| limit_sessions(&folder, before, cx));
+                }
+                if let Some((panel, window, thread_id)) = chat {
+                    remove_empty_chat(&panel, window, thread_id, cx).log_err();
+                }
+            })
+            .detach();
+    }
+}
+
+/// An empty chat that nobody asked for should not stay in the list.
+fn remove_empty_chat(
+    panel: &Entity<AgentPanel>,
+    window: AnyWindowHandle,
+    thread_id: ThreadId,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    window.update(cx, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.remove_thread_without_activating_draft(thread_id, window, cx);
+        })
+    })
 }
 
 /// Zed follows links when it opens a folder, so the project can have another path.

@@ -12,7 +12,8 @@ use language_model::{
     LanguageModelProviderId, LanguageModelProviderName, LanguageModelProviderState,
     LanguageModelRequest, LanguageModelToolChoice, LanguageModelToolChoiceSupport,
     LanguageModelToolResultContent, MessageContent, ModelRateLimiters, PromptCompactionStrategy,
-    ProviderSettingsView, RateLimiter, Role, SubPageProviderSettings, env_var, unavailable_error,
+    ProviderErrorCategory, ProviderSettingsView, RateLimiter, Role, SubPageProviderSettings,
+    env_var, parse_prompt_too_long, unavailable_error,
 };
 use llama_cpp::{
     LLAMA_CPP_API_URL, ModelEntry, Props, get_models, get_props, stream_chat_completion,
@@ -890,9 +891,26 @@ impl LanguageModelClient for LlamaCppLanguageModelProvider {
         let completions = self.stream_llama_cpp_request(request, &request_limiter, cx);
         async move {
             let mapper = ChatCompletionEventMapper::new();
-            Ok(mapper.map_stream(completions.await?).boxed())
+            let events = completions.await.map_err(completion_error)?;
+            Ok(mapper.map_stream(events).boxed())
         }
         .boxed()
+    }
+}
+
+fn completion_error(error: anyhow::Error) -> LanguageModelCompletionError {
+    match error.downcast::<llama_cpp::ContextOverflowError>() {
+        Ok(error) => LanguageModelCompletionError::from_provider_response(
+            PROVIDER_NAME,
+            Some(error.status),
+            None,
+            error.message.clone(),
+            None,
+            ProviderErrorCategory::PromptTooLarge {
+                tokens: parse_prompt_too_long(&error.message),
+            },
+        ),
+        Err(error) => error.into(),
     }
 }
 
@@ -2460,6 +2478,32 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(request_count.load(Ordering::SeqCst), 1);
         assert!(cx.update(|cx| provider.provided_models(cx)).is_empty());
+    }
+
+    #[test]
+    fn context_overflow_is_reported_as_prompt_too_large() {
+        let error = completion_error(
+            llama_cpp::ContextOverflowError {
+                status: http_client::StatusCode::BAD_REQUEST,
+                message: "request (1163687 tokens) exceeds the available context size \
+                    (1048576 tokens), try increasing it"
+                    .into(),
+            }
+            .into(),
+        );
+        assert!(matches!(
+            error,
+            LanguageModelCompletionError::ProviderRejection {
+                category: ProviderErrorCategory::PromptTooLarge {
+                    tokens: Some(1_163_687)
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            completion_error(anyhow::anyhow!("connection refused")),
+            LanguageModelCompletionError::Other(_)
+        ));
     }
 
     #[gpui::test]

@@ -27,6 +27,10 @@ enum ContentType {
 /// re-authorized against the shared network grants before being followed.
 const MAX_REDIRECTS: usize = 20;
 
+/// The most text one fetch may add to the conversation. Without a limit, a
+/// single large JSON file can fill the model's whole context window.
+const MAX_CONTENT_BYTES: usize = 200_000;
+
 /// The outcome of a single (non-redirect-following) HTTP request.
 enum FetchStep {
     /// The server responded with a redirect to this absolute URL. Its host must
@@ -162,7 +166,10 @@ impl FetchTool {
             }
         };
 
-        Ok(FetchStep::Complete(text))
+        Ok(FetchStep::Complete(crate::truncate_text_with_notice(
+            &text,
+            MAX_CONTENT_BYTES,
+        )))
     }
 }
 

@@ -13536,7 +13536,7 @@ impl ThreadView {
 
     fn render_prompt_too_large_error(&self, cx: &mut Context<Self>) -> Callout {
         const MESSAGE: &str = "This conversation is too long for the model's context window. \
-            Start a new thread or remove some attached files to continue.";
+            Send /compact to shorten it, start a new thread, or remove some attached files.";
 
         Callout::new()
             .severity(Severity::Error)

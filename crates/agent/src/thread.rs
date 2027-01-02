@@ -41,10 +41,11 @@ use gpui::{
 use heck::ToSnakeCase as _;
 use language_model::{
     CompletionIntent, LanguageModel, LanguageModelCompletionError, LanguageModelCompletionEvent,
-    LanguageModelId, LanguageModelImage, LanguageModelProviderId, LanguageModelRegistry,
-    LanguageModelRequest, LanguageModelRequestMessage, LanguageModelRequestTool,
-    LanguageModelToolChoice, LanguageModelToolResult, LanguageModelToolResultContent,
-    LanguageModelToolUse, LanguageModelToolUseId, MessageContent, PromptCompactionStrategy,
+    LanguageModelCompletionStream, LanguageModelId, LanguageModelImage, LanguageModelProvider,
+    LanguageModelProviderId, LanguageModelRegistry, LanguageModelRequest,
+    LanguageModelRequestMessage, LanguageModelRequestTool, LanguageModelToolChoice,
+    LanguageModelToolResult, LanguageModelToolResultContent, LanguageModelToolUse,
+    LanguageModelToolUseId, LanguageModelToolUseInput, MessageContent, PromptCompactionStrategy,
     ProviderErrorCategory, Role, SelectedModel, Speed, StopReason, TokenUsage,
     ZED_CLOUD_PROVIDER_ID,
 };
@@ -127,6 +128,15 @@ pub const MIN_COMPACTION_CONTEXT_WINDOW: u64 = 80_000;
 
 // Using the heuristic that 1 token is about 4 bytes, keep the last 80K bytes of user-message content (~20k tokens).
 const COMPACTION_RETAINED_USER_MESSAGES_BYTE_BUDGET: usize = 80_000;
+
+/// Rough size of a token, for text the provider hasn't counted yet.
+const ESTIMATED_BYTES_PER_TOKEN: u64 = 4;
+
+/// A tool result may always be this large, however small the context window is.
+const MIN_TOOL_RESULT_BYTE_LIMIT: u64 = 20_000;
+
+/// How often a summary request is shortened after the provider says it's too large.
+const MAX_SUMMARY_SHRINK_ATTEMPTS: usize = 4;
 
 /// Returned when a turn is attempted but no language model has been selected.
 #[derive(Debug)]
@@ -1361,6 +1371,8 @@ pub struct Thread {
     /// Usage reported since the last summary. `request_token_usage` can't tell
     /// this apart from pre-summary usage within a turn.
     context_usage: Option<TokenUsage>,
+    /// Tool result text added since `context_usage` was reported.
+    uncounted_tool_result_bytes: u64,
     cumulative_token_usage: TokenUsage,
     /// The per-field maximum usage snapshot already added to
     /// `cumulative_token_usage` for the in-flight completion request. Reset at
@@ -1509,6 +1521,7 @@ impl Thread {
             role: None,
             request_token_usage: HashMap::default(),
             context_usage: None,
+            uncounted_tool_result_bytes: 0,
             cumulative_token_usage: TokenUsage::default(),
             current_request_token_usage: TokenUsage::default(),
             pending_compaction_telemetry: None,
@@ -1890,6 +1903,7 @@ impl Thread {
             role: None,
             request_token_usage: db_thread.request_token_usage.clone(),
             context_usage,
+            uncounted_tool_result_bytes: 0,
             cumulative_token_usage: db_thread.cumulative_token_usage,
             current_request_token_usage: TokenUsage::default(),
             pending_compaction_telemetry: None,
@@ -2668,6 +2682,7 @@ impl Thread {
 
     fn record_request_usage(&mut self, usage: language_model::TokenUsage, cx: &mut Context<Self>) {
         self.context_usage = Some(usage);
+        self.uncounted_tool_result_bytes = 0;
         let Some(last_user_message) = self.last_user_message() else {
             return;
         };
@@ -2711,6 +2726,7 @@ impl Thread {
             }
         }
         self.context_usage = context_usage_from_history(&self.messages, &self.request_token_usage);
+        self.uncounted_tool_result_bytes = 0;
     }
 
     pub fn latest_request_token_usage(&self) -> Option<language_model::TokenUsage> {
@@ -3490,6 +3506,27 @@ impl Thread {
             }
 
             if let Some(error) = error {
+                // `context_usage` is unset until a request succeeds after a
+                // summary, so a request that still doesn't fit isn't retried.
+                let compact_and_retry = this.update(cx, |this, cx| {
+                    let LanguageModelCompletionError::ProviderRejection {
+                        category: ProviderErrorCategory::PromptTooLarge { tokens },
+                        ..
+                    } = &error
+                    else {
+                        return false;
+                    };
+                    if this.context_usage.is_none() {
+                        return false;
+                    }
+                    this.mark_token_limit_exceeded(*tokens, cx);
+                    this.compaction_message_target_ix(cx).is_some()
+                })?;
+                if compact_and_retry {
+                    log::info!("Request exceeded the context window; compacting and retrying");
+                    continue;
+                }
+
                 attempt += 1;
                 match Self::retry_completion_error(
                     this,
@@ -3625,7 +3662,7 @@ impl Thread {
                     }
                     return Ok(ControlFlow::Continue(()));
                 }
-                result = provider.stream_completion(&model, request, cx).fuse() => result,
+                result = stream_summary_request(provider, &model, request, cx).fuse() => result,
             };
             let mut stream = stream?;
 
@@ -3707,6 +3744,7 @@ impl Thread {
                     }
                 }
                 this.context_usage = None;
+                this.uncounted_tool_result_bytes = 0;
                 cx.notify();
             })?;
 
@@ -3730,9 +3768,13 @@ impl Thread {
         user_message_id: Option<&ClientUserMessageId>,
         cx: &mut AsyncApp,
         owning_message_ix: usize,
-        tool_result: LanguageModelToolResult,
+        mut tool_result: LanguageModelToolResult,
     ) -> Result<(), anyhow::Error> {
         log::debug!("Tool finished {:?}", tool_result);
+
+        if let Some(capacity) = this.read_with(cx, |this, _| this.input_token_capacity())? {
+            limit_tool_result(&mut tool_result, capacity);
+        }
 
         event_stream.update_tool_call_fields(
             &scoped_tool_call_id(owning_message_ix, &tool_result.tool_use_id),
@@ -3752,6 +3794,9 @@ impl Thread {
         this.update(cx, |this, cx| {
             // A cancelled turn can finish its tools after a successor has started.
             if &this.prompt_id == prompt_id {
+                this.uncounted_tool_result_bytes = this
+                    .uncounted_tool_result_bytes
+                    .saturating_add(tool_result_text_len(&tool_result));
                 this.pending_message()
                     .tool_results
                     .insert(tool_result.tool_use_id.clone(), tool_result);
@@ -4367,8 +4412,7 @@ impl Thread {
                 let provider = cx
                     .update(|cx| LanguageModelRegistry::read_global(cx).provider_for_model(&model))
                     .log_err()?;
-                let mut messages = provider
-                    .stream_completion(&model, request, cx)
+                let mut messages = stream_summary_request(provider, &model, request, cx)
                     .await
                     .log_err()?;
                 while let Some(event) = messages.next().await {
@@ -4923,7 +4967,9 @@ impl Thread {
         let auto_compact = AgentSettings::get_global(cx).auto_compact;
         let max_input_tokens = self.input_token_capacity()?;
         let usage = self.context_usage?;
-        let active_tokens = total_input_tokens(usage).saturating_add(usage.output_tokens);
+        let active_tokens = total_input_tokens(usage)
+            .saturating_add(usage.output_tokens)
+            .saturating_add(self.uncounted_tool_result_bytes / ESTIMATED_BYTES_PER_TOKEN);
         let compaction_threshold =
             auto_compact_threshold_token_count(auto_compact.threshold, max_input_tokens);
         if active_tokens < compaction_threshold {
@@ -5281,6 +5327,275 @@ impl CompactionTelemetry {
             retries = self.retries,
         );
     }
+}
+
+fn tool_result_text_len(tool_result: &LanguageModelToolResult) -> u64 {
+    tool_result
+        .content
+        .iter()
+        .map(|content| match content {
+            LanguageModelToolResultContent::Text(text) => text.len() as u64,
+            LanguageModelToolResultContent::Image(_) => 0,
+        })
+        .sum()
+}
+
+/// Keeps one tool result to about a quarter of the context window.
+fn limit_tool_result(tool_result: &mut LanguageModelToolResult, context_capacity: u64) {
+    let limit =
+        (context_capacity / 4 * ESTIMATED_BYTES_PER_TOKEN).max(MIN_TOOL_RESULT_BYTE_LIMIT) as usize;
+    let lengths = tool_result
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            LanguageModelToolResultContent::Text(text) => Some(text.len()),
+            LanguageModelToolResultContent::Image(_) => None,
+        })
+        .collect();
+    let limit = text_limit_for_budget(lengths, limit);
+    for content in &mut tool_result.content {
+        if let LanguageModelToolResultContent::Text(text) = content
+            && text.len() > limit
+        {
+            *text = truncate_text_with_notice(text, limit).into();
+        }
+    }
+}
+
+/// Cuts the middle out of `text` so about `max_bytes` remain, and says so.
+pub(crate) fn truncate_text_with_notice(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let tail_len = max_bytes / 4;
+    let start = text.floor_char_boundary(max_bytes - tail_len);
+    let end = text.ceil_char_boundary(text.len() - tail_len);
+    format!(
+        "{}\n\n[... {} of {} bytes left out because the text is too long ...]\n\n{}",
+        &text[..start],
+        end - start,
+        text.len(),
+        &text[end..]
+    )
+}
+
+/// The largest length to cut texts to so that together they fit in `budget`,
+/// leaving texts that are already shorter alone.
+fn text_limit_for_budget(mut lengths: Vec<usize>, budget: usize) -> usize {
+    lengths.sort_unstable();
+    let mut remaining_budget = budget;
+    let mut remaining_texts = lengths.len();
+    for length in lengths {
+        let share = remaining_budget / remaining_texts;
+        if length > share {
+            return share;
+        }
+        remaining_budget -= length;
+        remaining_texts -= 1;
+    }
+    usize::MAX
+}
+
+/// Requests a summary of a conversation. When the conversation doesn't fit in
+/// the model's context window, its longest texts are shortened until it does.
+async fn stream_summary_request(
+    provider: Arc<dyn LanguageModelProvider>,
+    model: &LanguageModel,
+    mut request: LanguageModelRequest,
+    cx: &AsyncApp,
+) -> Result<LanguageModelCompletionStream, LanguageModelCompletionError> {
+    let capacity = compaction_input_capacity(
+        model.max_input_tokens(),
+        model.max_total_tokens(),
+        model.max_output_tokens(),
+    );
+    let mut attempt = 0;
+    loop {
+        let result = match provider.stream_completion(model, request.clone(), cx).await {
+            Ok(mut stream) => {
+                // Some providers only report the error once the stream is read.
+                let mut first_events = Vec::new();
+                loop {
+                    match stream.next().await {
+                        Some(Err(error)) if is_prompt_too_large(&error) => break Err(error),
+                        Some(
+                            event @ Ok(
+                                LanguageModelCompletionEvent::Started
+                                | LanguageModelCompletionEvent::Queued { .. },
+                            ),
+                        ) => first_events.push(event),
+                        event => {
+                            first_events.extend(event);
+                            break Ok(stream::iter(first_events).chain(stream).boxed());
+                        }
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let error = match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        let LanguageModelCompletionError::ProviderRejection {
+            category: ProviderErrorCategory::PromptTooLarge { tokens },
+            ..
+        } = &error
+        else {
+            return Err(error);
+        };
+        if attempt == MAX_SUMMARY_SHRINK_ATTEMPTS {
+            return Err(error);
+        }
+        attempt += 1;
+
+        // Aim for half the window: that leaves room for the summary, and a
+        // local model needs minutes to read a full one.
+        let excess = match tokens {
+            Some(tokens) if capacity > 0 => (*tokens as f64 / capacity as f64).max(1.0),
+            _ => 1.0,
+        };
+        log::info!("Summary request exceeded the context window; shortening it and retrying");
+        shrink_summary_request(&mut request, 0.5 / excess);
+        if model.supports_disabling_thinking() {
+            request.thinking_allowed = false;
+            request.thinking_effort = None;
+        }
+    }
+}
+
+fn is_prompt_too_large(error: &LanguageModelCompletionError) -> bool {
+    matches!(
+        error,
+        LanguageModelCompletionError::ProviderRejection {
+            category: ProviderErrorCategory::PromptTooLarge { .. },
+            ..
+        }
+    )
+}
+
+/// Shortens the conversation in a summary request to `ratio` of its text, longest
+/// texts first. Keeps the system prompt and the final summary instructions.
+fn shrink_summary_request(request: &mut LanguageModelRequest, ratio: f64) {
+    const IMAGE_PLACEHOLDER: &str = "[image left out]";
+
+    let Some((_instructions, messages)) = request.messages.split_last_mut() else {
+        return;
+    };
+    for message in messages.iter_mut() {
+        message.reasoning_details = None;
+        message.content.retain(|content| {
+            !matches!(
+                content,
+                MessageContent::Thinking { .. } | MessageContent::RedactedThinking(_)
+            )
+        });
+        for content in &mut message.content {
+            match content {
+                MessageContent::Image(_) => {
+                    *content = MessageContent::Text(IMAGE_PLACEHOLDER.into());
+                }
+                MessageContent::ToolResult(result) => {
+                    for part in &mut result.content {
+                        if matches!(part, LanguageModelToolResultContent::Image(_)) {
+                            *part = LanguageModelToolResultContent::Text(IMAGE_PLACEHOLDER.into());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut lengths = Vec::new();
+    rewrite_conversation_texts(messages, &mut |text| {
+        lengths.push(text.len());
+        None
+    });
+    let budget = (lengths.iter().sum::<usize>() as f64 * ratio) as usize;
+    let limit = text_limit_for_budget(lengths, budget);
+    rewrite_conversation_texts(messages, &mut |text| {
+        (text.len() > limit).then(|| truncate_text_with_notice(text, limit))
+    });
+    request
+        .messages
+        .retain(|message| !message.content.is_empty());
+}
+
+/// Replaces each text in `messages`, outside the system prompt, for which
+/// `rewrite` returns a new one.
+fn rewrite_conversation_texts(
+    messages: &mut [LanguageModelRequestMessage],
+    rewrite: &mut dyn FnMut(&str) -> Option<String>,
+) {
+    for message in messages {
+        if message.role == Role::System {
+            continue;
+        }
+        for content in &mut message.content {
+            match content {
+                MessageContent::Text(text) => {
+                    if let Some(new_text) = rewrite(text) {
+                        *text = new_text;
+                    }
+                }
+                MessageContent::ToolResult(result) => {
+                    for part in &mut result.content {
+                        if let LanguageModelToolResultContent::Text(text) = part
+                            && let Some(new_text) = rewrite(text)
+                        {
+                            *text = new_text.into();
+                        }
+                    }
+                }
+                MessageContent::ToolUse(tool_use) => match &mut tool_use.input {
+                    LanguageModelToolUseInput::Json(input) => {
+                        if rewrite_json_strings(input, rewrite) {
+                            tool_use.raw_input = input.to_string();
+                        }
+                    }
+                    LanguageModelToolUseInput::Text(input) => {
+                        if let Some(new_input) = rewrite(input) {
+                            tool_use.raw_input = new_input.clone();
+                            *input = new_input;
+                        }
+                    }
+                },
+                MessageContent::Thinking { .. }
+                | MessageContent::RedactedThinking(_)
+                | MessageContent::Image(_)
+                | MessageContent::Compaction(_)
+                | MessageContent::ReasoningEffort { .. } => {}
+            }
+        }
+    }
+}
+
+fn rewrite_json_strings(
+    value: &mut serde_json::Value,
+    rewrite: &mut dyn FnMut(&str) -> Option<String>,
+) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(new_text) = rewrite(text) {
+                *text = new_text;
+                changed = true;
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                changed |= rewrite_json_strings(value, rewrite);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for value in fields.values_mut() {
+                changed |= rewrite_json_strings(value, rewrite);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
+    changed
 }
 
 fn user_message_byte_len(message: &LanguageModelRequestMessage) -> usize {
@@ -6276,11 +6591,8 @@ impl ToolCallEventStream {
         }
         let own_copy = self.own_copy();
         let is_own_file = |path: &Path| {
-            // Settings of these can run commands.
             let is_of_settings = path.components().any(|part| {
-                [".git", ".zed", ".claude"]
-                    .iter()
-                    .any(|folder| part.as_os_str().eq_ignore_ascii_case(folder))
+                agent_settings::is_settings_folder(&part.as_os_str().to_string_lossy())
             });
             let folder = project
                 .find_project_path(path, cx)
@@ -9388,6 +9700,237 @@ mod tests {
             last_pending_intent(&fake),
             Some(CompletionIntent::ThreadContextSummarization)
         );
+    }
+
+    fn overflow_error(tokens: u64) -> LanguageModelCompletionError {
+        LanguageModelCompletionError::from_http_status(
+            LanguageModelProviderName::new("test"),
+            http_client::StatusCode::BAD_REQUEST,
+            format!(
+                "request ({tokens} tokens) exceeds the available context size \
+                (1000000 tokens), try increasing it"
+            ),
+            None,
+        )
+    }
+
+    fn request_text_len(request: &LanguageModelRequest) -> usize {
+        let mut messages = request.messages.clone();
+        let mut length = 0;
+        rewrite_conversation_texts(&mut messages, &mut |text| {
+            length += text.len();
+            None
+        });
+        length
+    }
+
+    /// A conversation that overflowed because of one huge tool result.
+    fn push_overflowing_history(thread: &mut Thread) {
+        thread
+            .messages
+            .push(user_text_message(ClientUserMessageId::new(), "old user"));
+        let tool_use_id = LanguageModelToolUseId::from("fetch-1");
+        thread.messages.push(Arc::new(Message::Agent(AgentMessage {
+            content: vec![
+                AgentMessageContent::Text("fetching".into()),
+                AgentMessageContent::ToolUse(LanguageModelToolUse {
+                    id: tool_use_id.clone(),
+                    name: "fetch".into(),
+                    raw_input: r#"{"url":"https://example.com"}"#.into(),
+                    input: LanguageModelToolUseInput::Json(json!({"url": "https://example.com"})),
+                    is_input_complete: true,
+                    thought_signature: None,
+                }),
+            ],
+            tool_results: [(
+                tool_use_id.clone(),
+                LanguageModelToolResult {
+                    tool_use_id,
+                    tool_name: "fetch".into(),
+                    is_error: false,
+                    content: vec!["é".repeat(1_500_000).into()],
+                    output: None,
+                    loaded_tools: Vec::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        })));
+    }
+
+    #[gpui::test]
+    async fn test_manual_compact_recovers_overflowing_thread(cx: &mut TestAppContext) {
+        let (thread, _event_stream, fake) = setup_thread_for_test(cx).await;
+        let model = fake.model("fake");
+        let _events = thread
+            .update(cx, |thread, cx| {
+                thread.set_model(model.clone(), cx);
+                push_overflowing_history(thread);
+                thread.compact(ClientUserMessageId::new(), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let request = fake.pending_completions().pop().unwrap();
+        let full_length = request_text_len(&request);
+        assert!(full_length > 3_000_000);
+        fake.send_last_error(&model, overflow_error(1_163_838));
+        fake.end_last(&model);
+        cx.run_until_parked();
+
+        let request = fake.pending_completions().pop().unwrap();
+        let shortened_length = request_text_len(&request);
+        assert!(shortened_length < full_length / 2, "{shortened_length}");
+        assert!(shortened_length > full_length / 3, "{shortened_length}");
+        let texts = request_texts_after_system(&request.messages);
+        assert!(texts.contains(&"old user".to_string()));
+        assert!(texts.contains(&"fetching".to_string()));
+        assert_eq!(texts.last().map(String::as_str), Some(COMPACTION_PROMPT));
+
+        finish_compaction(&fake, &model, "summary", cx);
+        thread.read_with(cx, |thread, _| {
+            assert!(matches!(
+                thread.messages.last().map(|message| &**message),
+                Some(Message::Compaction(CompactionInfo::Summary(summary)))
+                    if summary.as_ref() == "summary"
+            ));
+        });
+
+        let _events = thread
+            .update(cx, |thread, cx| {
+                thread.send(ClientUserMessageId::new(), vec!["go on"], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let request = fake.pending_completions().pop().unwrap();
+        assert!(request_text_len(&request) < 1_000);
+    }
+
+    #[gpui::test]
+    async fn test_manual_compact_gives_up_when_nothing_fits(cx: &mut TestAppContext) {
+        let (thread, _event_stream, fake) = setup_thread_for_test(cx).await;
+        let model = fake.model("fake");
+        let _events = thread
+            .update(cx, |thread, cx| {
+                thread.set_model(model.clone(), cx);
+                push_overflowing_history(thread);
+                thread.compact(ClientUserMessageId::new(), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        for _ in 0..=MAX_SUMMARY_SHRINK_ATTEMPTS {
+            assert_eq!(fake.pending_completions().len(), 1);
+            fake.send_last_error(&model, overflow_error(1_163_838));
+            fake.end_last(&model);
+            cx.run_until_parked();
+        }
+        assert_eq!(fake.pending_completions(), Vec::new());
+        thread.read_with(cx, |thread, _| assert_eq!(thread.messages.len(), 2));
+    }
+
+    #[gpui::test]
+    async fn test_overflow_compacts_and_retries_the_prompt(cx: &mut TestAppContext) {
+        let (thread, _event_stream, fake) = setup_thread_for_test(cx).await;
+        let model = fake.model("fake");
+        let old_message_id = ClientUserMessageId::new();
+        let _events = thread
+            .update(cx, |thread, cx| {
+                thread.set_model(model.clone(), cx);
+                thread
+                    .messages
+                    .push(user_text_message(old_message_id.clone(), "old user"));
+                thread.messages.push(agent_text_message("old assistant"));
+                insert_request_token_usage(
+                    thread,
+                    old_message_id,
+                    TokenUsage {
+                        input_tokens: 170_000,
+                        ..Default::default()
+                    },
+                );
+                thread.send(ClientUserMessageId::new(), vec!["new prompt"], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            last_pending_intent(&fake),
+            Some(CompletionIntent::UserPrompt)
+        );
+
+        fake.send_last_error(&model, overflow_error(1_163_687));
+        fake.end_last(&model);
+        cx.run_until_parked();
+        finish_compaction(&fake, &model, "summary", cx);
+
+        let request = fake.pending_completions().pop().unwrap();
+        assert_eq!(request.intent, Some(CompletionIntent::UserPrompt));
+        assert_eq!(
+            request_texts_after_system(&request.messages),
+            vec![
+                "old user".to_string(),
+                summary_request_text("summary"),
+                "new prompt".to_string(),
+            ]
+        );
+
+        // Compacting again can't help, so the error has to reach the person.
+        fake.send_last_error(&model, overflow_error(1_163_687));
+        fake.end_last(&model);
+        cx.run_until_parked();
+        assert_eq!(fake.pending_completions(), Vec::new());
+    }
+
+    #[gpui::test]
+    async fn test_large_tool_result_counts_toward_compaction(cx: &mut TestAppContext) {
+        let (thread, _event_stream, fake) = setup_thread_for_test(cx).await;
+        let model = fake.model("fake");
+        let user_message_id = ClientUserMessageId::new();
+        thread.update(cx, |thread, cx| {
+            thread.set_model(model, cx);
+            thread
+                .messages
+                .push(user_text_message(user_message_id.clone(), "prompt"));
+            thread.messages.push(agent_text_message("reply"));
+            insert_request_token_usage(
+                thread,
+                user_message_id,
+                TokenUsage {
+                    input_tokens: 800_000,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(thread.compaction_message_target_ix(cx), None);
+            thread.uncounted_tool_result_bytes = 400_000;
+            assert_eq!(thread.compaction_message_target_ix(cx), Some(2));
+        });
+    }
+
+    #[test]
+    fn test_limit_tool_result() {
+        let mut result = LanguageModelToolResult {
+            tool_use_id: LanguageModelToolUseId::from("tool"),
+            tool_name: "tool".into(),
+            is_error: false,
+            content: vec!["short".into(), "é".repeat(100_000).into()],
+            output: None,
+            loaded_tools: Vec::new(),
+        };
+        limit_tool_result(&mut result, 1_000_000);
+        assert_eq!(tool_result_text_len(&result), 200_005);
+
+        limit_tool_result(&mut result, 80_000);
+        let length = tool_result_text_len(&result);
+        assert!((79_000..81_000).contains(&length), "{length}");
+        assert!(matches!(
+            &result.content[0],
+            LanguageModelToolResultContent::Text(text) if text.as_ref() == "short"
+        ));
+        assert!(matches!(
+            &result.content[1],
+            LanguageModelToolResultContent::Text(text) if text.contains("bytes left out")
+        ));
     }
 
     #[gpui::test]

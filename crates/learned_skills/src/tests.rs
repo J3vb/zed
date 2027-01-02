@@ -478,6 +478,8 @@ fn test_skills_for_other_agents() {
     shelf.skills = vec![
         skill("everywhere", None),
         skill("notes", Some(project("bookshelf"))),
+        // Agents refuse a list of names with the same name twice.
+        skill("everywhere", Some(project("bookshelf"))),
         skill("prices", Some(project("webshop"))),
     ];
     let place = shelf.place_of(vec!["bookshelf".into()], project("bookshelf").folders);
@@ -543,4 +545,45 @@ async fn own_skills_are_found_without_the_zed_agent(cx: &mut gpui::TestAppContex
             .collect();
         assert_eq!(names, vec![("review-checklist", true)]);
     });
+}
+
+#[gpui::test]
+async fn own_skills_that_are_off_are_not_given_to_agents(cx: &mut gpui::TestAppContext) {
+    let files = fs::FakeFs::new(cx.executor());
+    let text = "---\nname: review\ndescription: What to check\n---\n1. Read it.\n";
+    files
+        .insert_tree(
+            agent_skills::global_skills_dir(),
+            json!({ "one": { "SKILL.md": text.replace("review", "one") }, "two": { "SKILL.md": text.replace("review", "two") } }),
+        )
+        .await;
+    let skills = cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.new(|cx| Skills::new(None, files, cx))
+    });
+    cx.run_until_parked();
+    let given = |cx: &mut gpui::TestAppContext| {
+        skills.read_with(cx, |skills, _| {
+            let shelf = skills.shelf().read();
+            let names: Vec<String> = shelf
+                .skills
+                .iter()
+                .map(|skill| skill.name.clone())
+                .collect();
+            names
+        })
+    };
+    assert_eq!(given(cx), ["one", "two"]);
+
+    let path = |name: &str| {
+        agent_skills::global_skills_dir()
+            .join(name)
+            .join(agent_skills::SKILL_FILE_NAME)
+    };
+    skills.update(cx, |skills, cx| skills.set_own_on(&path("one"), false, cx));
+    cx.run_until_parked();
+    assert_eq!(given(cx), ["two"]);
+    skills.update(cx, |skills, cx| skills.delete_own(&path("two"), cx));
+    cx.run_until_parked();
+    assert!(given(cx).is_empty());
 }
