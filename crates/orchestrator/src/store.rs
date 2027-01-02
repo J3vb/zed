@@ -112,6 +112,35 @@ impl Store {
         )
     }
 
+    /// Everything of `old` goes to `new`, or nothing when it fails.
+    pub fn rename_project(
+        &self,
+        old: &str,
+        new: &str,
+        tasks: &[Task],
+        coordinator: Option<&Chat>,
+        names: (&str, &str),
+    ) -> Result<()> {
+        self.database.with_savepoint("rename_project", || {
+            for task in tasks {
+                self.save(task)?;
+            }
+            self.database
+                .exec_bound("DELETE FROM coordinators WHERE project = ?")?(old)?;
+            if let Some(coordinator) = coordinator {
+                self.save_coordinator(new, coordinator)?;
+            }
+            self.database.exec_bound(
+                "INSERT OR IGNORE INTO projects (project, folder)
+                 SELECT ?, folder FROM projects WHERE project = ?",
+            )?((new, old))?;
+            self.database
+                .exec_bound("DELETE FROM projects WHERE project = ?")?(old)?;
+            let (note, names) = names;
+            self.save_note(note, names)
+        })
+    }
+
     pub fn projects(&self) -> Result<BTreeMap<String, String>> {
         Ok(self
             .database

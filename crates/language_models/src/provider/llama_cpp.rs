@@ -535,6 +535,7 @@ fn model_from_entry(entry: &ModelEntry, props: Option<&Props>) -> llama_cpp::Mod
     let max_tokens = props
         .and_then(Props::context_length)
         .or_else(|| entry.meta.as_ref().and_then(|meta| meta.n_ctx))
+        .or_else(|| entry.configured_context_length())
         .or_else(|| entry.meta.as_ref().and_then(|meta| meta.n_ctx_train))
         .unwrap_or(ASSUMED_UNLOADED_CONTEXT);
     // Trust `/props` when present. Without it, assume tools for an unloaded model
@@ -771,7 +772,10 @@ impl LlamaCppLanguageModelProvider {
         cx: &AsyncApp,
     ) -> BoxFuture<
         'static,
-        Result<futures::stream::BoxStream<'static, Result<llama_cpp::ResponseStreamEvent>>>,
+        Result<
+            futures::stream::BoxStream<'static, Result<llama_cpp::ResponseStreamEvent>>,
+            LanguageModelCompletionError,
+        >,
     > {
         let http_client = self.http_client.clone();
         let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, cx| {
@@ -790,7 +794,8 @@ impl LlamaCppLanguageModelProvider {
                 request,
                 &extra_headers,
             )
-            .await?;
+            .await
+            .map_err(completion_error)?;
             Ok(stream)
         });
 
@@ -895,7 +900,7 @@ impl LanguageModelClient for LlamaCppLanguageModelProvider {
         let completions = self.stream_llama_cpp_request(request, &request_limiter, cx);
         async move {
             let mapper = ChatCompletionEventMapper::new();
-            let events = completions.await.map_err(completion_error)?;
+            let events = completions.await?;
             Ok(mapper.map_stream(events).boxed())
         }
         .boxed()
@@ -1692,6 +1697,7 @@ mod tests {
         ModelEntry {
             id: id.to_string(),
             meta: Some(llama_cpp::ModelMeta { n_ctx, n_ctx_train }),
+            context_length: None,
             architecture: None,
             status: None,
             can_remove: false,
@@ -1756,10 +1762,47 @@ mod tests {
     }
 
     #[test]
+    fn unloaded_model_uses_the_context_size_it_will_start_with() {
+        let unloaded = |args: &[&str]| ModelEntry {
+            status: Some(llama_cpp::ModelStatus {
+                value: "unloaded".to_string(),
+                failed: false,
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+            }),
+            ..entry("m", None, None)
+        };
+        let context = |args: &[&str]| model_from_entry(&unloaded(args), None).max_tokens;
+
+        assert_eq!(
+            context(&["llama-server", "--ctx-size", "1048576", "--jinja"]),
+            1_048_576
+        );
+        assert_eq!(context(&["llama-server", "-c", "8192"]), 8192);
+        // Parallel chats split the size, so the server's own number wins.
+        let parallel = ["llama-server", "--ctx-size", "100000", "--parallel", "4"];
+        assert_eq!(context(&parallel), ASSUMED_UNLOADED_CONTEXT);
+        let listed = ModelEntry {
+            context_length: Some(25_088),
+            ..unloaded(&parallel)
+        };
+        assert_eq!(model_from_entry(&listed, None).max_tokens, 25_088);
+        // Zero means llama.cpp picks the size itself.
+        assert_eq!(
+            context(&["llama-server", "--ctx-size", "0"]),
+            ASSUMED_UNLOADED_CONTEXT
+        );
+        assert_eq!(
+            context(&["llama-server", "--ctx-size"]),
+            ASSUMED_UNLOADED_CONTEXT
+        );
+    }
+
+    #[test]
     fn router_entry_detects_vision_from_modalities() {
         let router_entry = ModelEntry {
             id: "vlm".to_string(),
             meta: None,
+            context_length: None,
             architecture: Some(llama_cpp::Architecture {
                 input_modalities: vec!["text".to_string(), "image".to_string()],
             }),
@@ -2508,6 +2551,52 @@ mod tests {
         assert!(matches!(
             completion_error(anyhow::anyhow!("connection refused")),
             LanguageModelCompletionError::Other(_)
+        ));
+    }
+
+    #[gpui::test]
+    async fn refused_completion_is_reported_as_prompt_too_large(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+
+        let http_client = FakeHttpClient::create(|request| async move {
+            let (status, body) = match request.uri().path() {
+                "/v1/models" => (200, r#"{"data":[{"id":"m","meta":{"n_ctx":4096}}]}"#),
+                "/props" => (200, "{}"),
+                "/v1/chat/completions" => (
+                    400,
+                    r#"{"error":{"code":400,"message":"request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":5000,"n_ctx":4096}}"#,
+                ),
+                _ => (404, ""),
+            };
+            Ok(http_client::Response::builder()
+                .status(status)
+                .body(http_client::AsyncBody::from(body))?)
+        });
+        let provider = cx.update(|cx| {
+            LlamaCppLanguageModelProvider::new(
+                http_client,
+                Arc::new(FakeCredentialsProvider::default()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let model = cx
+            .update(|cx| provider.provided_models(cx))
+            .pop()
+            .expect("the model is listed");
+        let result = provider
+            .stream_completion(&model, LanguageModelRequest::default(), &cx.to_async())
+            .await;
+        assert!(matches!(
+            result.err(),
+            Some(LanguageModelCompletionError::ProviderRejection {
+                category: ProviderErrorCategory::PromptTooLarge { tokens: Some(5000) },
+                ..
+            })
         ));
     }
 

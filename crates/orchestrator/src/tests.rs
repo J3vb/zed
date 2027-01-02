@@ -844,3 +844,47 @@ fn test_only_ignored_files_of_the_project_are_copied() {
         assert!(!worktree::has_commits(&copy).await.unwrap());
     })
 }
+
+#[test]
+fn test_tasks_stay_with_a_project_that_gets_another_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let chat = |session: &str| Chat {
+        agent: "Zed Agent".into(),
+        session: session.into(),
+    };
+    let (first, second) = {
+        let mut queue = open(folder.path());
+        queue.set_folder("bookshelf", "D:\\bookshelf").unwrap();
+        queue.set_coordinator("bookshelf", chat("old")).unwrap();
+        queue.set_coordinator("git:bookshelf", chat("new")).unwrap();
+        let first = queue.add(task("one"), 1).unwrap();
+        started(&mut queue, 2);
+
+        let renamed = queue.rename_project("bookshelf", "git:bookshelf", Some(chat("old")));
+        assert!(renamed.unwrap());
+        // Saying it again, or the other way around, changes nothing.
+        for (old, new) in [
+            ("bookshelf", "git:bookshelf"),
+            ("bookshelf", "git:other"),
+            ("git:bookshelf", "bookshelf"),
+        ] {
+            assert!(!queue.rename_project(old, new, None).unwrap());
+        }
+        // The other PC can still use the old name.
+        let second = queue.add(task("two"), 3).unwrap();
+        (first, second)
+    };
+
+    let queue = open(folder.path());
+    for name in ["bookshelf", "git:bookshelf"] {
+        let tasks: Vec<TaskId> = queue
+            .tasks(Some(name))
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(tasks, [first, second]);
+        assert_eq!(queue.coordinator(name), Some(&chat("old")));
+        assert_eq!(queue.folder(name), Some("D:\\bookshelf"));
+    }
+    assert_eq!(queue.coordinators().count(), 1);
+}

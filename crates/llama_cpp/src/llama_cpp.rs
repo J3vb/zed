@@ -224,6 +224,9 @@ pub struct ModelEntry {
     /// Present in single-model mode; carries context information.
     #[serde(default)]
     pub meta: Option<ModelMeta>,
+    /// Present in router mode on recent builds; the context size of one chat.
+    #[serde(default)]
+    pub context_length: Option<u64>,
     /// Present in router mode; reports the modalities the model accepts.
     #[serde(default)]
     pub architecture: Option<Architecture>,
@@ -258,6 +261,30 @@ impl ModelEntry {
         self.status
             .as_ref()
             .is_some_and(|status| status.value == "loaded")
+    }
+
+    /// The context size one chat gets once a router starts this model, known
+    /// before it loads. Older builds don't list it, so read the arguments then.
+    pub fn configured_context_length(&self) -> Option<u64> {
+        if let Some(context_length) = self.context_length.filter(|length| *length > 0) {
+            return Some(context_length);
+        }
+        let args = &self.status.as_ref()?.args;
+        let value = |flags: [&str; 2]| {
+            args.iter()
+                .zip(args.iter().skip(1))
+                .rev()
+                .find(|(flag, _)| flags.contains(&flag.as_str()))
+                .map(|(_, value)| value.as_str())
+        };
+        // Parallel chats may share the context, so its full size says too much.
+        if value(["--parallel", "-np"]).is_some_and(|slots| slots != "1") {
+            return None;
+        }
+        value(["--ctx-size", "-c"])?
+            .parse()
+            .ok()
+            .filter(|size| *size > 0)
     }
 
     /// Whether the model is currently loading, so a progress label applies.

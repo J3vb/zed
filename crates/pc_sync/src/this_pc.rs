@@ -33,6 +33,29 @@ fn project_id(folders: &[ProjectFolder]) -> String {
     format!("{PROJECT}{}", keys.join("|"))
 }
 
+/// Whether a project had this id before one of its folders got a Git address.
+fn is_old_project_id(id: &str, folders: &[ProjectFolder]) -> bool {
+    fn matches(rest: &str, folders: &[ProjectFolder]) -> bool {
+        let Some((folder, others)) = folders.split_first() else {
+            return false;
+        };
+        std::iter::once(&folder.key)
+            .chain(&folder.old_keys)
+            .filter_map(|key| rest.strip_prefix(key.as_str()))
+            .any(|rest| {
+                if others.is_empty() {
+                    rest.is_empty()
+                } else {
+                    rest.strip_prefix('|')
+                        .is_some_and(|rest| matches(rest, others))
+                }
+            })
+    }
+    id.strip_prefix(PROJECT)
+        .is_some_and(|keys| matches(keys, folders))
+        && id != project_id(folders)
+}
+
 pub fn chat_name(id: &str, cx: &App) -> Option<SharedString> {
     metadata_of(id, cx).map(|metadata| metadata.display_title())
 }
@@ -173,13 +196,26 @@ pub fn refresh(sync: Entity<PcSync>, cx: &mut App) -> Task<Result<()>> {
             sync.session_files = session_files;
             sync.project_ids.clear();
             let mut listed_ids = HashSet::default();
+            let mut old_ids = HashSet::default();
             for (paths, folders) in projects {
                 let id = project_id(&folders);
+                old_ids.extend(
+                    sync.rows
+                        .keys()
+                        .filter(|id| is_old_project_id(id, &folders))
+                        .cloned(),
+                );
                 for (path, folder) in paths.ordered_paths().zip(folders) {
                     sync.folders.insert(folder.key, path.clone());
                 }
                 listed_ids.insert(id.clone());
                 sync.project_ids.insert(paths, id);
+            }
+            for id in old_ids.difference(&listed_ids) {
+                if let Some(row) = sync.rows.get_mut(id) {
+                    row.hash = None;
+                    row.is_deleted = true;
+                }
             }
             sync.refresh_rows(listed_ids, cx)
         });
@@ -881,5 +917,43 @@ impl Here for ThisPc {
             sync.left = left;
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_ids_from_before_a_git_address() {
+        let folder = |key: &str, old_keys: &[&str]| ProjectFolder {
+            key: key.into(),
+            old_keys: old_keys.iter().map(ToString::to_string).collect(),
+            name: "app".into(),
+            git_address: None,
+            inside: String::new(),
+        };
+        let app = [folder("git:app", &["pc:app"])];
+        assert!(is_old_project_id("project:pc:app", &app));
+        assert!(!is_old_project_id("project:git:app", &app));
+        assert!(!is_old_project_id("project:pc:app2", &app));
+        assert!(!is_old_project_id("project:pc:app|pc:b", &app));
+
+        let two = [folder("git:app", &["pc:app"]), folder("git:b", &["pc:b"])];
+        for id in ["git:app|pc:b", "pc:app|git:b", "pc:app|pc:b"] {
+            assert!(is_old_project_id(&format!("project:{id}"), &two));
+        }
+        assert!(!is_old_project_id("project:git:app|git:b", &two));
+        assert!(!is_old_project_id("project:pc:app", &two));
+
+        // Trying every combination of names would never end.
+        let many: Vec<_> = (0..60)
+            .map(|index| folder(&format!("git:{index}"), &[&format!("pc:{index}")]))
+            .collect();
+        let old: Vec<_> = (0..60).map(|index| format!("pc:{index}")).collect();
+        assert!(is_old_project_id(
+            &format!("project:{}", old.join("|")),
+            &many
+        ));
     }
 }

@@ -77,6 +77,14 @@ impl KnownFolders {
         (!paths.is_empty()).then(|| PathList::new(&paths))
     }
 
+    fn git_key_of(&self, path: &Path) -> Option<String> {
+        self.by_key
+            .iter()
+            .filter(|(key, known)| known.as_path() == path && key.starts_with("git:"))
+            .map(|(key, _)| key.clone())
+            .min()
+    }
+
     fn keys_of(&self, path: &Path) -> Vec<String> {
         let mut keys: Vec<String> = self
             .by_key
@@ -123,11 +131,11 @@ impl KnownFolders {
                 git_address: Some(address),
                 inside,
             },
+            // The other PC can know the Git address before this folder is in Git.
             None => ProjectFolder {
-                key: old_keys
-                    .iter()
-                    .find(|key| **key != own_key)
-                    .cloned()
+                key: self
+                    .git_key_of(path)
+                    .or_else(|| old_keys.iter().find(|key| **key != own_key).cloned())
                     .unwrap_or(own_key),
                 old_keys: Vec::new(),
                 name,
@@ -458,6 +466,8 @@ mod tests {
         )?;
         let plain = sender.describe(&own.join("plain"), "one");
         assert_eq!(receiver.path_for(&plain, &projects)?, received);
+        // Both PCs use the new name, also when the receiver has no copy from Git yet.
+        assert_eq!(receiver.describe(&received, "two").key, plain.key);
         Ok(())
     }
 }
