@@ -315,7 +315,8 @@ async fn stream_chat(
             .take(4096)
             .read_to_string(&mut text)
             .await?;
-        anyhow::bail!("The engine answered {}: {text}", response.status());
+        let status = response.status();
+        anyhow::bail!(crate::error_message(&text).unwrap_or_else(|| status.to_string()));
     }
     let mut lines = BufReader::new(response.into_body()).lines();
     let mut first = None;

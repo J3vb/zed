@@ -951,7 +951,7 @@ fn advantages(test: &SpeedTest, winner: &EngineResult) -> String {
         let other = test
             .results
             .iter()
-            .filter(|result| result.engine != winner.engine)
+            .filter(|result| result.engine != winner.engine && result.error.is_none())
             .filter_map(|result| Some((result, result.speeds.get(&kind)?.writing)))
             .max_by(|(_, left), (_, right)| left.total_cmp(right));
         let Some((other, speed)) = other.filter(|(_, speed)| *speed > 0.) else {

@@ -116,6 +116,13 @@ impl Drop for EngineProcess {
     }
 }
 
+/// What an engine says about a request that it refused.
+pub(crate) fn error_message(answer: &str) -> Option<String> {
+    let answer = serde_json::from_str::<Value>(answer).ok()?;
+    let error = answer.get("error")?;
+    Some(error.get("message").unwrap_or(error).as_str()?.to_string())
+}
+
 /// Sends a short question to an engine: with a body as POST, and without one as GET.
 pub async fn ask(
     http_client: &dyn HttpClient,
@@ -143,20 +150,16 @@ pub async fn ask(
         .read_to_string(&mut text)
         .await?;
     if !response.status().is_success() {
-        let message = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|answer| {
-                let error = answer.get("error")?;
-                let message = error.get("message").unwrap_or(error);
-                Some(message.as_str()?.to_string())
-            })
-            .unwrap_or_else(|| response.status().to_string());
-        bail!(message);
+        bail!(error_message(&text).unwrap_or_else(|| response.status().to_string()));
     }
     Ok(serde_json::from_str(&text)?)
 }
 
 pub async fn wait(duration: Duration) {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this crate doesn't use GPUI, also not in its tests"
+    )]
     smol::Timer::after(duration).await;
 }
 
