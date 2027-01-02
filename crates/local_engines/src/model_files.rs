@@ -20,6 +20,11 @@ pub fn model_file(entry: &ModelEntry) -> Option<PathBuf> {
         .find_map(|folder| file_in_hub(folder, repository, tag))
 }
 
+/// The folder that llama.cpp downloads models to.
+pub fn download_folder() -> Option<PathBuf> {
+    hub_folders().into_iter().next()
+}
+
 /// The places where llama.cpp keeps what it downloads, in its own order.
 fn hub_folders() -> Vec<PathBuf> {
     let variable = |name: &str| {

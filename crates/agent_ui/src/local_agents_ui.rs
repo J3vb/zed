@@ -471,7 +471,35 @@ impl LocalAgentsPage {
                     "View on Hugging Face",
                     &format!("https://huggingface.co/{repository}").into(),
                 ))
-            });
+            })
+            .when_some(
+                entry.filter(|entry| entry.is_router_entry() && entry.is_downloaded()),
+                |this, entry| {
+                    let model = entry.id.clone();
+                    let other_computer = (!store.is_local()).then(|| {
+                        let computer = store.other_computer();
+                        format!(
+                            "This model is on {}",
+                            computer.as_deref().unwrap_or("another computer")
+                        )
+                    });
+                    this.child(
+                        IconButton::new(
+                            format!("show-local-model-file-{model}"),
+                            IconName::FolderOpen,
+                        )
+                        .icon_size(IconSize::Small)
+                        .disabled(other_computer.is_some())
+                        .tooltip(Tooltip::text(
+                            other_computer.unwrap_or_else(|| "Show in Folder".into()),
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store
+                                .update(cx, |store, cx| store.show_model_file(&model, cx))
+                        })),
+                    )
+                },
+            );
 
         registry::card_frame(cx)
             .id(SharedString::from(format!("local-model-card-{repository}")))
@@ -1023,20 +1051,40 @@ impl LocalAgentsPage {
         )
     }
 
-    fn render_memory(&self, cx: &App) -> Option<Div> {
+    fn render_computer(&self, cx: &mut Context<Self>) -> Div {
         let store = self.store.read(cx);
-        let line = h_flex().flex_none().pt_4().gap_3();
+        let line = h_flex().flex_none().pt_4().gap_3().justify_between();
         if !store.is_local() {
-            return Some(
-                line.child(
-                    Label::new(
-                        "llama.cpp runs on another computer, so Zed can't tell which models fit.",
-                    )
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                ),
+            let computer = store.other_computer();
+            return line.child(
+                Label::new(format!(
+                    "Models run on and download to {}, not this PC. So Zed can't tell which ones fit.",
+                    computer.as_deref().unwrap_or("another computer")
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             );
         }
+        line.child(self.render_memory(cx).unwrap_or_else(div))
+            .child(
+                Button::new("open-local-model-folder", "Open Model Folder")
+                    .label_size(LabelSize::Small)
+                    .style(ButtonStyle::Outlined)
+                    .start_icon(
+                        Icon::new(IconName::FolderOpen)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store
+                            .update(cx, |store, cx| store.open_model_folder(cx))
+                    })),
+            )
+    }
+
+    fn render_memory(&self, cx: &App) -> Option<Div> {
+        let store = self.store.read(cx);
+        let line = h_flex().min_w_0().gap_3();
         let hardware = store.hardware()?;
         let (gpu_name, meters) = memory_meters(hardware);
         let meter = |meter: MemoryMeter| {
@@ -1460,7 +1508,7 @@ impl Render for LocalAgentsPage {
                     .pb_4()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .children(self.render_memory(cx))
+                    .child(self.render_computer(cx))
                     .children(
                         self.render_engine_notice(cx)
                             .map(|notice| div().flex_none().pt_4().child(notice)),
@@ -1707,6 +1755,61 @@ mod tests {
                 "DELETE /models?model=acme%2FTiny-1B-GGUF%3AQ4_K_M ".to_string(),
             ]
         );
+    }
+
+    #[gpui::test]
+    async fn opens_the_folder_of_downloaded_models(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer {
+            models: vec![(MODEL.into(), "unloaded")],
+            ..Default::default()
+        }));
+        let (page, cx) = open_page(&server, None, cx);
+        let shown = tree(cx);
+        assert!(shown.contains("open-local-model-folder"), "{shown}");
+        assert!(shown.contains("show-local-model-file-"), "{shown}");
+
+        let folder = tempfile::tempdir().expect("folder");
+        let models_dir = folder.path().to_string_lossy().into_owned();
+        use_settings_file(cx).await;
+        cx.update(|_, cx| {
+            update_llama_cpp_settings(cx, move |settings| {
+                settings.server.get_or_insert_default().models_dir = Some(models_dir)
+            })
+        });
+        cx.run_until_parked();
+        let downloads = tempfile::tempdir().expect("folder");
+        let missing = downloads.path().join("missing");
+        for (download_folder, expected) in [
+            (missing.as_path(), folder.path()),
+            (downloads.path(), downloads.path()),
+        ] {
+            page.update(cx, |page, cx| {
+                page.store.update(cx, |store, cx| {
+                    store.set_download_folder(Some(download_folder.to_path_buf()));
+                    store.open_model_folder(cx)
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.opened_path().as_deref(), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    async fn says_when_models_are_on_another_computer(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(FakeServer::default()));
+        let (page, cx) = open_page(&server, None, cx);
+        use_settings_file(cx).await;
+        cx.update(|_, cx| {
+            update_llama_cpp_settings(cx, |settings| {
+                settings.api_url = Some("http://192.0.2.7:8080".into())
+            })
+        });
+        let shown = tree(cx);
+        assert!(!shown.contains("open-local-model-folder"), "{shown}");
+        page.read_with(cx, |page, cx| {
+            let computer = page.store.read(cx).other_computer();
+            assert_eq!(computer.as_deref(), Some("192.0.2.7"));
+        });
     }
 
     #[gpui::test]
