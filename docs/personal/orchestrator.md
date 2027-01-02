@@ -22,6 +22,7 @@ A task starts from the last commit of your branch. Files that you did not commit
 - "Local slots" is how many tasks use the local model at once. The rest waits.
 - A model that is not local always asks first, once per task, unless you allow it in the settings.
 - The coordinator itself needs a model of the Zed Agent, because it has to start tasks. Tasks can also use Claude or ChatGPT.
+- Models of ChatGPT and GitHub Copilot show up once you sign in, see [Cloud models](cloud-models.md).
 
 ## Two PCs
 

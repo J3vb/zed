@@ -2,6 +2,7 @@
 
 use agent::ZED_AGENT_ID;
 use agent_servers::{CLAUDE_AGENT_ID, CODEX_ID};
+use agent_ui::cloud_models::Subscription;
 use gpui::App;
 use language_model::LanguageModelRegistry;
 use language_models::provider::llama_cpp::PROVIDER_ID as LLAMA_CPP;
@@ -26,7 +27,10 @@ pub(crate) fn available(cx: &App) -> Vec<Model> {
         .providers()
         .into_iter()
         .filter(|provider| provider.id() == LLAMA_CPP || provider.is_authenticated(cx))
-        .flat_map(|provider| provider.provided_models(cx))
+        .flat_map(|provider| match Subscription::of(&provider.id()) {
+            Some(subscription) => subscription.chosen_models(cx),
+            None => provider.provided_models(cx),
+        })
         .filter(|model| model.disabled_reason.is_none())
         .map(|model| zed_model(&model))
         .collect();
