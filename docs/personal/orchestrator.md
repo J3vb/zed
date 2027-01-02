@@ -14,6 +14,8 @@ The Coordinator can only read the project and start tasks. It can not change fil
 
 Tasks need a project in Git with at least one commit. When yours has none, the Coordinator says so and starts nothing.
 
+Both PCs show the same tasks and the same Coordinator, also after you put the project on GitHub. When both PCs already had a Coordinator with messages, Zed keeps one and calls the other "Earlier Coordinator" in the chat list.
+
 A task starts from the last commit of your branch. Files that you did not commit are not in it, unless you choose them in Task setup.
 
 ## Task setup and the check
