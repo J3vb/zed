@@ -104,7 +104,13 @@ impl<'a> Git<'a> {
         let mut stderr = child.stderr.take().context("Git has no error output")?;
         let (_, output, errors) = try_join3(
             async move {
-                match stdin.write_all(input).await {
+                // On Windows the input is still on its way after `write_all`, and
+                // is lost if the pipe is dropped before it is closed.
+                let written = async {
+                    stdin.write_all(input).await?;
+                    stdin.close().await
+                };
+                match written.await {
                     // Git may be done before it has read everything.
                     Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
                     result => result,
@@ -274,6 +280,22 @@ fn github_page(remote: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_git_gets_all_input() {
+        smol::block_on(async {
+            let folder = tempfile::tempdir().unwrap();
+            let git = Git::new(folder.path());
+            let input = b"0123456789abcde\n".repeat(20_000);
+            for length in [16, input.len()] {
+                for _ in 0..10 {
+                    let (_, output, _) =
+                        git.output(&["stripspace"], &input[..length]).await.unwrap();
+                    assert_eq!(output.len(), length);
+                }
+            }
+        });
+    }
 
     #[test]
     fn test_github_page() {

@@ -193,10 +193,8 @@ fn test_put_on_github_and_try_again() {
         let result = run(options.clone(), sender).await;
         assert!(matches!(result, Err(Failure::Error(_))));
         let progress = receiver.collect::<Vec<_>>().await;
-        assert!(progress.contains(&Progress::Finished(
-            Step::MakeProject,
-            "someone/garden".into()
-        )));
+        let made = Progress::Finished(Step::MakeProject, "someone/garden".into());
+        assert!(progress.contains(&made), "{result:?} {progress:?}");
         assert!(matches!(
             project_state(path.to_path_buf()).await.unwrap(),
             ProjectState::OnlyLocal { .. }
