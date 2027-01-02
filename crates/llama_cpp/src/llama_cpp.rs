@@ -298,6 +298,9 @@ pub struct ModelStatus {
     /// Whether the last attempt to load the model failed.
     #[serde(default)]
     pub failed: bool,
+    /// What llama.cpp starts the model with, which tells where its file is.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// Response of `GET /props`, describing the loaded model.
