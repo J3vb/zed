@@ -547,6 +547,11 @@ impl Gateway {
             (&Method::POST, path, Some(target))
                 if !matches!(path, "/models" | "/models/unload") =>
             {
+                // Ollama has commands that change its models, which are not for other computers.
+                ensure!(
+                    *target == Target::Llama || path.starts_with("/v1/"),
+                    "This engine can only chat"
+                );
                 let in_use = self.acquire(target.clone()).await?;
                 let body = match (target, body) {
                     (Target::Other(engine, _), Some(body)) => {
@@ -1032,6 +1037,12 @@ mod tests {
             assert_eq!(models["data"][1]["status"]["value"], "loaded");
             let (_, props) = setup.send("GET /props?model=big", KEY, "").await;
             assert_eq!(props["default_generation_settings"]["n_ctx"], 4096);
+
+            let (status, _) = setup
+                .send("POST /api/create", KEY, r#"{ "model": "big" }"#)
+                .await;
+            assert_eq!(status, 502);
+            assert!(setup.asked("http://other/api/create").is_empty());
 
             setup.chat("small").await;
             let (status, _) = setup.send("GET /props?model=big", KEY, "").await;
