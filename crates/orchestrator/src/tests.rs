@@ -581,6 +581,7 @@ fn test_approve_goes_to_the_branch_where_the_task_started() {
 fn test_a_project_without_git_says_so() {
     smol::block_on(async {
         let folder = tempfile::tempdir().unwrap();
+        assert!(!worktree::can_copy(folder.path()).await.unwrap());
         let error = worktree::create(
             folder.path(),
             &folder.path().join("worktrees"),
@@ -589,6 +590,17 @@ fn test_a_project_without_git_says_so() {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("Put this project in Git first"));
+    });
+}
+
+#[test]
+fn test_a_project_can_be_copied_from_its_first_commit() {
+    smol::block_on(async {
+        let repository = Repository::new();
+        let project = repository.project();
+        assert!(worktree::can_copy(&project).await.unwrap());
+        repository.git(&["checkout", "--quiet", "--orphan", "empty"]);
+        assert!(!worktree::can_copy(&project).await.unwrap());
     });
 }
 
