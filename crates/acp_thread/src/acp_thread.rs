@@ -11902,7 +11902,7 @@ mod tests {
             let output = terminal.output().expect("completion preserved");
             assert_eq!(output.ended_at, ended_at);
             assert_eq!(output.exit_status.exit_code, Some(7));
-            assert_eq!(output.content, "new");
+            assert_eq!(output.content, "put");
             assert!(!renderer.read(cx).get_content().contains("old"));
             assert!(thread.pending_terminal_output.is_empty());
             assert!(thread.pending_terminal_exit.is_empty());

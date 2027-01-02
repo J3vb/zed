@@ -2783,6 +2783,12 @@
         "allow_network": false,
         // After how many idle minutes a model leaves memory. Zero keeps it in memory.
         "sleep_after_minutes": 15,
+        // Whether llama.cpp keeps what a model has read on disk, so that a long chat does not
+        // have to be read again after the model slept. Uses at most 20 GB.
+        "remember_chats": true,
+        // Whether llama.cpp guesses text that it has seen before, which makes rewriting
+        // existing code faster.
+        "guess_repeated_text": true,
       },
     },
     "openai": {
