@@ -147,6 +147,33 @@ async fn test_make_a_git_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_every_possible_key_gets_its_buttons(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (workspace, cx) = setup(cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    let value = ["wK7pQz", "93nVbT", "55xRmLc8"].concat();
+    let lines = (0..250)
+        .map(|index| format!("const apiKey = \"{value}{index}\";\n"))
+        .collect::<String>();
+    std::fs::write(folder.path().join("keys.ts"), lines).unwrap();
+    let path = folder.path().to_path_buf();
+    workspace.update_in(cx, |workspace, window, cx| {
+        PutOnGitPage::open(workspace, path, window, cx);
+    });
+    let page = workspace
+        .read_with(cx, |workspace, _| workspace.page::<PutOnGitPage>())
+        .unwrap();
+    wait_until(cx, |cx| {
+        page.read_with(cx, |page, _| page.is_checked_for_test())
+    });
+    let decided = page.update(cx, |page, _| {
+        std::iter::from_fn(|| Some(page.allow_listed_for_test()).filter(|count| *count > 0))
+            .sum::<usize>()
+    });
+    assert_eq!(decided, 250);
+}
+
+#[gpui::test]
 async fn test_button_in_the_git_panel_opens_the_page(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (workspace, cx) = setup(cx).await;

@@ -639,6 +639,7 @@ impl PutOnGitPage {
 
     fn render_files(&self, findings: &Findings, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &findings.folder;
+        let listed = self.listed_problems(&folder.problems);
         let open_count = folder
             .problems
             .iter()
@@ -729,22 +730,26 @@ impl PutOnGitPage {
             .when(!folder.folders.is_empty(), |this| {
                 this.child(self.render_folders(&folder.folders, cx))
             })
-            .children(
-                folder
-                    .problems
-                    .iter()
-                    .take(MAX_LISTED_PROBLEMS)
-                    .enumerate()
-                    .map(|(index, problem)| {
-                        self.render_problem(index, problem, findings.has_commits, cx)
-                    }),
-            )
-            .when(folder.problems.len() > MAX_LISTED_PROBLEMS, |this| {
+            .children(listed.iter().map(|(index, problem)| {
+                self.render_problem(*index, problem, findings.has_commits, cx)
+            }))
+            .when(folder.problems.len() > listed.len(), |this| {
                 this.child(note(format!(
                     "And {} more",
-                    folder.problems.len() - MAX_LISTED_PROBLEMS
+                    folder.problems.len() - listed.len()
                 )))
             })
+    }
+
+    /// Open problems after the first ones move up as others are decided, because
+    /// each of them must get its buttons at some point.
+    fn listed_problems<'a>(&self, problems: &'a [Problem]) -> Vec<(usize, &'a Problem)> {
+        problems
+            .iter()
+            .enumerate()
+            .filter(|(index, problem)| *index < MAX_LISTED_PROBLEMS || self.is_open(problem))
+            .take(2 * MAX_LISTED_PROBLEMS)
+            .collect()
     }
 
     fn render_folders(
@@ -1189,6 +1194,22 @@ impl PutOnGitPage {
 impl PutOnGitPage {
     pub fn is_checked_for_test(&self) -> bool {
         matches!(self.findings, Loaded::Ready(_))
+    }
+
+    /// Says "Not a key" to everything on the page. Returns how many were still open.
+    pub fn allow_listed_for_test(&mut self) -> usize {
+        let Loaded::Ready(findings) = &self.findings else {
+            return 0;
+        };
+        let allowances = self
+            .listed_problems(&findings.folder.problems)
+            .into_iter()
+            .filter(|(_, problem)| self.is_open(problem))
+            .filter_map(|(_, problem)| problem.allowance().cloned())
+            .collect::<Vec<_>>();
+        let count = allowances.len();
+        self.allowances.extend(allowances);
+        count
     }
 
     pub fn make_git_folder_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
