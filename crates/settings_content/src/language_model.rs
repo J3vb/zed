@@ -385,6 +385,10 @@ pub struct LlamaCppModelSettingsContent {
     /// How much the model thinks in threads started from the Local Agents menu:
     /// "off", "on", or one of the model's own levels.
     pub thinking: Option<String>,
+    /// The engine that runs this model: "basalt" or "ollama".
+    ///
+    /// Default: llama.cpp
+    pub engine: Option<String>,
 }
 
 #[with_fallible_options]

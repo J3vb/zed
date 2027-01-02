@@ -15549,6 +15549,7 @@ mod tests {
                                 settings::LlamaCppModelSettingsContent {
                                     context_size: None,
                                     thinking: Some(choice.into()),
+                                    engine: None,
                                 },
                             )]
                             .into_iter()

@@ -513,6 +513,7 @@ dependencies = [
  "language_model_selector",
  "language_models",
  "llama_cpp",
+ "local_engines",
  "log",
  "lru 0.16.4",
  "lsp",
@@ -10620,6 +10621,30 @@ dependencies = [
  "schemars 1.0.4",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "local_engines"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-fs",
+ "collections",
+ "futures 0.3.34",
+ "gpui_http_client",
+ "httparse",
+ "llama_cpp",
+ "log",
+ "parking_lot",
+ "paths",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "tempfile",
+ "url",
+ "util",
+ "uuid",
 ]
 
 [[package]]
