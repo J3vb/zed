@@ -100,3 +100,43 @@ async fn test_opening_a_file_closes_the_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!workspace.read_with(cx, |workspace, _| workspace.has_page()));
 }
+
+#[gpui::test]
+async fn test_cloud_models_page(cx: &mut TestAppContext) {
+    use agent_ui::{ThreadTarget, cloud_models::Subscription};
+    use language_model::{
+        LanguageModelProviderName, LanguageModelRegistry, fake_provider::FakeLanguageModelProvider,
+    };
+
+    let (workspace, cx) = setup(cx).await;
+    cx.dispatch_action(zed_actions::CloudModels);
+    cx.run_until_parked();
+    let page = workspace
+        .read_with(cx, |workspace, _| workspace.page::<CloudModelsPage>())
+        .expect("the page should open without any subscription");
+    cx.update(|_, cx| assert!(ThreadTarget::cloud_models(cx).is_empty()));
+
+    let provider = std::sync::Arc::new(FakeLanguageModelProvider::new(
+        Subscription::ChatGpt.provider_id(),
+        LanguageModelProviderName::new("ChatGPT"),
+    ));
+    cx.update(|_, cx| {
+        LanguageModelRegistry::global(cx)
+            .update(cx, |registry, cx| registry.register_provider(provider, cx));
+        let targets = ThreadTarget::cloud_models(cx);
+        let [(subscription, target)] = targets.as_slice() else {
+            panic!("expected only the default model");
+        };
+        assert_eq!(*subscription, Subscription::ChatGpt);
+        assert_eq!(target.model.as_deref(), Some("openai-subscribed/fake"));
+    });
+    page.update_in(cx, |page, window, cx| {
+        page.choose(Some(Subscription::ChatGpt), window, cx)
+    });
+    cx.run_until_parked();
+
+    // Opening it again goes back to the overview.
+    cx.dispatch_action(zed_actions::CloudModels);
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert!(page.choosing.is_none()));
+}

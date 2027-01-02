@@ -4,6 +4,7 @@ mod agent_diff;
 mod agent_panel;
 mod agent_registry_ui;
 mod background_commands;
+pub mod cloud_models;
 mod completion_provider;
 mod config_options;
 mod context_server_configuration;
