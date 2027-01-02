@@ -100,3 +100,59 @@ async fn test_opening_a_file_closes_the_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!workspace.read_with(cx, |workspace, _| workspace.has_page()));
 }
+
+/// For work of other programs, which the test's own clock knows nothing about.
+fn wait_until(cx: &mut VisualTestContext, is_ready: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..600 {
+        cx.run_until_parked();
+        if is_ready(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("it took too long");
+}
+
+#[gpui::test]
+async fn test_make_a_git_folder(cx: &mut TestAppContext) {
+    // Git itself runs outside of the test's own clock.
+    cx.executor().allow_parking();
+    let (workspace, cx) = setup(cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("readme.md"), "hello\n").unwrap();
+    std::fs::write(folder.path().join(".env"), "SOMETHING=1\n").unwrap();
+    let path = folder.path().to_path_buf();
+    workspace.update_in(cx, |workspace, window, cx| {
+        PutOnGitPage::open(workspace, path.clone(), window, cx);
+    });
+    let page = workspace
+        .read_with(cx, |workspace, _| workspace.page::<PutOnGitPage>())
+        .unwrap();
+    wait_until(cx, |cx| {
+        page.read_with(cx, |page, _| page.is_checked_for_test())
+    });
+    assert!(!path.join(".git").exists());
+
+    page.update_in(cx, |page, window, cx| {
+        page.make_git_folder_for_test(window, cx)
+    });
+    wait_until(cx, |cx| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.page::<ProjectsPage>().is_some()
+        })
+    });
+    assert!(path.join(".git").exists());
+    let ignored = std::fs::read_to_string(path.join(".gitignore")).unwrap();
+    assert_eq!(ignored, "/.env\n");
+}
+
+#[gpui::test]
+async fn test_button_in_the_git_panel_opens_the_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (workspace, cx) = setup(cx).await;
+    cx.dispatch_action(zed_actions::git_panel::PutOnGit);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.page::<PutOnGitPage>().is_some()
+    }));
+}

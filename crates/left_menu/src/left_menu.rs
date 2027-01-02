@@ -5,6 +5,7 @@ mod more_page;
 mod new_thread_page;
 mod page;
 mod projects_page;
+mod put_on_git_page;
 
 use agent_ui::{AgentPanel, LocalAgentsPage};
 use gpui::{Action, AnyElement, App, ClickEvent, Entity, Window, actions, prelude::*};
@@ -20,6 +21,7 @@ use workspace::{MultiWorkspace, MultiWorkspaceEvent, Workspace};
 pub use more_page::MorePage;
 pub use new_thread_page::NewThreadPage;
 pub use projects_page::ProjectsPage;
+pub use put_on_git_page::PutOnGitPage;
 
 actions!(
     left_menu,
@@ -55,7 +57,12 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &OpenMore, window, cx| {
                 MorePage::open(workspace, window, cx);
-            });
+            })
+            .register_action(
+                |workspace, _: &zed_actions::git_panel::PutOnGit, window, cx| {
+                    put_on_git_page::put_open_project_on_git(workspace, window, cx);
+                },
+            );
     })
     .detach();
 

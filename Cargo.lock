@@ -10233,15 +10233,20 @@ dependencies = [
  "agent",
  "agent-client-protocol",
  "agent_ui",
+ "anyhow",
  "editor",
  "fs",
+ "futures 0.3.34",
+ "git",
  "gpui",
  "itertools 0.14.0",
+ "language",
  "language_model",
  "learned_skills",
  "menu",
  "orchestrator_ui",
  "project",
+ "put_on_git",
  "recent_projects",
  "remote",
  "scheduled_tasks",
@@ -10250,6 +10255,7 @@ dependencies = [
  "settings",
  "settings_sync",
  "settings_ui",
+ "tempfile",
  "ui",
  "util",
  "workspace",
@@ -15432,6 +15438,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "put_on_git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures 0.3.34",
+ "gpui_http_client",
+ "second_brain",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "tempfile",
+ "util",
 ]
 
 [[package]]
