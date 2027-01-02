@@ -21,8 +21,8 @@ pub use native_agent_server::NativeAgentServer;
 use parking_lot::Mutex;
 pub use pattern_extraction::*;
 pub use sandboxing::{
-    SANDBOX_WRITE_EXCEPTIONS, ThreadSandbox, sandbox_worktree_writable_paths,
-    settings_sandbox_policy, settings_thread_sandbox,
+    CommandLimits, SANDBOX_WRITE_EXCEPTIONS, ThreadSandbox, command_limits,
+    sandbox_worktree_writable_paths, settings_sandbox_policy, settings_thread_sandbox,
 };
 pub use shell_command_parser::extract_commands;
 pub use templates::*;
@@ -2968,6 +2968,10 @@ impl NativeAgentConnection {
                                     thread.update_tool_call(update, cx)
                                 })??;
                             }
+                            ThreadEvent::Plan(plan) => {
+                                acp_thread
+                                    .update(cx, |thread, cx| thread.update_plan(plan, cx))??;
+                            }
                             ThreadEvent::Retry(status) => {
                                 if acp_thread::refusal_fallback_model_from_meta(&status.meta)
                                     .is_some()
@@ -3910,6 +3914,7 @@ impl ThreadEnvironment for NativeThreadEnvironment {
         });
 
         let acp_thread = self.acp_thread.clone();
+        let thread_of_terminal = self.acp_thread.clone();
         cx.spawn(async move |cx| {
             let terminal = task?.await?;
 
@@ -3924,6 +3929,7 @@ impl ThreadEnvironment for NativeThreadEnvironment {
 
             let handle = AcpTerminalHandle {
                 terminal,
+                acp_thread: thread_of_terminal,
                 _drop_tx: Some(drop_tx),
             };
 
@@ -4186,6 +4192,7 @@ impl SubagentHandle for NativeSubagentHandle {
 
 pub struct AcpTerminalHandle {
     terminal: Entity<acp_thread::Terminal>,
+    acp_thread: WeakEntity<AcpThread>,
     _drop_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -4218,6 +4225,14 @@ impl TerminalHandle for AcpTerminalHandle {
         Ok(self
             .terminal
             .read_with(cx, |term, _cx| term.was_stopped_by_user()))
+    }
+
+    fn run_in_background(&self, cx: &AsyncApp) -> Result<()> {
+        let id = self.id(cx)?;
+        cx.update(|cx| {
+            self.acp_thread
+                .update(cx, |thread, cx| thread.run_in_background(id, cx))
+        })?
     }
 }
 

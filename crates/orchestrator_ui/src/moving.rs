@@ -422,6 +422,7 @@ pub(crate) async fn take(
             ));
         }
         task.worktree = Some(worktree);
+        task.needs_setup = true;
     }
     orchestrator.update(cx, |orchestrator, cx| {
         let key = task.project.clone();

@@ -4,8 +4,11 @@
 mod board;
 mod changes;
 mod chat;
+mod check;
+mod command;
 mod coordinator;
 mod frame;
+mod fresh;
 mod manager;
 mod models;
 mod moving;
@@ -17,6 +20,7 @@ mod running;
 mod settings_page;
 mod task_bar;
 mod task_list;
+mod task_setup;
 mod tools;
 mod usage_page;
 mod words;
@@ -47,6 +51,7 @@ fn init_in(folder: PathBuf, cx: &mut App) {
         return;
     }
     agent_ui::add_chat_banner(|_, thread, cx| task_bar::banner(thread, cx), cx);
+    agent_ui::add_chat_end_note(check::end_note, cx);
     workspace::set_confirm_closing_zed(moving::confirm_closing, cx);
     cx.observe_new(|_: &mut Workspace, window, cx| {
         let Some(window) = window else {

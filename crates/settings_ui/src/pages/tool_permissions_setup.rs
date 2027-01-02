@@ -1407,6 +1407,8 @@ mod tests {
             // Interactive prompt: always asks the user via prompt_for_decision,
             // so it has no settings-driven permission rules.
             "ask_user",
+            // Only reads or stops what the terminal tool already started.
+            "background_command",
             "diagnostics",
             "find_path",
             "find_references",
@@ -1419,6 +1421,8 @@ mod tests {
             "read_file",
             "rename_symbol",
             "thinking",
+            // Only changes the to-do list of the agent itself.
+            "update_plan",
             // streaming_edit_file uses "edit_file" for permission lookups,
             // so its rules are configured under the edit_file entry.
             "streaming_edit_file",

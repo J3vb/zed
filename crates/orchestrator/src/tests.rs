@@ -3,8 +3,8 @@ use std::{fs, path::Path, process::Command};
 use uuid::Uuid;
 
 use crate::{
-    ApiPrice, Chat, Ending, Group, Kind, Model, NewTask, Permission, Problem, Protected, Queue,
-    Settings, State, TaskId, Tokens, WaitingFor, WhenBusy,
+    ApiPrice, Chat, Check, Ending, Group, Kind, Model, NewTask, Permission, Problem, Protected,
+    Queue, Settings, State, TaskId, Tokens, WaitingFor, WhenBusy,
     worktree::{self, ChangedFile, Merged},
 };
 
@@ -64,7 +64,9 @@ fn started(queue: &mut Queue, now: i64) -> Vec<String> {
 
 fn finish(queue: &mut Queue, id: TaskId, files: Vec<ChangedFile>, now: i64) {
     let run = queue.task(id).unwrap().run;
-    queue.finished(id, run, files, None, None, now).unwrap();
+    queue
+        .finished(id, run, files, None, None, None, now)
+        .unwrap();
 }
 
 #[test]
@@ -243,7 +245,9 @@ fn test_late_news_of_a_stopped_task_is_ignored() {
     queue
         .stopped(id, "desktop".into(), vec![file("a.rs")], 3)
         .unwrap();
-    queue.finished(id, 1, Vec::new(), None, None, 4).unwrap();
+    queue
+        .finished(id, 1, Vec::new(), None, None, None, 4)
+        .unwrap();
     assert_eq!(
         queue.task(id).unwrap().state,
         State::NeedsInput(Problem::Stopped {
@@ -334,6 +338,76 @@ fn test_the_coordinator_hears_results_once_and_a_failure_stops_nothing() {
     assert_eq!(titles, ["one", "two"]);
     assert_eq!(queue.task(second).unwrap().changed, 6);
     assert!(queue.take_reports(8).unwrap().is_empty());
+}
+
+fn check(passed: bool, tried: u32) -> Check {
+    Check {
+        command: "npm test".into(),
+        passed,
+        seconds: 38,
+        tried,
+        tries: 3,
+        output: "1 test failed".into(),
+    }
+}
+
+#[test]
+fn test_a_check_that_fails_asks_the_person() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut queue = open(folder.path());
+    let id = queue.add(task("covers"), 1).unwrap();
+    started(&mut queue, 2);
+    queue.fixes_check(id, 1, check(false, 1), 3).unwrap();
+    assert!(queue.task(id).unwrap().is_working());
+    let finished = queue.finished(
+        id,
+        1,
+        vec![file("a.rs")],
+        None,
+        None,
+        Some(check(false, 3)),
+        4,
+    );
+    finished.unwrap();
+    let failed = State::NeedsInput(Problem::CheckFailed);
+    assert_eq!(queue.task(id).unwrap().state, failed);
+
+    queue.go_on(id, None, 5).unwrap();
+    let again = queue.start(6).unwrap().remove(0);
+    assert!(again.message.contains("npm test\n\n1 test failed"));
+    assert_eq!(again.task.check, None);
+
+    let files = vec![file("a.rs")];
+    let finished = queue.finished(id, 2, files, None, None, Some(check(false, 3)), 7);
+    finished.unwrap();
+    queue.review_anyway(id, 8).unwrap();
+    let task = queue.task(id).unwrap();
+    assert_eq!(task.group(), Group::Review);
+    assert!(task.check.as_ref().is_some_and(|check| !check.passed));
+    assert!(queue.review_anyway(id, 9).is_err());
+
+    queue
+        .ask_for_changes(id, "Use another name".into(), 10)
+        .unwrap();
+    let again = queue.start(11).unwrap().remove(0);
+    assert_eq!(
+        (again.message.as_str(), again.task.check),
+        ("Use another name", None)
+    );
+}
+
+#[test]
+fn test_tries_are_still_known_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut queue = open(folder.path());
+    let id = queue.add(task("covers"), 1).unwrap();
+    started(&mut queue, 2);
+    queue.fixes_check(id, 1, check(false, 2), 3).unwrap();
+    drop(queue);
+    let mut queue = open(folder.path());
+    let claim = queue.start(4).unwrap().remove(0);
+    assert!(claim.message.contains("1 test failed"));
+    assert_eq!(claim.task.check, Some(check(false, 2)));
 }
 
 #[test]
@@ -700,4 +774,73 @@ fn test_a_moved_task_goes_on_with_what_it_was_told() {
     assert!(here.tasks(None).is_empty());
     assert_eq!(there.tasks(None).len(), 1);
     assert_eq!(started(&mut there, 3), ["Search"]);
+}
+
+#[test]
+fn test_copied_files_never_get_into_git() {
+    smol::block_on(async {
+        let sample = Repository::new();
+        sample.write(".gitignore", "*.env\n/keys/\n");
+        sample.commit("ignore");
+        sample.write(".env", "TOKEN=<token>");
+        fs::create_dir(sample.project().join("keys")).unwrap();
+        sample.write("keys/sample.txt", "<token>");
+        let (project, worktrees) = (sample.project(), sample.worktrees());
+        let mut copy = worktree::create(&project, &worktrees, TaskId::new_v4())
+            .await
+            .unwrap();
+        let files = [".env".to_string(), "keys/sample.txt".to_string()];
+        worktree::copy_files(&project, &copy, &files).await.unwrap();
+        copy.copied = files.to_vec();
+        let folder = std::path::PathBuf::from(&copy.path);
+        assert_eq!(
+            fs::read_to_string(folder.join("keys/sample.txt")).unwrap(),
+            "<token>"
+        );
+        assert_eq!(worktree::changed_files(&copy).await.unwrap(), []);
+
+        // The agent can change what Git ignores.
+        fs::write(folder.join(".gitignore"), "").unwrap();
+        let changed = worktree::changed_files(&copy).await.unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].path, ".gitignore");
+        let merged = worktree::approve(&project, &copy, "ignore nothing").await;
+        assert_eq!(merged.unwrap(), Merged::Yes);
+        assert!(!sample.git(&["ls-files"]).contains(".env"));
+
+        sample.git(&["-C", &copy.path, "add", "--force", ".env"]);
+        let error = worktree::approve(&project, &copy, "secret").await;
+        assert!(error.unwrap_err().to_string().contains("put .env in Git"));
+        sample.git(&["-C", &copy.path, "commit", "-q", "-m", "secret"]);
+        sample.git(&["-C", &copy.path, "rm", "-q", "--cached", ".env"]);
+        assert!(worktree::approve(&project, &copy, "secret").await.is_err());
+    })
+}
+
+#[test]
+fn test_only_ignored_files_of_the_project_are_copied() {
+    smol::block_on(async {
+        let sample = Repository::new();
+        let (project, worktrees) = (sample.project(), sample.worktrees());
+        sample.write("notes.txt", "not in Git yet");
+        sample.write(".env", "TOKEN=<token>");
+        // Nobody has this rule yet, so the copy of the task does not know it.
+        sample.write(".gitignore", ".env\n");
+        let copy = worktree::create(&project, &worktrees, TaskId::new_v4())
+            .await
+            .unwrap();
+        for file in [
+            "notes.txt",
+            ".env",
+            "gone.txt",
+            "../outside.txt",
+            "/etc/hosts",
+            "",
+        ] {
+            let copied = worktree::copy_files(&project, &copy, &[file.to_string()]).await;
+            assert!(copied.is_err(), "{file}");
+        }
+        assert!(!Path::new(&copy.path).join(".env").exists());
+        assert!(!worktree::has_commits(&copy).await.unwrap());
+    })
 }

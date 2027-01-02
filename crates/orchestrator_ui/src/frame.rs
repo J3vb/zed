@@ -4,6 +4,7 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use agent_ui::{AgentPanel, AgentPanelEvent};
+use anyhow::Context as _;
 use editor::Editor;
 use gpui::{
     AnyElement, App, Entity, Focusable as _, FontWeight, SharedString, Subscription, Task,
@@ -19,8 +20,10 @@ use crate::{
     changes::{Changes, Line, LineKind},
     manager::{Orchestrator, Shown, now},
     open,
-    parts::{field, main_button, note, red_button, side_button},
-    task_bar, task_list, words,
+    parts::{field, main_button, note, red_button, side_button, spinner},
+    task_bar, task_list,
+    task_setup::TaskSetupPage,
+    words,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +56,11 @@ pub struct Frame {
     lines: UniformListScrollHandle,
     /// The field under "What should change?".
     asking: Option<(TaskId, Entity<Editor>)>,
+    /// Makes the next chat of the coordinator.
+    fresh: Option<Task<()>>,
+    writes_summary: bool,
+    /// The page that stands in place of the chat of the coordinator.
+    setup: Option<Entity<TaskSetupPage>>,
     closed: BTreeSet<Group>,
     shows_tasks: bool,
     /// The files at the right made room for the tasks.
@@ -86,6 +94,7 @@ impl Frame {
                     this.reviewing = None;
                     this.reads_chat = None;
                     this.asking = None;
+                    this.setup = None;
                     this.make_room(window, cx);
                     cx.notify();
                 }
@@ -105,6 +114,9 @@ impl Frame {
             selected_file: 0,
             lines: UniformListScrollHandle::new(),
             asking: None,
+            setup: None,
+            fresh: None,
+            writes_summary: false,
             closed: BTreeSet::from([Group::Done]),
             _subscriptions: subscriptions,
         }
@@ -196,6 +208,7 @@ impl Frame {
             return;
         };
         self.asking = None;
+        self.setup = None;
         self.reads_chat = None;
         match shown.row.task.chat.filter(|chat| open::is_here(chat, cx)) {
             Some(chat) => {
@@ -266,6 +279,82 @@ impl Frame {
         window.defer(cx, move |window, cx| {
             crate::coordinator::open(&project, folder, workspace, window, cx);
         });
+    }
+
+    fn open_setup(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        let orchestrator = self.orchestrator.clone();
+        let workspace = self.workspace.clone();
+        self.setup =
+            Some(cx.new(|cx| TaskSetupPage::new(orchestrator, project, workspace, window, cx)));
+        cx.notify();
+    }
+
+    fn start_fresh(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.panel.read(cx).active_conversation_view().cloned();
+        let (Some(workspace), Some(view)) = (self.workspace.upgrade(), view) else {
+            return;
+        };
+        let Some(old) = view.read(cx).root_thread(cx) else {
+            return;
+        };
+        let native = view.read(cx).as_native_thread(cx);
+        let model = native
+            .as_ref()
+            .and_then(|native| native.read(cx).model().cloned());
+        let name = model
+            .as_ref()
+            .map_or_else(|| "The model".into(), |model| model.name().0.to_string());
+        let answer = my_pcs_ui::question::ask(
+            my_pcs_ui::question::Question {
+                title: "Start a fresh Coordinator chat?".into(),
+                text: format!(
+                    "Your tasks stay as they are. {name} first writes a short summary, so the \
+                     new chat knows what you decided. The old chat stays in your threads."
+                )
+                .into(),
+                rows: Vec::new(),
+                buttons: vec!["Start fresh".into(), "Start without summary".into()],
+            },
+            &workspace,
+            window,
+            cx,
+        );
+        let orchestrator = self.orchestrator.clone();
+        self.fresh = Some(cx.spawn_in(window, async move |this, cx| {
+            // Nothing comes when the person closes the question.
+            let Ok(answer) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.writes_summary = true;
+                cx.notify();
+            })
+            .ok();
+            let result = async {
+                old.update(cx, |old, cx| old.cancel(cx)).await?;
+                let summary = if answer == 0 {
+                    let model = model
+                        .context("No model can write a summary now. You can start without one")?;
+                    Some(crate::fresh::summarize(&old, model, cx).await?)
+                } else {
+                    None
+                };
+                let folder = orchestrator
+                    .read_with(cx, |orchestrator, _| orchestrator.project_folder(&project))?;
+                crate::fresh::start(&orchestrator, &project, folder, &view, summary, cx).await
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                this.writes_summary = false;
+                cx.notify();
+            })
+            .ok();
+            if let Err(error) = result {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.show_error(format!("{error:#}"), cx)
+                });
+            }
+        }));
     }
 
     pub(crate) fn act(
@@ -448,6 +537,27 @@ impl Frame {
 
     fn header(&self, page: &Page, shown: Option<&Shown>, cx: &Context<Self>) -> Div {
         let title = match shown {
+            None if self.setup.is_some() => {
+                let project = self.project(cx).unwrap_or_default();
+                h_flex()
+                    .gap_1p5()
+                    .child(
+                        IconButton::new("close-setup", IconName::ArrowLeft)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setup = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(Label::new(self.project_name(&project, cx)).color(Color::Muted))
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(Label::new("Task setup"))
+            }
             None => h_flex().child(Label::new("Coordinator")),
             Some(shown) => {
                 let name = self.project_name(&shown.row.task.project, cx);
@@ -506,7 +616,45 @@ impl Frame {
                     )
                 })
         });
-        let is_task = matches!(page, Page::Task(_));
+        let buttons = match page {
+            Page::Coordinator { project } if self.setup.is_none() => {
+                let (setup, fresh) = (project.clone(), project.clone());
+                Some(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(
+                            side_button("task-setup", "Task setup").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_setup(setup.clone(), window, cx)
+                                },
+                            )),
+                        )
+                        .child(if self.writes_summary {
+                            h_flex()
+                                .gap_2()
+                                .child(spinner(cx))
+                                .child(note("Starting a fresh chat"))
+                                .child(side_button("stop-fresh", "Stop").on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.fresh = None;
+                                        this.writes_summary = false;
+                                        cx.notify();
+                                    },
+                                )))
+                                .into_any_element()
+                        } else {
+                            side_button("start-fresh", "Start fresh")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_fresh(fresh.clone(), window, cx)
+                                }))
+                                .into_any_element()
+                        }),
+                )
+            }
+            _ => None,
+        };
+        let is_task = matches!(page, Page::Task(_)) || self.setup.is_some();
         h_flex()
             .flex_none()
             .h(px(44.))
@@ -518,6 +666,7 @@ impl Frame {
             .border_color(cx.theme().colors().border)
             .child(title)
             .children(actions)
+            .children(buttons)
     }
 
     fn project_name(&self, project: &str, cx: &App) -> SharedString {
@@ -528,18 +677,28 @@ impl Frame {
         self.load_changes(shown, cx);
         let colors = cx.theme().colors();
         let task = &shown.row.task;
-        let (tests_icon, tests_color, tests) = match &task.tests {
-            None => (
+        let (tests_icon, tests_color, tests) = match (&task.check, &task.tests) {
+            (Some(check), _) if check.passed => (
+                IconName::Check,
+                Color::Success,
+                crate::check::passed(check, shown.pc.lowercase()),
+            ),
+            (Some(check), _) => (
+                IconName::XCircle,
+                Color::Error,
+                crate::check::passed(check, shown.pc.lowercase()),
+            ),
+            (None, None) => (
                 IconName::Info,
                 Color::Muted,
                 "No tests were run".to_string(),
             ),
-            Some(tests) if tests.failed > 0 => (
+            (None, Some(tests)) if tests.failed > 0 => (
                 IconName::XCircle,
                 Color::Error,
                 tests.label(shown.pc.lowercase()),
             ),
-            Some(tests) => (
+            (None, Some(tests)) => (
                 IconName::Check,
                 Color::Success,
                 tests.label(shown.pc.lowercase()),
@@ -848,6 +1007,11 @@ impl Render for Frame {
                 .min_h_0()
                 .child(self.about(shown, cx))
                 .children(task_bar::for_task(self, shown, cx))
+                .into_any_element(),
+            None if self.setup.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .children(self.setup.clone())
                 .into_any_element(),
             // The bars of a chat are above its message field.
             _ => div()

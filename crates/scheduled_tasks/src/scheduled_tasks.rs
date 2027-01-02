@@ -947,7 +947,8 @@ fn state_of_work(task: &orchestrator::Task, before: &RunState) -> RunState {
             Problem::Permission(_)
             | Problem::Question(_)
             | Problem::UseModel(_)
-            | Problem::Interrupted { .. } => RunState::NeedsInput,
+            | Problem::Interrupted { .. }
+            | Problem::CheckFailed => RunState::NeedsInput,
             Problem::SignIn(_) => RunState::Failed("Claude is not signed in on this PC.".into()),
             Problem::Stopped { .. } => RunState::Stopped,
             Problem::Failed(reason) => RunState::Failed(texts::sentence(reason)),

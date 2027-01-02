@@ -144,7 +144,7 @@ fn bar_of_task(shown: &Shown, cx: &App) -> Option<AnyElement> {
     let has_files = !task.files.is_empty();
     let kept = if has_files {
         format!(
-            "{} changed so far. They are kept.",
+            "{} changed so far. The changes are kept.",
             words::files(task.files.len())
         )
     } else {
@@ -193,6 +193,33 @@ fn bar_of_task(shown: &Shown, cx: &App) -> Option<AnyElement> {
                     format!("Sign in to {agent} on the {pc} first"),
                     format!("Start a chat with {agent} there and sign in. Then try again here."),
                     vec![discard(), go_on("Try again")],
+                    cx,
+                ))
+            }
+            Problem::CheckFailed => {
+                let tries = task.check.as_ref().map_or(0, |check| check.tried);
+                let title = match tries {
+                    0 => "The check fails".to_string(),
+                    1 => "The check still fails after 1 try".to_string(),
+                    tries => format!("The check still fails after {tries} tries"),
+                };
+                let mut actions = vec![discard()];
+                if has_files {
+                    actions.push(
+                        side_button("review-anyway", "Review anyway")
+                            .on_click(does(id, Act::ReviewAnyway)),
+                    );
+                }
+                actions.push(go_on("Try again"));
+                Some(bar(
+                    IconName::Warning,
+                    Color::Warning,
+                    title,
+                    format!(
+                        "{} changed on the {pc}. The changes are kept.",
+                        words::files(task.files.len())
+                    ),
+                    actions,
                     cx,
                 ))
             }

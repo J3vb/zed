@@ -1,6 +1,7 @@
 //! Splits work over chats: which tasks there are, which one may start, and what
 //! happens with the code that they write. Knows nothing about screens or models.
 
+mod check;
 mod queue;
 mod settings;
 mod store;
@@ -12,6 +13,7 @@ pub mod worktree;
 #[cfg(test)]
 mod tests;
 
+pub use check::{Check, TaskSetup};
 pub use queue::{Claim, Queue, Report, WaitingFor};
 pub use settings::{Permission, Protected, Settings, Slots};
 pub use task::{

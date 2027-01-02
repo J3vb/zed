@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    check::Check,
     settings::{Permission, Protected, Settings, Slots},
     store::Store,
     task::{Chat, Ending, Model, NewTask, Problem, State, Task, TaskId, WhenBusy, Worktree},
@@ -396,7 +397,52 @@ impl Queue {
     }
 
     pub fn made_worktree(&mut self, id: TaskId, worktree: Worktree, now: i64) -> Result<()> {
-        self.change(id, now, |task| task.worktree = Some(worktree))
+        self.change(id, now, |task| {
+            task.worktree = Some(worktree);
+            task.needs_setup = true;
+        })
+    }
+
+    /// The files are copied and the first command is done.
+    pub fn set_up(&mut self, id: TaskId, copied: Vec<String>, now: i64) -> Result<()> {
+        self.change(id, now, |task| {
+            if let Some(worktree) = &mut task.worktree {
+                worktree.copied = copied;
+            }
+            task.needs_setup = false;
+        })
+    }
+
+    /// The agent goes on with what the check found. This is not new work, so the
+    /// number of tries goes on too.
+    pub fn fixes_check(&mut self, id: TaskId, run: u32, check: Check, now: i64) -> Result<()> {
+        if !self.is_current(id, run) {
+            return Ok(());
+        }
+        self.change(id, now, |task| {
+            task.next_message = Some(check.message());
+            task.check = Some(check);
+        })
+    }
+
+    /// The person wrote while the check ran, so it has to run again later.
+    pub fn forget_check(&mut self, id: TaskId, now: i64) -> Result<()> {
+        self.change(id, now, |task| task.check = None)
+    }
+
+    /// Shows the changes, although the check fails.
+    pub fn review_anyway(&mut self, id: TaskId, now: i64) -> Result<()> {
+        let task = self.task(id)?;
+        ensure!(
+            task.state == State::NeedsInput(Problem::CheckFailed),
+            "The check of this task did not fail"
+        );
+        ensure!(!task.files.is_empty(), "This task changed no files");
+        self.change(id, now, |task| {
+            task.state = State::Review {
+                conflicts: Vec::new(),
+            };
+        })
     }
 
     /// The target branch is in the worktree now.
@@ -463,6 +509,7 @@ impl Queue {
         files: Vec<ChangedFile>,
         summary: Option<String>,
         tests: Option<TestRun>,
+        check: Option<Check>,
         now: i64,
     ) -> Result<()> {
         if !self.is_current(id, run) {
@@ -471,6 +518,8 @@ impl Queue {
         self.change(id, now, |task| {
             task.state = if files.is_empty() {
                 State::Done(Ending::NoChanges)
+            } else if check.as_ref().is_some_and(|check| !check.passed) {
+                State::NeedsInput(Problem::CheckFailed)
             } else {
                 State::Review {
                     conflicts: Vec::new(),
@@ -479,6 +528,7 @@ impl Queue {
             task.files = files;
             task.summary = summary;
             task.tests = tests;
+            task.check = check;
             task.next_message = None;
         })
     }
@@ -497,6 +547,7 @@ impl Queue {
             };
             task.run += 1;
             task.next_message = None;
+            task.check = None;
         })?;
         Ok(self.task(id)?.run)
     }
@@ -538,11 +589,16 @@ impl Queue {
                         | Problem::Failed(_)
                         | Problem::Interrupted { .. }
                         | Problem::SignIn(_)
+                        | Problem::CheckFailed
                 )
             ),
             "This task does not wait for you"
         );
         self.change(id, now, |task| {
+            let failed = task.check.take().filter(|check| !check.passed);
+            if task.state == State::NeedsInput(Problem::CheckFailed) && message.is_none() {
+                task.next_message = failed.map(|check| check.message());
+            }
             task.state = State::Waiting;
             if message.is_some() || task.next_message.is_none() {
                 task.next_message = Some(message.unwrap_or_else(|| GO_ON.to_string()));
@@ -591,6 +647,7 @@ impl Queue {
         );
         ensure!(!message.trim().is_empty(), "Say what should change first");
         self.change(id, now, |task| {
+            task.check = None;
             task.state = State::Waiting;
             task.next_message = Some(message);
         })
@@ -622,6 +679,7 @@ impl Queue {
             task.state = State::Waiting;
             task.next_message = Some(message);
             task.update_first = true;
+            task.check = None;
         })
     }
 
@@ -705,6 +763,11 @@ fn has_result(task: &Task) -> bool {
         task.state,
         State::Review { .. }
             | State::Done(_)
-            | State::NeedsInput(Problem::Failed(_) | Problem::Stopped { .. } | Problem::SignIn(_))
+            | State::NeedsInput(
+                Problem::Failed(_)
+                    | Problem::Stopped { .. }
+                    | Problem::SignIn(_)
+                    | Problem::CheckFailed
+            )
     )
 }

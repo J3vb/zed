@@ -8861,6 +8861,61 @@ impl AcpThread {
         Ok(())
     }
 
+    /// Shows that a command goes on while the agent does something else.
+    pub fn run_in_background(
+        &mut self,
+        terminal_id: acp_v2::TerminalId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let terminal = self.terminal(terminal_id)?;
+        terminal.update(cx, |terminal, cx| terminal.run_in_background(cx));
+        let exited = terminal.read(cx).wait_for_exit()?;
+        cx.spawn(async move |this, cx| {
+            let mut exited = exited.fuse();
+            loop {
+                let mut minute = cx
+                    .background_executor()
+                    .timer(Duration::from_secs(60))
+                    .fuse();
+                let has_ended = futures::select_biased! {
+                    _ = exited => true,
+                    // The chat shows how long it runs.
+                    _ = minute => false,
+                };
+                if this.update(cx, |_, cx| cx.notify()).is_err() || has_ended {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        Ok(())
+    }
+
+    /// The commands that run while the agent goes on, the oldest first.
+    pub fn background_terminals<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Entity<Terminal>> {
+        let mut terminals: Vec<_> = self
+            .terminals
+            .values()
+            .filter(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.is_in_background() && terminal.output().is_none()
+            })
+            .collect();
+        terminals.sort_by_key(|terminal| terminal.read(cx).started_at());
+        terminals.into_iter()
+    }
+
+    pub fn stop_background_terminals(&self, cx: &mut App) {
+        let terminals: Vec<_> = self.background_terminals(cx).cloned().collect();
+        for terminal in terminals {
+            terminal.update(cx, |terminal, cx| terminal.kill(cx));
+        }
+    }
+
     pub fn release_terminal(
         &mut self,
         terminal_id: acp_v2::TerminalId,

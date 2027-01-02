@@ -1,5 +1,6 @@
 mod apply_code_action_tool;
 mod ask_user_tool;
+mod background_command_tool;
 mod context_server_registry;
 mod copy_path_tool;
 mod create_directory_tool;
@@ -26,6 +27,7 @@ mod spawn_agent_tool;
 mod symbol_locator;
 mod terminal_tool;
 mod tool_permissions;
+mod update_plan_tool;
 mod web_search_tool;
 mod write_file_tool;
 
@@ -72,6 +74,7 @@ where
 
 pub use apply_code_action_tool::*;
 pub use ask_user_tool::*;
+pub use background_command_tool::*;
 pub use context_server_registry::*;
 pub use copy_path_tool::*;
 pub use create_directory_tool::*;
@@ -96,6 +99,7 @@ pub use symbol_locator::*;
 
 pub use terminal_tool::*;
 pub use tool_permissions::*;
+pub use update_plan_tool::*;
 pub use web_search_tool::*;
 pub use write_file_tool::*;
 
@@ -199,6 +203,7 @@ macro_rules! tools {
 tools! {
     ApplyCodeActionTool,
     AskUserTool,
+    BackgroundCommandTool,
     CopyPathTool,
     CreateDirectoryTool,
     CreateThreadTool,
@@ -219,6 +224,7 @@ tools! {
     SkillTool,
     SpawnAgentTool,
     TerminalTool,
+    UpdatePlanTool,
     WebSearchTool,
     WriteFileTool,
 }
@@ -252,14 +258,15 @@ pub(crate) fn is_allowed_unattended(tool_name: &str, may: agent_settings::May) -
         | GoToDefinitionTool::NAME
         | GrepTool::NAME
         | ListDirectoryTool::NAME
-        | ReadFileTool::NAME => true,
+        | ReadFileTool::NAME
+        | UpdatePlanTool::NAME => true,
         CopyPathTool::NAME
         | CreateDirectoryTool::NAME
         | DeletePathTool::NAME
         | EditFileTool::NAME
         | MovePathTool::NAME
         | WriteFileTool::NAME => may.change_files,
-        TerminalTool::NAME => may.run_commands,
+        TerminalTool::NAME | BackgroundCommandTool::NAME => may.run_commands,
         FetchTool::NAME | WebSearchTool::NAME => may.use_internet,
         // Among others `RenameTool`: a language server decides which files that changes.
         _ => false,
@@ -304,7 +311,12 @@ mod tests {
 
         // Every other built-in tool, and unknown (e.g. MCP) tools, are allowed.
         for name in ALL_TOOL_NAMES {
-            let expected = *name != FetchTool::NAME && *name != TerminalTool::NAME;
+            let expected = ![
+                FetchTool::NAME,
+                TerminalTool::NAME,
+                BackgroundCommandTool::NAME,
+            ]
+            .contains(name);
             assert_eq!(
                 tool_allowed_in_restricted_mode(name),
                 expected,

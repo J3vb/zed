@@ -99,6 +99,12 @@ Executes shell commands and returns the combined output, creating a new shell pr
 
 **Example:** After editing a Rust file, run `cargo test --package my_crate 2>&1 | tail -30` to confirm the changes don't break existing tests. Or run `git diff --stat` to review which files have been modified before wrapping up a task.
 
+Set `background` for a command that does not end by itself, such as a development server. The agent then goes on with its work. The command shows above the message box, where you can read its log or stop it. It also stops when you close the conversation. Subagents cannot start commands in the background.
+
+### `background_command`
+
+Reads the last output of a command that runs in the background, or stops it.
+
 ## Other Tools
 
 ### `skill`
@@ -106,6 +112,10 @@ Executes shell commands and returns the combined output, creating a new shell pr
 Loads instructions from an available [Skill](./skills.md) so the agent can follow project-specific or workflow-specific guidance. Skills can also be invoked by you directly with slash commands.
 
 **Example:** When a repository has a skill for release-note writing, the agent can load that skill before drafting release notes so it follows the local format.
+
+### `update_plan`
+
+Writes the to-do list of the agent, which you see above the message box. The agent uses it for work with three or more steps.
 
 ### `spawn_agent`
 

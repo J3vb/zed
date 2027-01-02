@@ -349,7 +349,7 @@ pub enum SandboxNotAppliedReason {
 
 /// The live sandbox kept alive for its per-command resources (the network proxy
 /// and, on macOS, the Seatbelt policy file) until the terminal exits.
-type SandboxConfigHandle = sandbox::Sandbox;
+pub type SandboxConfigHandle = sandbox::Sandbox;
 
 /// Wrap `(program, args)` for sandboxed execution, returning the wrapped
 /// invocation (program, argv, env) plus the live [`sandbox::Sandbox`] that must
@@ -359,7 +359,7 @@ type SandboxConfigHandle = sandbox::Sandbox;
 /// The sandbox owns the network proxy (for restricted-network policies) and any
 /// per-command policy file; the env it returns already routes through that
 /// proxy when applicable.
-pub(crate) async fn prepare_sandbox_wrap(
+pub async fn prepare_sandbox_wrap(
     program: String,
     args: Vec<String>,
     cwd: Option<PathBuf>,
@@ -410,6 +410,7 @@ pub struct Terminal {
     /// sandboxed or after it finishes. Dropping it tears down the proxy on a
     /// background thread (see `sandbox::Sandbox`'s `Drop`).
     _sandbox: Option<SandboxConfigHandle>,
+    in_background: bool,
 }
 
 enum TerminalExecution {
@@ -548,6 +549,7 @@ impl Terminal {
         Self {
             id,
             _sandbox: sandbox,
+            in_background: false,
             command: cx.new(|cx| {
                 Markdown::new(
                     format!("```\n{}\n```", command_label).into(),
@@ -626,6 +628,7 @@ impl Terminal {
             }),
             user_stopped: Arc::new(AtomicBool::new(false)),
             _sandbox: None,
+            in_background: false,
         }
     }
 
@@ -669,6 +672,16 @@ impl Terminal {
     /// Returns whether this terminal was stopped by explicit user action.
     pub fn was_stopped_by_user(&self) -> bool {
         self.user_stopped.load(Ordering::SeqCst)
+    }
+
+    /// The agent does not wait for this command.
+    pub fn is_in_background(&self) -> bool {
+        self.in_background
+    }
+
+    pub(crate) fn run_in_background(&mut self, cx: &mut Context<Self>) {
+        self.in_background = true;
+        cx.notify();
     }
 
     pub fn current_output(&self, cx: &App) -> ProcessOutput {
@@ -1012,7 +1025,7 @@ pub async fn create_terminal_entity(
 }
 
 // Disable pagers so agent/terminal commands don't hang behind interactive UIs
-pub(crate) fn disable_pagers_through_env(env: &mut collections::HashMap<String, String>) {
+pub fn disable_pagers_through_env(env: &mut collections::HashMap<String, String>) {
     env.insert("PAGER".into(), "".into());
     // Override user core.pager (e.g. delta) which Git prefers over PAGER
     env.insert("GIT_PAGER".into(), "cat".into());
