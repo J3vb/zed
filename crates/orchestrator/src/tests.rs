@@ -593,6 +593,42 @@ fn test_a_project_without_git_says_so() {
 }
 
 #[test]
+fn test_putting_a_project_in_git_lets_tasks_start() {
+    smol::block_on(async {
+        let repository = Repository(tempfile::tempdir().unwrap());
+        let project = repository.project();
+        fs::create_dir(&project).unwrap();
+        repository.write("main.cpp", "int main() {}\n");
+        repository.write(".env", "KEY=<token>\n");
+        assert!(!worktree::can_copy(&project).await.unwrap());
+
+        // A repository without a commit is not enough.
+        repository.git(&["init", "--quiet"]);
+        repository.git(&["config", "user.name", "Test"]);
+        repository.git(&["config", "user.email", "test@example.com"]);
+        assert!(!worktree::can_copy(&project).await.unwrap());
+        let config = repository.read(".git/config");
+        fs::remove_dir_all(project.join(".git")).unwrap();
+
+        // Git asks for a name when the person never gave one.
+        if worktree::put_in_git(&project).await.is_err() {
+            fs::write(project.join(".git/config"), config).unwrap();
+            worktree::put_in_git(&project).await.unwrap();
+        }
+        assert!(worktree::can_copy(&project).await.unwrap());
+        assert_eq!(repository.git(&["ls-files"]), ".gitignore\nmain.cpp");
+        let first = repository.git(&["rev-parse", "HEAD"]);
+        worktree::put_in_git(&project).await.unwrap();
+        assert_eq!(repository.git(&["rev-parse", "HEAD"]), first);
+
+        let worktree = worktree::create(&project, &repository.worktrees(), Uuid::new_v4())
+            .await
+            .unwrap();
+        assert!(Path::new(&worktree.path).join("main.cpp").exists());
+    });
+}
+
+#[test]
 fn test_push_never_overwrites_what_someone_else_sent() {
     smol::block_on(async {
         let repository = Repository::new();

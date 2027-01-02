@@ -7,7 +7,7 @@ use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, SharedString, Task, WeakEntity};
 use language_model::LanguageModelToolResultContent;
-use orchestrator::{Kind, Model, NewTask, Permission, Protected, TaskId};
+use orchestrator::{Kind, Model, NewTask, Permission, Protected, TaskId, worktree};
 use pc_link::PcKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,48 @@ impl Tools {
             })
             .await?;
         Ok(shown)
+    }
+
+    /// Each task works in a copy that Git makes, so without Git none can start.
+    async fn ask_to_put_in_git(
+        &self,
+        tool: &str,
+        events: &ToolCallEventStream,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let folder = self.orchestrator()?.read_with(cx, |orchestrator, _| {
+            orchestrator.project_folder(&self.project)
+        });
+        // The other PC looks after its own copy of the project.
+        let Ok(folder) = folder else {
+            return Ok(());
+        };
+        let can_copy = cx
+            .background_spawn({
+                let folder = folder.clone();
+                async move { worktree::can_copy(&folder).await }
+            })
+            .await?;
+        if can_copy {
+            return Ok(());
+        }
+        cx.update(|cx| {
+            let context =
+                ToolPermissionContext::new(tool, vec![folder.display().to_string()]).once_only();
+            events.authorize_always_prompt(
+                "Tasks need this project in Git. Make a first commit with its files? \
+                 It stays on this PC.",
+                context,
+                cx,
+            )
+        })
+        .await
+        .context(
+            "No task can start, because this project has no commit in Git. \
+             Tell the person, and do not do the work yourself",
+        )?;
+        cx.background_spawn(async move { worktree::put_in_git(&folder).await })
+            .await
     }
 
     async fn ask_permission(
@@ -242,13 +284,16 @@ fn find_model(name: &str, models: &[Model]) -> Result<Model> {
 async fn start_tasks(
     tools: &Tools,
     input: StartTasksInput,
-    _: &ToolCallEventStream,
+    events: &ToolCallEventStream,
     cx: &mut AsyncApp,
 ) -> Result<String> {
     if input.tasks.is_empty() {
         bail!("Give at least one task");
     }
     let orchestrator = tools.orchestrator()?;
+    tools
+        .ask_to_put_in_git(StartTasks::NAME, events, cx)
+        .await?;
     let request = Some(Uuid::new_v4());
     let mut started: Vec<(String, TaskId)> = Vec::new();
     let mut answer = String::from("Started:\n");
@@ -420,9 +465,13 @@ tool!(
 async fn message_task(
     tools: &Tools,
     input: MessageTaskInput,
-    _: &ToolCallEventStream,
+    events: &ToolCallEventStream,
     cx: &mut AsyncApp,
 ) -> Result<String> {
+    // It can be a task that did not start because of this.
+    tools
+        .ask_to_put_in_git(MessageTask::NAME, events, cx)
+        .await?;
     let shown = tools
         .act(&input.task, Act::Message(input.message), cx)
         .await?;
