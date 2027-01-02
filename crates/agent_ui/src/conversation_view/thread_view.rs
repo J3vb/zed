@@ -5875,6 +5875,12 @@ impl ThreadView {
         let profile_note = cx
             .try_global::<super::ProfileNote>()
             .and_then(|note| note.0(&self.thread, cx));
+        // Its role decides what it can do, so a profile would change nothing.
+        let profile_selector = self.profile_selector.clone().filter(|_| {
+            !self
+                .as_native_thread(cx)
+                .is_some_and(|thread| thread.read(cx).has_role())
+        });
         let message_box_buttons: Vec<AnyElement> = cx
             .try_global::<super::MessageBoxButtons>()
             .filter(|_| !self.is_subagent())
@@ -5991,7 +5997,7 @@ impl ThreadView {
                                     .children(message_box_buttons)
                                     .map(|this| match profile_note {
                                         Some(note) => this.child(note),
-                                        None => this.children(self.profile_selector.clone()),
+                                        None => this.children(profile_selector),
                                     })
                                     .map(|this| match self.config_options_view.clone() {
                                         Some(config_view) => this

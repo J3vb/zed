@@ -84,6 +84,32 @@ async fn git(folder: &Path, arguments: &[&str]) -> Result<String> {
     bail!("{}", output.reason())
 }
 
+async fn has_commit(project: &Path) -> Result<bool> {
+    let output = run(
+        project,
+        None,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .await?;
+    Ok(output.success)
+}
+
+async fn is_in_git(project: &Path) -> Result<bool> {
+    let output = run(project, None, &["rev-parse", "--is-inside-work-tree"]).await?;
+    // Git can also refuse a project that it does know.
+    ensure!(
+        output.success || output.error.contains("not a git repository"),
+        "{}",
+        output.reason()
+    );
+    Ok(output.success)
+}
+
+/// Whether tasks can start from this project: they need a commit to copy.
+pub async fn can_copy(project: &Path) -> Result<bool> {
+    Ok(is_in_git(project).await? && has_commit(project).await?)
+}
+
 /// Makes a new branch and folder from what is committed in `project` now.
 /// `folder` is where all worktrees are.
 pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktree> {
@@ -97,13 +123,7 @@ pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktre
         "Choose a branch in the Git panel first, so Zed knows where the changes go"
     );
     ensure!(
-        run(
-            project,
-            None,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
-        )
-        .await?
-        .success,
+        has_commit(project).await?,
         "Make a first commit in this project, so that a task can start from it"
     );
     let short = id.simple().to_string()[..8].to_string();
