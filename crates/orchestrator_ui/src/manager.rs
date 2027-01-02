@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use agent_ui::thread_metadata_store::ThreadMetadataStore;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use chrono::Utc;
 use collections::{HashMap, HashSet};
@@ -102,6 +103,8 @@ pub struct Orchestrator {
     runs_on: Option<PcKind>,
     pub(crate) projects: HashMap<PathBuf, ProjectFolder>,
     looking_up: HashSet<PathBuf>,
+    /// When the names of the projects were looked up the last time.
+    named: Option<std::time::Instant>,
     pub(crate) plans: crate::plans::PlanReader,
     /// Coordinators that were opened since Zed started.
     pub(crate) new_coordinators:
@@ -132,7 +135,7 @@ impl Orchestrator {
             .map(|orchestrator| orchestrator.0.clone())
     }
 
-    fn new(queue: Queue, folder: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(queue: Queue, folder: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         if let Some(link) = PcLink::global(cx) {
             let this = cx.weak_entity();
@@ -178,12 +181,15 @@ impl Orchestrator {
             new_coordinators: HashMap::default(),
             tidied: HashSet::default(),
             looking_up: HashSet::default(),
+            named: None,
             plans: Default::default(),
             _loop: Self::keep_working(woken, cx),
             wake,
             _subscriptions: subscriptions,
         };
+        this.use_new_names();
         this.limit_agents(cx);
+        crate::earlier::tidy(cx);
         if this.is_connected(cx) {
             this.connected(cx);
         }
@@ -257,6 +263,10 @@ impl Orchestrator {
                         this.start_tasks(cx);
                         this.tidy(cx);
                     }
+                    this.refresh_names(cx);
+                    if this.is_paired(cx) {
+                        this.agree(cx);
+                    }
                     this.tell_coordinators(cx);
                     this.plans.refresh(cx);
                     cx.notify();
@@ -274,7 +284,13 @@ impl Orchestrator {
                     return;
                 };
                 sent = match asking.await {
-                    Ok(_) => Some(board),
+                    Ok(there) => {
+                        let got = this.update(cx, |this, cx| this.got_board(there, cx));
+                        if got.is_err() {
+                            return;
+                        }
+                        Some(board)
+                    }
                     Err(error) => {
                         log::debug!("orchestrator: the other PC did not get the tasks: {error:#}");
                         None
@@ -347,7 +363,7 @@ impl Orchestrator {
         self.queue.set_note(UNSENT_NOTE, &self.unsent).log_err();
     }
 
-    fn board(&self, cx: &App) -> Board {
+    pub(crate) fn board(&self, cx: &App) -> Board {
         let mut older = BTreeMap::<String, usize>::new();
         let mut done = 0;
         let mut rows: Vec<Row> = Vec::new();
@@ -365,6 +381,7 @@ impl Orchestrator {
         Board {
             rows,
             older,
+            names: self.queue.names().clone(),
             coordinators: self
                 .queue
                 .coordinators()
@@ -395,6 +412,7 @@ impl Orchestrator {
 
     /// The tasks of a project on both PCs, the oldest first.
     pub fn tasks(&self, project: &str, cx: &App) -> Vec<Shown> {
+        let project = self.queue.name_of(project);
         let this_pc = self.this_pc(cx);
         let there = other_pc(this_pc);
         let off_since = self.other_off_since(cx);
@@ -436,6 +454,7 @@ impl Orchestrator {
 
     /// Done tasks that are not in [`Self::tasks`].
     pub fn older_tasks(&self, project: &str) -> usize {
+        let project = self.queue.name_of(project);
         self.other.older.get(project).copied().unwrap_or(0)
     }
 
@@ -483,6 +502,12 @@ impl Orchestrator {
             .coordinators()
             .find(|(_, chat)| chat.agent == agent && chat.session == session)
             .map(|(project, _)| project.as_str())
+    }
+
+    /// Whether this chat is a coordinator on one of the PCs.
+    pub(crate) fn is_coordinator(&self, chat: &Chat) -> bool {
+        self.queue.coordinators().any(|(_, known)| known == chat)
+            || self.other.coordinators.values().any(|known| known == chat)
     }
 
     /// How long the other PC is off, as far as this one knows.
@@ -546,6 +571,7 @@ impl Orchestrator {
     }
 
     pub fn project_name(&self, project: &str) -> SharedString {
+        let project = self.queue.name_of(project);
         self.projects
             .values()
             .find(|known| known.key == project)
@@ -575,10 +601,20 @@ impl Orchestrator {
     }
 
     pub fn task_setup(&self, project: &str) -> TaskSetup {
-        note(&self.queue, &format!("{SETUP_NOTE}{project}"))
+        let project = self.queue.name_of(project);
+        let names = self.queue.names().iter();
+        let old = names.filter(|(_, new)| *new == project).map(|(old, _)| old);
+        std::iter::once(project)
+            .chain(old.map(String::as_str))
+            .find_map(|name| {
+                let setup = self.queue.note(&format!("{SETUP_NOTE}{name}"));
+                setup.log_err().flatten()
+            })
+            .unwrap_or_default()
     }
 
     pub fn set_task_setup(&self, project: &str, setup: &TaskSetup) -> Result<()> {
+        let project = self.queue.name_of(project);
         self.queue
             .set_note(&format!("{SETUP_NOTE}{project}"), setup)
     }
@@ -640,6 +676,7 @@ impl Orchestrator {
                 }],
             )]),
         };
+        let chats = ThreadMetadataStore::try_global(cx);
         cx.spawn(async move |this, cx| {
             let project = describing
                 .await
@@ -647,11 +684,13 @@ impl Orchestrator {
                 .flat_map(|(_, folders)| folders)
                 .next()
                 .context("this project has no folder")?;
+            // A new name can bring two coordinators together.
+            if let Some(chats) = chats {
+                chats.read_with(cx, |chats, _| chats.reload_task()).await;
+            }
             this.update(cx, |this, cx| {
                 this.looking_up.remove(&folder);
-                this.queue
-                    .set_folder(&project.key, &folder.to_string_lossy())?;
-                this.projects.insert(folder, project.clone());
+                let project = this.found_project(&folder, project, cx)?;
                 cx.notify();
                 Ok(project)
             })?
@@ -661,10 +700,11 @@ impl Orchestrator {
     /// Makes a task on one of the PCs. It waits when that PC is off.
     pub fn add(
         &mut self,
-        new: NewTask,
+        mut new: NewTask,
         pc: PcKind,
         cx: &mut Context<Self>,
     ) -> Task<Result<TaskId>> {
+        new.project = self.queue.name_of(&new.project).to_string();
         let (this_pc, added) = (self.this_pc(cx), now());
         // The code of the other task is on the PC where that one runs.
         let pc = new
@@ -684,7 +724,8 @@ impl Orchestrator {
         else {
             return Task::ready(Err(anyhow!("This project is not open")));
         };
-        if folder.git_address.is_none() {
+        // This PC can have the project without Git, while the other one has it from there.
+        if folder.git_address.is_none() && !folder.key.starts_with("git:") {
             return Task::ready(Err(anyhow!(
                 "The {} can only work on projects that are on GitHub or another Git server",
                 pc.lowercase()
@@ -897,6 +938,7 @@ impl Orchestrator {
 
     /// Approved work that is not on GitHub yet, and the PC that has it.
     pub fn to_push(&self, project: &str, cx: &App) -> Vec<(PcKind, ToPush)> {
+        let project = self.queue.name_of(project);
         let this_pc = self.this_pc(cx);
         let there = self
             .is_connected(cx)
@@ -918,7 +960,7 @@ impl Orchestrator {
         is_wanted: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let project = project.to_string();
+        let project = self.queue.name_of(project).to_string();
         if pc != self.this_pc(cx) {
             let ask = if is_wanted {
                 Ask::Push { project }
@@ -1233,40 +1275,205 @@ impl Orchestrator {
         }
     }
 
-    fn got_board(&mut self, board: Board, cx: &mut Context<Self>) {
+    pub(crate) fn got_board(&mut self, mut board: Board, cx: &mut Context<Self>) {
+        board.use_new_names(&self.queue);
         if !board.old_coordinators.is_subset(&self.old_coordinators) {
             self.old_coordinators
                 .extend(board.old_coordinators.iter().cloned());
             self.save_old_coordinators();
-        }
-        for (project, chat) in &board.coordinators {
-            if self.old_coordinators.contains(&chat.session) {
-                continue;
-            }
-            let is_new = match self.queue.coordinator(project) {
-                None => true,
-                Some(known) if self.old_coordinators.contains(&known.session) => true,
-                // Both PCs made one while they were apart. They have to agree on one.
-                Some(known) => {
-                    known != chat
-                        && crate::open::is_here(chat, cx)
-                        && if crate::open::is_here(known, cx) {
-                            chat.session < known.session
-                        } else {
-                            !self.has_unsent_text(project, cx)
-                        }
-                }
-            };
-            if is_new {
-                self.queue.set_coordinator(project, chat.clone()).log_err();
-            }
         }
         if self.other != board {
             // A slot can be free now.
             self.changed(cx);
             self.queue.set_note(BOARD_NOTE, &board).log_err();
             self.other = board;
+            self.agree(cx);
             cx.notify();
+        }
+    }
+
+    /// Takes over what the other PC knows about names and coordinators. The chat of
+    /// its coordinator can arrive later than its board, so this looks each time.
+    pub(crate) fn agree(&mut self, cx: &mut Context<Self>) {
+        let has_chats =
+            ThreadMetadataStore::try_global(cx).is_some_and(|chats| chats.read(cx).is_loaded());
+        if !has_chats {
+            return;
+        }
+        for (old, new) in self.other.names.clone() {
+            self.rename_project(&old, &new, cx).log_err();
+        }
+        for (project, chat) in self.other.coordinators.clone() {
+            if self.old_coordinators.contains(&chat.session) {
+                continue;
+            }
+            let known = self.queue.coordinator(&project).cloned();
+            let is_new = match &known {
+                None => true,
+                Some(known) if self.old_coordinators.contains(&known.session) => true,
+                // Both PCs made one while they were apart. They have to agree on one.
+                Some(known) => {
+                    *known != chat
+                        && crate::open::is_here(&chat, cx)
+                        && if crate::open::is_here(known, cx) {
+                            chat.session < known.session
+                        } else {
+                            !self.has_unsent_text(&project, cx)
+                        }
+                }
+            };
+            if !is_new {
+                continue;
+            }
+            let result = self.queue.set_coordinator(&project, chat);
+            if result.log_err().is_some()
+                && let Some(known) = known
+            {
+                crate::earlier::name(&known, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Looks whether a project got a Git address, and with that another name.
+    fn refresh_names(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let is_due = self
+            .named
+            .is_none_or(|named| now.saturating_duration_since(named) >= LOOK_AGAIN);
+        let Some(sync) = PcSync::global(cx).filter(|_| is_due && !self.projects.is_empty()) else {
+            return;
+        };
+        self.named = Some(now);
+        let folders = self
+            .projects
+            .keys()
+            .map(|folder| PathList::new(std::slice::from_ref(folder)))
+            .collect();
+        let describing = sync.read(cx).describe(folders, cx);
+        cx.spawn(async move |this, cx| {
+            let found = describing.await;
+            this.update(cx, |this, cx| {
+                for (paths, projects) in found {
+                    let (Some(folder), Some(project)) =
+                        (paths.paths().first(), projects.into_iter().next())
+                    else {
+                        continue;
+                    };
+                    let is_same = this.projects.get(folder).is_some_and(|known| {
+                        known.key == this.queue.name_of(&project.key)
+                            && known.git_address == project.git_address
+                    });
+                    if !is_same {
+                        this.found_project(folder, project, cx).log_err();
+                        this.changed(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Remembers a project, together with what it had under an earlier name.
+    pub(crate) fn found_project(
+        &mut self,
+        folder: &Path,
+        mut project: ProjectFolder,
+        cx: &mut Context<Self>,
+    ) -> Result<ProjectFolder> {
+        if project.key.starts_with("git:") {
+            for old in &project.old_keys {
+                self.rename_project(old, &project.key, cx)?;
+            }
+        }
+        project.key = self.queue.name_of(&project.key).to_string();
+        self.queue
+            .set_folder(&project.key, &folder.to_string_lossy())?;
+        self.projects.insert(folder.to_path_buf(), project.clone());
+        Ok(project)
+    }
+
+    fn rename_project(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> Result<()> {
+        // A project only changes its name when it gets a Git address.
+        if !old.starts_with("pc:") || !new.starts_with("git:") {
+            return Ok(());
+        }
+        let coordinators = (
+            self.queue.coordinator(old).cloned(),
+            self.queue.coordinator(new).cloned(),
+        );
+        let (stays, goes) = match coordinators {
+            (Some(one), Some(other)) if one != other => {
+                // One without messages is not worth keeping.
+                let key = |chat: &Chat, cx: &App| {
+                    let is_empty = !crate::open::is_here(chat, cx);
+                    (is_empty, chat.session.clone())
+                };
+                if key(&one, cx) < key(&other, cx) {
+                    (Some(one), Some(other))
+                } else {
+                    (Some(other), Some(one))
+                }
+            }
+            (one, other) => (one.or(other), None),
+        };
+        if !self.queue.rename_project(old, new, stays)? {
+            return Ok(());
+        }
+        log::info!("orchestrator: a project got a Git address and another name");
+        if let Some(goes) = goes {
+            crate::earlier::name(&goes, cx);
+        }
+        self.use_new_names();
+        self.changed(cx);
+        Ok(())
+    }
+
+    fn use_new_names(&mut self) {
+        let Self { queue, .. } = self;
+        let rename = |name: &mut String| {
+            let new = queue.name_of(name);
+            let is_old = new != name;
+            if is_old {
+                *name = new.to_string();
+            }
+            is_old
+        };
+        for project in self.projects.values_mut() {
+            rename(&mut project.key);
+        }
+        let mut unsent_changed = false;
+        for unsent in &mut self.unsent {
+            let old = unsent.folder.key.clone();
+            rename(&mut unsent.row.task.project);
+            rename(&mut unsent.new.project);
+            if rename(&mut unsent.folder.key) {
+                unsent.folder.old_keys.push(old);
+                unsent_changed = true;
+            }
+        }
+        let mut left_changed = false;
+        for left in &mut self.left_behind {
+            left_changed |= rename(&mut left.project);
+        }
+        let to_push_changed = rename_keys(&mut self.to_push, queue, |known, more| {
+            known.changes += more.changes;
+        });
+        let new_coordinators = std::mem::take(&mut self.new_coordinators);
+        for (mut project, chat) in new_coordinators {
+            rename(&mut project);
+            self.new_coordinators.entry(project).or_insert(chat);
+        }
+        self.other.use_new_names(queue);
+        if unsent_changed {
+            self.save_unsent();
+        }
+        if left_changed {
+            self.save_left_behind();
+        }
+        if to_push_changed {
+            self.save_to_push();
         }
     }
 
@@ -1317,6 +1524,31 @@ impl Orchestrator {
     }
 }
 
+/// Gives what is kept for each project to the new names.
+pub(crate) fn rename_keys<T>(
+    map: &mut BTreeMap<String, T>,
+    queue: &Queue,
+    add: impl Fn(&mut T, T),
+) -> bool {
+    let old: Vec<String> = map
+        .keys()
+        .filter(|project| queue.name_of(project) != project.as_str())
+        .cloned()
+        .collect();
+    for project in &old {
+        let Some(value) = map.remove(project) else {
+            continue;
+        };
+        match map.entry(queue.name_of(project).to_string()) {
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(value);
+            }
+            std::collections::btree_map::Entry::Occupied(mut known) => add(known.get_mut(), value),
+        }
+    }
+    !old.is_empty()
+}
+
 fn note<T: serde::de::DeserializeOwned + Default>(queue: &Queue, name: &str) -> T {
     queue.note(name).log_err().flatten().unwrap_or_default()
 }
@@ -1345,7 +1577,11 @@ async fn answer(this: Entity<Orchestrator>, ask: Ask, cx: &mut AsyncApp) -> Resu
                 .await?;
             serde_json::to_vec(&())?
         }
-        Ask::Add { id, task, folder } => {
+        Ask::Add {
+            id,
+            task,
+            mut folder,
+        } => {
             let sync = cx
                 .update(|cx| PcSync::global(cx))
                 .context("the PCs are not connected")?;
@@ -1355,6 +1591,7 @@ async fn answer(this: Entity<Orchestrator>, ask: Ask, cx: &mut AsyncApp) -> Resu
             this.update(cx, |this, cx| {
                 this.queue
                     .set_folder(&task.project, &path.to_string_lossy())?;
+                folder.key = this.queue.name_of(&folder.key).to_string();
                 this.projects.insert(path, folder);
                 this.remember_asked_there(task.request);
                 this.queue.add_as(id, *task, now())?;

@@ -390,7 +390,7 @@ pub(crate) fn remove(
 pub(crate) async fn take(
     orchestrator: &Entity<Orchestrator>,
     mut task: Work,
-    folder: ProjectFolder,
+    mut folder: ProjectFolder,
     coordinator: Option<Chat>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
@@ -425,7 +425,8 @@ pub(crate) async fn take(
         task.needs_setup = true;
     }
     orchestrator.update(cx, |orchestrator, cx| {
-        let key = task.project.clone();
+        let key = orchestrator.queue.name_of(&task.project).to_string();
+        folder.key = key.clone();
         orchestrator
             .queue
             .set_folder(&key, &project.to_string_lossy())?;

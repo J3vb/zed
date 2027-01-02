@@ -106,6 +106,8 @@ pub async fn run(
             .extend(problem.map(|problem| (id.to_string(), problem)));
         is_new
     });
+    // A project that got another name is there under the new one before the old one goes.
+    steps.sort_by_key(|(_, step)| matches!(step, Step::DeleteHere | Step::DeleteThere));
     let count = steps.len();
     for (done, (id, step)) in steps.into_iter().enumerate() {
         here.progress(count - done, cx);
