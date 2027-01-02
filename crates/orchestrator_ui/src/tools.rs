@@ -78,8 +78,8 @@ impl Tools {
         ensure!(
             can_copy,
             "No task can start, because this project has no commit in Git yet. Do not do the \
-             work yourself. Tell the person to open the Git panel, click Initialize Repository, \
-             make a first commit without passwords or keys in it, and then ask again"
+             work yourself. Tell the person to open Projects in the left menu, click Put on Git \
+             next to this project, and then ask again"
         );
         Ok(())
     }
