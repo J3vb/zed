@@ -10,6 +10,10 @@ Every project has a **Coordinator** in the project list. It is a chat that split
 4. **Approve** merges the changes into the branch where the task started. **Ask for changes** lets the task go on. **Discard** throws the changes away.
 5. Nothing goes to GitHub until you click **Push**, or say so in the Coordinator.
 
+The Coordinator can only read the project and start tasks. It can not change files, run commands or use the internet, so that work always goes to a task. That is why it has no Write or Ask button.
+
+Tasks need a project in Git with at least one commit. When yours has none, the Coordinator says so and starts nothing.
+
 A task starts from the last commit of your branch. Files that you did not commit are not in it.
 
 ## Models
