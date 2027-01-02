@@ -10,7 +10,7 @@ use agent::ZED_AGENT_ID;
 use agent_client_protocol::v2::schema as acp;
 use agent_settings::{AgentProfileId, AgentSettings};
 use agent_ui::thread_metadata_store::ThreadMetadataStore;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashSet;
 use futures::{FutureExt as _, select_biased};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
@@ -34,6 +34,7 @@ use crate::{
 };
 
 const PROFILE: &str = "write";
+const SHOWN_LINES: usize = 6;
 const LOOK_AT_STOP: Duration = Duration::from_millis(300);
 
 pub(crate) struct RunningTask {
@@ -269,11 +270,12 @@ async fn set_up(
                 _ = timer => ensure_wanted(this, id, run, cx)?,
             }
         };
-        ensure!(
-            ran.passed,
-            "the first command of this project failed: {command}\n{}",
-            ran.output
-        );
+        if !ran.passed {
+            // The person reads this in a small bar, and the reason is mostly at the end.
+            let lines: Vec<_> = ran.output.lines().collect();
+            let end = lines[lines.len().saturating_sub(SHOWN_LINES)..].join("\n");
+            bail!("The first command in Task setup failed: {command}\n{end}");
+        }
         message
     };
     this.update(cx, |this, cx| {
