@@ -109,6 +109,8 @@ struct Connection {
 /// Tracks the llama.cpp server and its models for the Local Agents page and the
 /// agent panel's new thread menu.
 pub(crate) struct LocalModelStore {
+    /// Where llama.cpp on this PC puts what it downloads.
+    download_folder: Option<PathBuf>,
     credentials_provider: Arc<dyn CredentialsProvider>,
     api_key_state: ApiKeyState,
     api_url: SharedString,
@@ -249,6 +251,7 @@ impl LocalModelStore {
             }),
         ];
         let mut this = Self {
+            download_folder: download_folder(),
             credentials_provider: zed_credentials_provider::global(cx),
             api_key_state: ApiKeyState::new(api_url.clone(), API_KEY_ENV_VAR.clone()),
             api_url,
@@ -453,10 +456,11 @@ impl LocalModelStore {
             .models_dir
             .as_ref()
             .map(PathBuf::from);
+        let download_folder = self.download_folder.clone();
         cx.spawn(async move |this, cx| {
             let folder = cx
                 .background_spawn(async move {
-                    [download_folder(), own_folder]
+                    [download_folder, own_folder]
                         .into_iter()
                         .flatten()
                         .find(|folder| folder.is_dir())
@@ -645,6 +649,11 @@ impl LocalModelStore {
     /// Memory of this computer, unless the server runs on another one.
     pub fn hardware(&self) -> Option<&Hardware> {
         self.hardware.as_ref().filter(|_| self.is_local())
+    }
+
+    #[cfg(test)]
+    pub fn set_download_folder(&mut self, folder: Option<PathBuf>) {
+        self.download_folder = folder;
     }
 
     #[cfg(test)]

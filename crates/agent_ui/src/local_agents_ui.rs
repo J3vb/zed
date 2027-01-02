@@ -1777,12 +1777,21 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        page.update(cx, |page, cx| {
-            page.store
-                .update(cx, |store, cx| store.open_model_folder(cx))
-        });
-        cx.run_until_parked();
-        assert_eq!(cx.opened_path().as_deref(), Some(folder.path()));
+        let downloads = tempfile::tempdir().expect("folder");
+        let missing = downloads.path().join("missing");
+        for (download_folder, expected) in [
+            (missing.as_path(), folder.path()),
+            (downloads.path(), downloads.path()),
+        ] {
+            page.update(cx, |page, cx| {
+                page.store.update(cx, |store, cx| {
+                    store.set_download_folder(Some(download_folder.to_path_buf()));
+                    store.open_model_folder(cx)
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.opened_path().as_deref(), Some(expected));
+        }
     }
 
     #[gpui::test]
