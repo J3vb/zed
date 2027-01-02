@@ -44,7 +44,7 @@ pub(crate) fn name(chat: &Chat, cx: &mut App) {
 }
 
 /// Removes coordinators of this project to which nothing was ever sent. Returns what
-/// the person typed in the newest one.
+/// the person typed in them, the newest first.
 pub(crate) fn take_unsent(folders: &[Arc<Path>], cx: &mut App) -> Option<Vec<acp::ContentBlock>> {
     let store = ThreadMetadataStore::try_global(cx)?;
     let mut empty: Vec<_> = store
@@ -61,15 +61,24 @@ pub(crate) fn take_unsent(folders: &[Arc<Path>], cx: &mut App) -> Option<Vec<acp
         .map(|chat| (chat.updated_at, chat.thread_id))
         .collect();
     empty.sort_by_key(|(updated_at, _)| std::cmp::Reverse(*updated_at));
-    let typed = empty.iter().find_map(|(_, thread)| {
-        draft_prompt_store::read(*thread, cx).filter(|blocks| !blocks.is_empty())
-    });
+    let mut typed = Vec::new();
+    for (_, thread) in &empty {
+        let Some(blocks) =
+            draft_prompt_store::read(*thread, cx).filter(|blocks| !blocks.is_empty())
+        else {
+            continue;
+        };
+        if !typed.is_empty() {
+            typed.push(acp::ContentBlock::Text(acp::TextContent::new("\n\n")));
+        }
+        typed.extend(blocks);
+    }
     store.update(cx, |store, cx| {
         for (_, thread) in empty {
             store.delete(thread, cx);
         }
     });
-    typed
+    (!typed.is_empty()).then_some(typed)
 }
 
 /// Earlier versions saved a coordinator without messages, and each start of Zed put it

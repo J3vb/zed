@@ -118,14 +118,11 @@ pub(crate) async fn make(
             .or_else(|| models::local(cx).0)
             .and_then(|model| model.model)
     });
-    let unsent = cx.update(|_, cx| {
-        let folders = workspace.read(cx).root_paths(cx);
-        earlier::take_unsent(&folders, cx)
-    })?;
     let (panel, thread_id, view) = workspace.update_in(cx, |workspace, window, cx| {
         let panel = workspace
             .panel::<AgentPanel>(cx)
             .context("The chat panel is still loading")?;
+        let unsent = earlier::take_unsent(&workspace.root_paths(cx), cx);
         let (thread_id, view) = panel.update(cx, |panel, cx| {
             let thread_id = panel.create_thread_with_options(
                 CreateThreadOptions {

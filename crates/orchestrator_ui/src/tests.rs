@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use agent::{DbThread, ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    ThreadId,
+    ThreadId, draft_prompt_store,
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore, WorktreePaths},
 };
 use gpui::{AppContext as _, Entity, TestAppContext};
@@ -237,4 +237,22 @@ async fn test_empty_coordinators_are_cleaned_up_once(cx: &mut TestAppContext) {
         assert!(store.read(cx).entry(left).is_none());
         assert_eq!(store.read(cx).entries().count(), 2);
     });
+
+    for text in ["typed first", "typed later"] {
+        let draft = list(None, "Coordinator", cx);
+        let blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text))];
+        let saving = cx.update(|cx| draft_prompt_store::write(draft, &blocks, cx));
+        saving.await.unwrap();
+    }
+    let typed: String = cx
+        .update(|cx| earlier::take_unsent(&folders, cx))
+        .unwrap()
+        .into_iter()
+        .map(|block| match block {
+            acp::ContentBlock::Text(text) => text.text,
+            _ => String::new(),
+        })
+        .collect();
+    assert!(typed.contains("typed first"));
+    assert!(typed.contains("typed later"));
 }
