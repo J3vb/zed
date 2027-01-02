@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput, ToolPermissionContext};
 use agent_client_protocol::v2::schema as acp;
-use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, AsyncApp, Entity, SharedString, Task, WeakEntity};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, Task, WeakEntity};
 use language_model::LanguageModelToolResultContent;
-use orchestrator::{Kind, Model, NewTask, Permission, Protected, TaskId};
+use orchestrator::{Kind, Model, NewTask, Permission, Protected, TaskId, worktree};
 use pc_link::PcKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,27 @@ impl Tools {
             })
             .await?;
         Ok(shown)
+    }
+
+    /// Each task works in a copy that Git makes, so without Git none can start.
+    async fn ensure_can_copy(&self, cx: &mut AsyncApp) -> Result<()> {
+        let folder = self.orchestrator()?.read_with(cx, |orchestrator, _| {
+            orchestrator.project_folder(&self.project)
+        });
+        // The other PC looks after its own copy of the project.
+        let Ok(folder) = folder else {
+            return Ok(());
+        };
+        let can_copy = cx
+            .background_spawn(async move { worktree::can_copy(&folder).await })
+            .await?;
+        ensure!(
+            can_copy,
+            "No task can start, because this project has no commit in Git yet. Do not do the \
+             work yourself. Tell the person to open the Git panel, click Initialize Repository, \
+             make a first commit without passwords or keys in it, and then ask again"
+        );
+        Ok(())
     }
 
     async fn ask_permission(
@@ -249,6 +270,7 @@ async fn start_tasks(
         bail!("Give at least one task");
     }
     let orchestrator = tools.orchestrator()?;
+    tools.ensure_can_copy(cx).await?;
     let request = Some(Uuid::new_v4());
     let mut started: Vec<(String, TaskId)> = Vec::new();
     let mut answer = String::from("Started:\n");
@@ -423,6 +445,8 @@ async fn message_task(
     _: &ToolCallEventStream,
     cx: &mut AsyncApp,
 ) -> Result<String> {
+    // It can be a task that did not start because of this.
+    tools.ensure_can_copy(cx).await?;
     let shown = tools
         .act(&input.task, Act::Message(input.message), cx)
         .await?;
