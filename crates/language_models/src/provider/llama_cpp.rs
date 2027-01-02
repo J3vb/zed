@@ -1697,6 +1697,7 @@ mod tests {
         ModelEntry {
             id: id.to_string(),
             meta: Some(llama_cpp::ModelMeta { n_ctx, n_ctx_train }),
+            context_length: None,
             architecture: None,
             status: None,
             can_remove: false,
@@ -1777,6 +1778,14 @@ mod tests {
             1_048_576
         );
         assert_eq!(context(&["llama-server", "-c", "8192"]), 8192);
+        // Parallel chats split the size, so the server's own number wins.
+        let parallel = ["llama-server", "--ctx-size", "100000", "--parallel", "4"];
+        assert_eq!(context(&parallel), ASSUMED_UNLOADED_CONTEXT);
+        let listed = ModelEntry {
+            context_length: Some(25_088),
+            ..unloaded(&parallel)
+        };
+        assert_eq!(model_from_entry(&listed, None).max_tokens, 25_088);
         // Zero means llama.cpp picks the size itself.
         assert_eq!(
             context(&["llama-server", "--ctx-size", "0"]),
@@ -1793,6 +1802,7 @@ mod tests {
         let router_entry = ModelEntry {
             id: "vlm".to_string(),
             meta: None,
+            context_length: None,
             architecture: Some(llama_cpp::Architecture {
                 input_modalities: vec!["text".to_string(), "image".to_string()],
             }),
