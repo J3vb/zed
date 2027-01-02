@@ -987,11 +987,6 @@ impl ToolPermissionContext {
         }
     }
 
-    /// For a question that has no sense as "always".
-    pub fn once_only(self) -> Self {
-        self.for_agent_skills()
-    }
-
     pub fn for_agent_skills(mut self) -> Self {
         self.scope = ToolPermissionScope::AgentSkills;
         self

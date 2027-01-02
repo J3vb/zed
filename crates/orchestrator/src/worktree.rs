@@ -110,45 +110,6 @@ pub async fn can_copy(project: &Path) -> Result<bool> {
     Ok(is_in_git(project).await? && has_commit(project).await?)
 }
 
-/// What a new repository leaves out: made by tools and often huge, or secret.
-const LEFT_OUT: &str = "\
-.env
-.venv/
-.vs/
-__pycache__/
-node_modules/
-target/
-";
-
-/// Makes the first commit of a project, and a repository when there is none.
-pub async fn put_in_git(project: &Path) -> Result<()> {
-    if !is_in_git(project).await? {
-        let ignored = project.join(".gitignore");
-        if !ignored.exists() {
-            std::fs::write(&ignored, LEFT_OUT)
-                .with_context(|| format!("making {}", ignored.display()))?;
-        }
-        git(project, &["init", "--quiet"]).await?;
-    }
-    if !has_commit(project).await? {
-        git(project, &["add", "--all"]).await?;
-        git(
-            project,
-            &[
-                "commit",
-                "--quiet",
-                "--no-verify",
-                "--allow-empty",
-                "--message",
-                "First commit",
-            ],
-        )
-        .await
-        .context("Git could not make the first commit")?;
-    }
-    Ok(())
-}
-
 /// Makes a new branch and folder from what is committed in `project` now.
 /// `folder` is where all worktrees are.
 pub async fn create(project: &Path, folder: &Path, id: TaskId) -> Result<Worktree> {
