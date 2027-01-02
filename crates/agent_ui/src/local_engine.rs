@@ -3,12 +3,22 @@ use std::{
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use collections::BTreeMap;
 use fs::{Fs, RemoveOptions};
+use futures::{FutureExt as _, future::BoxFuture};
+use http_client::{CustomHeaders, HttpClient};
 use language_models::provider::llama_cpp::LlamaCppServerSettings;
+use llama_cpp::{ModelAction, get_models, run_model_action};
+use local_engines::{
+    Endpoint, EngineProcess, OtherEngine, RunningEngine, ask,
+    gateway::{Gateway, GatewayConfig, listen},
+    runner::{Runner, free_port},
+    wait,
+};
 use rand::{TryRngCore as _, rngs::OsRng};
 use url::Url;
 use util::{
@@ -24,6 +34,7 @@ use crate::{
 
 const PROGRAM_NAME: &str = "llama-server";
 const MAX_CHAT_CACHE_MIB: u64 = 20 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 const SCRUBBED_SECRET_ENV_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -54,7 +65,10 @@ pub(crate) struct EngineConfig {
     remember_chats: bool,
     guess_repeated_text: bool,
     context_sizes: BTreeMap<String, u64>,
+    /// The models that another engine runs.
+    engines: BTreeMap<String, OtherEngine>,
     api_key: Option<Arc<str>>,
+    is_speed_test: bool,
 }
 
 /// What `EngineConfig::prepare` found and wrote.
@@ -62,6 +76,14 @@ pub(crate) struct PreparedEngine {
     program: PathBuf,
     has_presets: bool,
     supported: SupportedOptions,
+}
+
+/// The port for all engines, which is open but doesn't answer yet.
+pub(crate) struct PreparedGateway {
+    pub gateway: Arc<Gateway>,
+    pub serve: BoxFuture<'static, ()>,
+    /// Where the gateway expects `llama-server`.
+    pub llama_port: u16,
 }
 
 /// Options that an older `llama-server` refuses to start with.
@@ -154,7 +176,140 @@ impl EngineConfig {
                 .iter()
                 .filter_map(|(model, options)| Some((model.clone(), options.context_size?)))
                 .collect(),
+            engines: settings
+                .models
+                .iter()
+                .filter_map(|(model, options)| {
+                    let engine = OtherEngine::from_id(options.engine.as_deref()?)?;
+                    Some((model.clone(), engine))
+                })
+                .collect(),
             api_key,
+            is_speed_test: false,
+        })
+    }
+
+    /// The same server for one model, apart from all chats.
+    pub fn for_speed_test(mut self, model: &str, context_size: u64) -> Self {
+        self.allow_network = false;
+        self.sleep_after_minutes = 0;
+        self.context_sizes = BTreeMap::from_iter([(model.to_string(), context_size)]);
+        self.engines = BTreeMap::default();
+        self.api_key = Some(generate_api_key().into());
+        self.is_speed_test = true;
+        self
+    }
+
+    pub fn engines(&self) -> &BTreeMap<String, OtherEngine> {
+        &self.engines
+    }
+
+    /// Opens the port for all engines, when llama.cpp is not the only one.
+    pub async fn open_gateway(
+        &self,
+        http_client: Arc<dyn HttpClient>,
+    ) -> Result<Option<PreparedGateway>> {
+        if self.engines.is_empty() {
+            return Ok(None);
+        }
+        let host = if self.allow_network {
+            Ipv4Addr::UNSPECIFIED
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
+        let listener = listen((host, self.port).into()).await?;
+        let llama_port = free_port()?;
+        let gateway = Gateway::new(
+            GatewayConfig {
+                api_key: self.api_key.clone().context("Set an API key first.")?,
+                llama_url: format!("http://127.0.0.1:{llama_port}"),
+                engines: self.engines.clone(),
+                stop_after: (self.sleep_after_minutes > 0)
+                    .then(|| Duration::from_secs(self.sleep_after_minutes.saturating_mul(60))),
+            },
+            http_client.clone(),
+            Arc::new(Runner::new(http_client, self.context_sizes.clone())),
+        );
+        Ok(Some(PreparedGateway {
+            serve: gateway.clone().serve(listener).boxed(),
+            gateway,
+            llama_port,
+        }))
+    }
+
+    /// Starts the server and waits until the model is in memory.
+    pub async fn start_with_model(
+        mut self,
+        model: String,
+        fs: Arc<dyn Fs>,
+        http_client: Arc<dyn HttpClient>,
+    ) -> Result<RunningEngine> {
+        self.port = free_port()?;
+        let prepared = self.prepare(fs.as_ref()).await?;
+        let mut process = EngineProcess::new(self.spawn(&prepared, None)?);
+        let endpoint = Endpoint {
+            api_url: format!("http://127.0.0.1:{}", self.port),
+            api_key: self.api_key.clone(),
+            model: model.clone(),
+        };
+        let mut asked = false;
+        loop {
+            wait(POLL_INTERVAL).await;
+            if let Some(status) = process.stopped() {
+                bail!("llama-server stopped ({status}){}", reason_in_log());
+            }
+            let Ok(entries) = get_models(
+                http_client.as_ref(),
+                &endpoint.api_url,
+                endpoint.api_key.as_deref(),
+                &CustomHeaders::default(),
+            )
+            .await
+            else {
+                continue;
+            };
+            let status = entries
+                .iter()
+                .find(|entry| entry.id == model)
+                .with_context(|| format!("llama.cpp can't find {model}"))?
+                .status
+                .as_ref()
+                .context("This llama.cpp can't switch models")?;
+            if status.value == "loaded" {
+                break;
+            }
+            ensure!(
+                !(asked && status.failed),
+                "llama.cpp couldn't load this model{}",
+                reason_in_log()
+            );
+            if !asked {
+                asked = true;
+                run_model_action(
+                    http_client.as_ref(),
+                    &endpoint.api_url,
+                    endpoint.api_key.as_deref(),
+                    ModelAction::Load,
+                    &model,
+                    &CustomHeaders::default(),
+                )
+                .await?;
+            }
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("model", &model)
+            .finish();
+        let props = ask(
+            http_client.as_ref(),
+            &endpoint,
+            &format!("/props?{query}"),
+            None,
+        )
+        .await?;
+        Ok(RunningEngine {
+            endpoint,
+            props,
+            process: Some(process),
         })
     }
 
@@ -277,8 +432,13 @@ impl EngineConfig {
             .collect()
     }
 
-    fn arguments(&self, has_presets: bool, supported: SupportedOptions) -> Vec<OsString> {
-        let host = if self.allow_network {
+    fn arguments(
+        &self,
+        has_presets: bool,
+        supported: SupportedOptions,
+        gateway_port: Option<u16>,
+    ) -> Vec<OsString> {
+        let host = if self.allow_network && gateway_port.is_none() {
             "0.0.0.0"
         } else {
             "127.0.0.1"
@@ -287,7 +447,7 @@ impl EngineConfig {
             "--host".into(),
             host.into(),
             "--port".into(),
-            self.port.to_string().into(),
+            gateway_port.unwrap_or(self.port).to_string().into(),
             "--no-webui".into(),
             "--log-file".into(),
             log_path().into(),
@@ -302,7 +462,8 @@ impl EngineConfig {
             let seconds = self.sleep_after_minutes.saturating_mul(60);
             arguments.extend(["--sleep-idle-seconds".into(), seconds.to_string().into()]);
         }
-        if self.remember_chats && supported.chat_cache {
+        // The questions of a speed test would push out real chats.
+        if self.remember_chats && supported.chat_cache && !self.is_speed_test {
             arguments.extend([
                 "--cache-disk".into(),
                 chat_cache_dir().into(),
@@ -317,13 +478,14 @@ impl EngineConfig {
     }
 
     /// Starts the server without a model, so that it can download and switch models.
-    pub fn spawn(&self, prepared: &PreparedEngine) -> Result<Child> {
+    /// Behind a gateway, it uses the port that the gateway sends requests to.
+    pub fn spawn(&self, prepared: &PreparedEngine, gateway_port: Option<u16>) -> Result<Child> {
         let mut command = new_std_command(&prepared.program);
         let working_dir = engine_dir();
         if working_dir.is_dir() {
             command.current_dir(working_dir);
         }
-        command.args(self.arguments(prepared.has_presets, prepared.supported));
+        command.args(self.arguments(prepared.has_presets, prepared.supported, gateway_port));
         scrub_inherited_environment(&mut command);
         if let Some(api_key) = &self.api_key {
             // Unlike an argument, this doesn't show up in the list of processes.
@@ -506,6 +668,14 @@ pub(crate) fn last_log_line(log: &str) -> Option<&str> {
         .find(|line| !line.is_empty())
 }
 
+fn reason_in_log() -> String {
+    read_log_tail(&log_path())
+        .as_deref()
+        .and_then(last_log_line)
+        .map(|line| format!(": {line}"))
+        .unwrap_or_default()
+}
+
 pub(crate) fn port_of(api_url: &str) -> Option<u16> {
     Url::parse(api_url).ok()?.port_or_known_default()
 }
@@ -568,6 +738,7 @@ mod tests {
                     LlamaCppModelSettingsContent {
                         context_size: Some(262_144),
                         thinking: None,
+                        engine: None,
                     },
                 ),
                 (
@@ -575,6 +746,7 @@ mod tests {
                     LlamaCppModelSettingsContent {
                         context_size: None,
                         thinking: Some("low".into()),
+                        engine: None,
                     },
                 ),
             ]
@@ -596,7 +768,7 @@ mod tests {
     fn listens_on_this_computer_unless_allowed() {
         let url = "http://localhost:18080";
         let config = EngineConfig::new(&LlamaCppServerSettings::default(), url, None).unwrap();
-        let arguments = text(config.arguments(false, SupportedOptions::default()));
+        let arguments = text(config.arguments(false, SupportedOptions::default(), None));
         assert!(
             arguments.starts_with("--host 127.0.0.1 --port 18080 --no-webui"),
             "{arguments}"
@@ -612,11 +784,51 @@ mod tests {
         assert!(EngineConfig::new(&shared, url, None).is_err());
         assert!(EngineConfig::new(&shared, url, Some("   ".into())).is_err());
         let config = EngineConfig::new(&shared, url, Some("placeholder-key".into())).unwrap();
-        let arguments = text(config.arguments(false, SupportedOptions::default()));
+        let arguments = text(config.arguments(false, SupportedOptions::default(), None));
         assert!(arguments.starts_with("--host 0.0.0.0 --port 18080 --no-webui"));
         assert!(arguments.contains("--models-dir /models"));
         assert!(arguments.contains("--sleep-idle-seconds 900"));
         assert!(!arguments.contains("placeholder-key"));
+    }
+
+    #[test]
+    fn another_engine_puts_llama_cpp_behind_the_shared_port() {
+        let mut custom = settings();
+        custom.allow_network = true;
+        for (model, engine) in [("a", "ollama"), ("b", "basalt"), ("c", "unknown")] {
+            custom.models.insert(
+                model.into(),
+                LlamaCppModelSettingsContent {
+                    engine: Some(engine.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let key = Some("placeholder-key".into());
+        let config = EngineConfig::new(&custom, "http://localhost:18080", key).unwrap();
+        assert_eq!(
+            config.engines().values().copied().collect::<Vec<_>>(),
+            [OtherEngine::Ollama, OtherEngine::Basalt]
+        );
+        let arguments = text(config.arguments(false, SupportedOptions::default(), Some(4321)));
+        assert!(
+            arguments.starts_with("--host 127.0.0.1 --port 4321"),
+            "{arguments}"
+        );
+
+        custom.remember_chats = true;
+        let supported = SupportedOptions {
+            chat_cache: true,
+            guess_repeated_text: false,
+        };
+        let key = Some("placeholder-key".into());
+        let config = EngineConfig::new(&custom, "http://localhost:18080", key)
+            .unwrap()
+            .for_speed_test("a", 65_536);
+        assert!(config.engines().is_empty());
+        let arguments = text(config.arguments(false, supported, None));
+        assert!(arguments.starts_with("--host 127.0.0.1"), "{arguments}");
+        assert!(!arguments.contains("--cache-disk"), "{arguments}");
     }
 
     #[test]
@@ -637,6 +849,7 @@ mod tests {
                 LlamaCppModelSettingsContent {
                     context_size: Some(8192),
                     thinking: None,
+                    engine: None,
                 },
             );
         }
@@ -646,7 +859,8 @@ mod tests {
             "[acme/Tiny-1B-GGUF:Q4_K_M]\nctx-size = 262144\n"
         );
         assert!(
-            text(config.arguments(true, SupportedOptions::default())).contains("--models-preset")
+            text(config.arguments(true, SupportedOptions::default(), None))
+                .contains("--models-preset")
         );
     }
 
@@ -666,6 +880,7 @@ mod tests {
             LlamaCppModelSettingsContent {
                 context_size: Some(65_536),
                 thinking: None,
+                engine: None,
             },
         );
         let config = EngineConfig::new(&custom, "http://localhost:1", None).unwrap();
@@ -691,17 +906,17 @@ mod tests {
         let url = "http://localhost:1";
         let mut wanted = settings();
         let config = EngineConfig::new(&wanted, url, None).unwrap();
-        let arguments = text(config.arguments(false, supported));
+        let arguments = text(config.arguments(false, supported, None));
         assert!(!arguments.contains("--cache-disk"), "{arguments}");
         assert!(!arguments.contains("--spec-type"), "{arguments}");
 
         wanted.remember_chats = true;
         wanted.guess_repeated_text = true;
         let config = EngineConfig::new(&wanted, url, None).unwrap();
-        let arguments = text(config.arguments(false, SupportedOptions::default()));
+        let arguments = text(config.arguments(false, SupportedOptions::default(), None));
         assert!(!arguments.contains("--cache-disk"), "{arguments}");
         assert!(!arguments.contains("--spec-type"), "{arguments}");
-        let arguments = text(config.arguments(false, supported));
+        let arguments = text(config.arguments(false, supported, None));
         assert!(arguments.contains("--cache-disk "), "{arguments}");
         assert!(
             arguments.contains("--cache-disk-max-size 20480 --spec-type ngram-mod"),

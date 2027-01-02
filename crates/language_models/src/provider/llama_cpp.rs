@@ -1766,6 +1766,7 @@ mod tests {
             status: Some(llama_cpp::ModelStatus {
                 value: "unloaded".to_string(),
                 failed: false,
+                args: Vec::new(),
             }),
             can_remove: false,
         };
