@@ -262,6 +262,58 @@ fn test_history_with_a_key_is_not_sent() {
 }
 
 #[test]
+fn test_allowed_secret_file_is_checked_again_after_a_change() {
+    smol::block_on(async {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        write(path, "readme.md", "hello\n");
+        run_quietly(options(path)).await.unwrap();
+        let git = Git::new(path);
+        let commit = async |content| {
+            write(path, ".env", content);
+            git.run(&["add", "-A", "-f"]).await.unwrap();
+            git.run(&["commit", "-q", "-m", "change"]).await.unwrap();
+        };
+        let allowances = async || {
+            check_history(path.to_path_buf(), "HEAD".into())
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|problem| problem.allowance().cloned())
+                .collect::<Vec<_>>()
+        };
+        commit("PORT=1\n").await;
+        commit("PORT=2\n").await;
+        let allowed = allowances().await;
+        assert_eq!(allowed.len(), 1);
+
+        write(path, "readme.md", "hello again\n");
+        commit("PORT=2\n").await;
+        assert_eq!(allowances().await, allowed);
+
+        commit(&format!("TOKEN={}\n", fake_key())).await;
+        let after_change = allowances().await;
+        assert_eq!(after_change.len(), 1);
+        assert_ne!(after_change, allowed);
+
+        let http_client = FakeHttpClient::create(|_| async { panic!("nothing may be made") });
+        let mut options = options(path);
+        options.allowances = allowed.into_iter().collect();
+        options.target = Some(Target {
+            github: GitHub::for_test(http_client, "file:///nowhere".into()),
+            account: Account::for_test("someone"),
+            name: "garden".into(),
+            private: true,
+            exists: false,
+        });
+        assert!(matches!(
+            run_quietly(options).await,
+            Err(Failure::CheckAgain)
+        ));
+    });
+}
+
+#[test]
 fn test_look_up_name() {
     smol::block_on(async {
         let http_client = FakeHttpClient::create(|request| async move {

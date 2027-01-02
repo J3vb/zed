@@ -417,6 +417,40 @@ pub fn forget_ollama_models() -> Result<()> {
     forget_models(&engine_dir(OtherEngine::Ollama).join("models"))
 }
 
+/// Removes only the links to models that the user removed, because Ollama can still
+/// need the others.
+pub fn forget_removed_ollama_models() -> Result<()> {
+    forget_removed_models(&engine_dir(OtherEngine::Ollama))
+}
+
+fn forget_removed_models(folder: &Path) -> Result<()> {
+    let known: BTreeMap<String, Checksum> = match std::fs::read(folder.join("checksums.json")) {
+        Ok(text) => serde_json::from_slice(&text)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let (kept, removed): (Vec<_>, Vec<_>) = known
+        .into_iter()
+        .partition(|(file, _)| !matches!(Path::new(file).try_exists(), Ok(false)));
+    for (_, checksum) in removed {
+        if kept
+            .iter()
+            .any(|(_, other)| other.sha256 == checksum.sha256)
+        {
+            continue;
+        }
+        let link = folder
+            .join("models")
+            .join("blobs")
+            .join(format!("sha256-{}", checksum.sha256));
+        match std::fs::remove_file(&link) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct Checksum {
     size: u64,
@@ -469,4 +503,48 @@ async fn digest_of(model_file: &Path, cache: &Path) -> Result<String> {
     );
     async_fs::write(cache, serde_json::to_vec(&known)?).await?;
     Ok(sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_removed_models_lose_their_link() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let models = folder.path().join("ours");
+        let blobs = folder.path().join("models").join("blobs");
+        std::fs::create_dir_all(&models).expect("a folder");
+        smol::block_on(async {
+            for name in ["kept", "removed", "twin", "twin-removed"] {
+                let content = if name.starts_with("twin") {
+                    "twin"
+                } else {
+                    name
+                };
+                let file = models.join(name);
+                std::fs::write(&file, content).expect("a file");
+                let digest = digest_of(&file, &folder.path().join("checksums.json"))
+                    .await
+                    .expect("a checksum");
+                std::fs::create_dir_all(&blobs).expect("a folder");
+                let link = blobs.join(format!("sha256-{digest}"));
+                if !link.exists() {
+                    std::fs::hard_link(&file, &link).expect("a link");
+                }
+            }
+        });
+        std::fs::remove_file(models.join("removed")).expect("it is gone");
+        std::fs::remove_file(models.join("twin-removed")).expect("it is gone");
+
+        forget_removed_models(folder.path()).expect("links are removed");
+        let mut left = std::fs::read_dir(&blobs)
+            .expect("the links")
+            .map(|entry| std::fs::read_to_string(entry.expect("a link").path()).expect("text"))
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left, ["kept", "twin"]);
+
+        forget_removed_models(folder.path()).expect("nothing to do");
+    }
 }
