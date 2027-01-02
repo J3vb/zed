@@ -5,7 +5,7 @@ use std::sync::Arc;
 use agent::{AgentTool, ToolCallEventStream, ToolInput, ToolPermissionContext};
 use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use gpui::{App, AsyncApp, Entity, SharedString, Task, WeakEntity};
+use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, Task, WeakEntity};
 use language_model::LanguageModelToolResultContent;
 use orchestrator::{Kind, Model, NewTask, Permission, Protected, TaskId, worktree};
 use pc_link::PcKind;
