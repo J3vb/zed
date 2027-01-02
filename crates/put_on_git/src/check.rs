@@ -14,7 +14,8 @@ pub const GITHUB_FILE_LIMIT: u64 = 100 * 1024 * 1024;
 const SCAN_LIMIT: u64 = 20 * 1024 * 1024;
 
 /// A finding that the person said is not a key. It holds only for this line in
-/// this file, so a changed line is checked again.
+/// this file, or for these versions of a file that is made for keys, so a change
+/// is checked again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Allowance {
     path: String,
@@ -339,6 +340,7 @@ pub async fn check_history(path: PathBuf, commit: String) -> Result<Vec<Problem>
 
     let mut problems = Vec::new();
     let mut seen = HashSet::new();
+    let mut secret_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for line in objects.lines() {
         let Some((object, file)) = line.split_once(' ') else {
             continue;
@@ -363,8 +365,12 @@ pub async fn check_history(path: PathBuf, commit: String) -> Result<Vec<Problem>
 
         let kinds = if size > GITHUB_FILE_LIMIT {
             vec![ProblemKind::TooLarge { size }]
-        } else if let Some(problem) = secret_file(file) {
-            vec![problem]
+        } else if secret_file(file).is_some() {
+            secret_files
+                .entry(file.to_string())
+                .or_default()
+                .insert(object.to_string());
+            Vec::new()
         } else if size > SCAN_LIMIT {
             Vec::new()
         } else {
@@ -384,8 +390,7 @@ pub async fn check_history(path: PathBuf, commit: String) -> Result<Vec<Problem>
             kinds
                 .into_iter()
                 .filter(|kind| match kind {
-                    ProblemKind::PossibleSecret { allowance, .. }
-                    | ProblemKind::SecretFile { allowance } => seen.insert(allowance.clone()),
+                    ProblemKind::PossibleSecret { allowance, .. } => seen.insert(allowance.clone()),
                     _ => true,
                 })
                 .map(|kind| Problem {
@@ -399,6 +404,15 @@ pub async fn check_history(path: PathBuf, commit: String) -> Result<Vec<Problem>
         running.status().await?.success(),
         "Git could not read the earlier versions."
     );
+    problems.extend(secret_files.into_iter().map(|(path, versions)| {
+        let versions = versions.into_iter().collect::<Vec<_>>().join(" ");
+        Problem {
+            kind: ProblemKind::SecretFile {
+                allowance: allowance(&path, &versions),
+            },
+            path,
+        }
+    }));
     Ok(problems)
 }
 

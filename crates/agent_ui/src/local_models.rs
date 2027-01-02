@@ -16,8 +16,10 @@ use llama_cpp::{
     stream_model_events,
 };
 use local_engines::{
-    Endpoint, OtherEngine, ask, gateway::Gateway, model_files::model_file,
-    runner::forget_ollama_models,
+    Endpoint, OtherEngine, ask,
+    gateway::Gateway,
+    model_files::model_file,
+    runner::{forget_ollama_models, forget_removed_ollama_models},
 };
 use project::DisableAiSettings;
 use serde::Deserialize;
@@ -921,12 +923,16 @@ impl LocalModelStore {
                             ModelAction::Remove => "remove",
                         };
                         this.error = Some(format!("Couldn't {verb} {model}: {error:#}").into());
-                    } else if action == ModelAction::Remove
-                        && !this.uses_engine(OtherEngine::Ollama)
-                    {
+                    } else if action == ModelAction::Remove {
                         // Ollama's link to the file would keep it on the disk.
-                        cx.background_spawn(async {
-                            if !cfg!(test) {
+                        let uses_ollama = this.uses_engine(OtherEngine::Ollama);
+                        cx.background_spawn(async move {
+                            if cfg!(test) {
+                                return;
+                            }
+                            if uses_ollama {
+                                forget_removed_ollama_models().log_err();
+                            } else {
                                 forget_ollama_models().log_err();
                             }
                         })
