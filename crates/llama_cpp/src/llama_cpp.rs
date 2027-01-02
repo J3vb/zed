@@ -260,6 +260,17 @@ impl ModelEntry {
             .is_some_and(|status| status.value == "loaded")
     }
 
+    /// The context size a router starts this model with, known before it loads.
+    pub fn configured_context_length(&self) -> Option<u64> {
+        let args = &self.status.as_ref()?.args;
+        args.iter()
+            .zip(args.iter().skip(1))
+            .rev()
+            .find(|(flag, _)| matches!(flag.as_str(), "--ctx-size" | "-c"))
+            .and_then(|(_, size)| size.parse().ok())
+            .filter(|size| *size > 0)
+    }
+
     /// Whether the model is currently loading, so a progress label applies.
     pub fn is_loading(&self) -> bool {
         self.status

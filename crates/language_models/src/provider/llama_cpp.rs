@@ -535,6 +535,7 @@ fn model_from_entry(entry: &ModelEntry, props: Option<&Props>) -> llama_cpp::Mod
     let max_tokens = props
         .and_then(Props::context_length)
         .or_else(|| entry.meta.as_ref().and_then(|meta| meta.n_ctx))
+        .or_else(|| entry.configured_context_length())
         .or_else(|| entry.meta.as_ref().and_then(|meta| meta.n_ctx_train))
         .unwrap_or(ASSUMED_UNLOADED_CONTEXT);
     // Trust `/props` when present. Without it, assume tools for an unloaded model
@@ -1753,6 +1754,34 @@ mod tests {
         let model = model_from_entry(&entry("m", None, None), None);
         assert_eq!(model.max_tokens, ASSUMED_UNLOADED_CONTEXT);
         assert!(model.supports_tools);
+    }
+
+    #[test]
+    fn unloaded_model_uses_the_context_size_it_will_start_with() {
+        let unloaded = |args: &[&str]| ModelEntry {
+            status: Some(llama_cpp::ModelStatus {
+                value: "unloaded".to_string(),
+                failed: false,
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+            }),
+            ..entry("m", None, None)
+        };
+        let context = |args: &[&str]| model_from_entry(&unloaded(args), None).max_tokens;
+
+        assert_eq!(
+            context(&["llama-server", "--ctx-size", "1048576", "--jinja"]),
+            1_048_576
+        );
+        assert_eq!(context(&["llama-server", "-c", "8192"]), 8192);
+        // Zero means llama.cpp picks the size itself.
+        assert_eq!(
+            context(&["llama-server", "--ctx-size", "0"]),
+            ASSUMED_UNLOADED_CONTEXT
+        );
+        assert_eq!(
+            context(&["llama-server", "--ctx-size"]),
+            ASSUMED_UNLOADED_CONTEXT
+        );
     }
 
     #[test]
