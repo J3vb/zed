@@ -630,6 +630,7 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
     let tool_names = [
         "apply_code_action",
         "ask_user",
+        "background_command",
         "copy_path",
         "create_directory",
         "create_thread",
@@ -651,6 +652,7 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "skill",
         "spawn_agent",
         "terminal",
+        "update_plan",
         "write_file",
     ];
     let properties = tool_names
